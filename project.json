@@ -1,7 +1,7 @@
 {
-  "slug": "neander-app-starter",
-  "name": "Neander App Starter",
-  "lifecycle": "starter",
+  "slug": "tempo",
+  "name": "Tempo",
+  "lifecycle": "in_development",
   "initialRepositoryVisibility": "private",
   "deliveryAccepted": false,
   "publicReleaseApproved": false

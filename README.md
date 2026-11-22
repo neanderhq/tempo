@@ -1,9 +1,17 @@
-# Neander App Starter
+# Tempo
 
-Private GitHub template for starting freelancer projects with CI and a normal
+Private Tempo development repository, initialized from Neander App Starter with CI and a normal
 Neander deployment recipe. This is boilerplate: a minimal Next.js page and public
 health endpoint. It contains no sample product, login, user records, database,
 seed data or application-specific features.
+
+## Tempo assignment
+
+Build the complete200-person time-tracking application defined in
+[the agreed scope](docs/scope.md) and [the exact offer](docs/agreed-offer.txt).
+USD100 covers the entire scope, tests, publication, bug spreadsheet and handover;
+delivery is96hours from contract start. This initial commit is boilerplate only.
+All product features remain Pending. This repo stays private through acceptance.
 
 ## Local development
 

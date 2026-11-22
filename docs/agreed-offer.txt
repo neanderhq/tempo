@@ -1,0 +1,38 @@
+Application name: Tempo. Use consistently in UI/browser titles, email sender display names/templates, reports/exports & handover docs; keep independent product branding.
+
+Build/test/publish a Harvest-style team time tracking app in Neander for up to 200 people. Reference: https://support.getharvest.com/hc/en-us/articles/360048181832-Submitting-and-approving-timesheets
+
+PLATFORM
+MacBook required. Use Neander.ai with its hosting/database & our build credits; verify access/limits. Implement auth/password recovery/sessions. Disclose email/scheduler/storage/OCR/licenses/access/fees; agree costs/omissions first. No paid Neander plan/domain.
+
+SCOPE
+1. Setup: one company per workspace, up to 200 people, teams/managers, clients, projects, tasks, project membership, billable/non-billable flags, timezone and configurable week start. Real admin/manager/member roles. Managers review assigned people; members see only own time and permitted projects. Archive clients/projects without erasing history.
+2. Time capture: daily/weekly entry, project/task notes, manual durations or start/end intervals, and persistent server-backed timers. At most one running timer per person across tabs/devices. Start/stop/retry safely; reconnect or logout must not lose, duplicate or silently stop elapsed time. Validate durations, dates, membership and interval overlaps; document rounding and midnight/DST allocation.
+3. Timesheets: weekly Draft/Submitted/Changes requested/Approved states; submit, reviewer comments, return for correction, resubmit and approve. Material edits after submission invalidate the submitted revision. No self-approval; authorized fallback for missing manager. Approval freezes the exact week, including previously empty days, against entry creation/edit/deletion/timer stop.
+4. Locks/corrections: server-enforced company cutoff lock and approved-week locks. Only admin may reopen with reason/history, followed by resubmission/reapproval. Protect stale tabs, timer crossings, project edits and concurrent approve/edit races. Historical task/project/billable values and totals remain reproducible.
+5. Review/export: scoped queues for missing/submitted/returned/approved weeks; person/project/client/date filters and pagination. Operational hours and billable totals must reconcile with entries; no BI dashboards required. Export permitted entries and approved timesheets with IDs, period, units and revision; lock data cannot change during export.
+6. Operations: configurable real email invitations/resets and due-date/review reminders with durable jobs, failure visibility and deduplication. Validated CSV import for people/projects/time with dry-run, row errors, duplicate rules, locked-period protection and retry safety. Audit corrections/approvals; archive/restore and supported backup/recovery.
+
+QUALITY / ACCEPTANCE
+Usable by a company of up to 200 people. Test 200-person synthetic data, representative history, pagination and concurrent sessions; report dataset/timings.
+Persistent data; backend role/company/record/file permissions; safe uploads/content; atomic updates, deduplicated retries, recoverable conflicts and retained drafts after network failure/session expiry. Real invitation/reset/notification emails and durable jobs must survive restart.
+Test real role accounts and a second company; unauthorized API/URL/file/search/export denial; different old/new passwords, expired/used tokens, revoked sessions and sole-admin recovery without database repair. Verify CSV preview/errors/retries, formula-safe export, archive/restore and isolated backup recovery with matching file bytes.
+Use known totals for manual entries and stopped timers; verify cross-midnight/timezone/DST rules and exact export reconciliation. Race timer starts, stop retries, submitted edits and approvals. Attempt new entries on empty days in an approved week, a locked-week timer stop and unauthorized reopening. Prove manager/team/company isolation through API/export/file paths.
+
+DELIVER
+Published URL, Neander account email, walkthrough & secure role logins. Test preview/published, desktop/actual phone. Evidence matrix: Pass/Fail/Partial/Not run/Blocked.
+Bug sheet: ALL fixed/unresolved app & Neander/platform bugs; reproduction, expected/actual, environment/version/device, screenshots, fix/workaround, status, retest. Include referenced logs/videos/files, samples, role/state/calculation rules, provider/jobs, recovery & handover. Preserve records/accounts; agree limitations first.
+
+APPLY
+$100 fixed covers FULL written scope, tests, publication, bug sheet & handover; no assessment-only bids. Need verified 100% Upwork JSS, completed paid Upwork work & current location outside India. Share relevant apps/contribution, milestones/timeline & dependencies/exclusions.
+
+EXCLUDED
+Invoices, payment collection, reimbursement, payroll, expense claims, resource allocation, accounting/calendar/PM sync, desktop surveillance, native mobile apps and profitability/BI tools.
+
+AGREED OFFER TERMS
+Product: Tempo. Freelancer: Ibrahim A.
+Fixed price: USD 100.00 for the entire posted scope above, including all acceptance checks, testing, publication, complete bug spreadsheet, walkthrough, documentation and secure handover.
+One milestone covers the complete project. Delivery: within 96 hours of contract start, as proposed by Ibrahim. Raise any missing required access/credits or material blocker immediately for agreement; do not assume an extension.
+Build, test and publish entirely through Neander using its hosting/database and the agreed AI build credits. Personal accounts or other tools do not replace the required Neander workflow. Do not substitute an external IDE or omit requirements without prior written approval.
+Ibrahim indicated that up to USD 15 in Neander AI credits might be needed and would be requested if necessary. This is a conditional build-credit requirement, not an additional contract milestone or approved top-up. Any extra provider charges, credit purchases or scope changes require prior agreement.
+Preserve the app name Tempo across UI, browser titles, transactional emails, reports/exports and handover. Preserve client data/accounts during testing and document unresolved limitations accurately.
