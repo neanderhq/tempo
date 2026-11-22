@@ -5,8 +5,9 @@ import { canManageMember, jsonError, jsonOk, readJson, requireActor, runRoute } 
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
+    const url = new URL(request.url); const page = Math.max(1, Number(url.searchParams.get('page') ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') ?? 50)));
     const conditions = actor.role === 'admin' ? eq(members.companyId, actor.companyId) : actor.role === 'manager' ? and(eq(members.companyId, actor.companyId), eq(members.managerId, actor.memberId)) : and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId));
-    return jsonOk(await db.select().from(members).where(conditions));
+    const rows = await db.select().from(members).where(conditions); return jsonOk({ items: rows.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: rows.length });
   });
 }
 

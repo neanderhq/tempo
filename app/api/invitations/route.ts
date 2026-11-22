@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { auth } from '../../lib/auth';
 import { getDatabase } from '../../db';
-import { sendTempoEmail } from '../../lib/email';
+import { enqueueJob } from '../../lib/jobs';
 import { companyInvitations, members } from '../../db/schema';
 import { assertSameOrigin, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     const token = randomBytes(32).toString('base64url');
     const [invitation] = await db.insert(companyInvitations).values({ companyId: actor.companyId, email: body.email.trim().toLowerCase(), role: body.role ?? 'member', managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null), teamId: body.teamId ?? null, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning();
     const acceptPath = `/invite/${token}`;
-    await sendTempoEmail({ to: invitation.email, subject: 'You have been invited to Tempo', html: `<p>You have been invited to join a Tempo workspace.</p><p><a href="${process.env.APP_ORIGIN ?? ''}${acceptPath}">Accept your invitation</a></p>` });
+    await enqueueJob(db, { companyId: actor.companyId, kind: 'email.invitation', dedupeKey: `invitation:${invitation.id}`, payload: { to: invitation.email, template: 'invitation', subject: 'You have been invited to Tempo', html: `<p>You have been invited to join a Tempo workspace.</p><p><a href="${process.env.APP_ORIGIN ?? ''}${acceptPath}">Accept your invitation</a></p>` } });
     return jsonOk({ invitation, token, acceptPath }, 201);
   });
 }

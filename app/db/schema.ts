@@ -6,6 +6,8 @@ export const memberRole = pgEnum('member_role', ['admin', 'manager', 'member']);
 export const entrySource = pgEnum('entry_source', ['manual', 'timer', 'import']);
 export const invitationStatus = pgEnum('invitation_status', ['pending', 'accepted', 'revoked']);
 export const timesheetState = pgEnum('timesheet_state', ['draft', 'submitted', 'changes_requested', 'approved']);
+export const jobStatus = pgEnum('job_status', ['pending', 'running', 'succeeded', 'failed']);
+export const importKind = pgEnum('import_kind', ['people', 'projects', 'time']);
 
 export const authUser = pgTable('user', {
   id: text('id').primaryKey(),
@@ -59,9 +61,17 @@ export const companies = pgTable('companies', {
   timezone: text('timezone').notNull(),
   weekStart: integer('week_start').notNull(),
   cutoffLockDate: date('cutoff_lock_date'),
+  reminderSubmitWeekday: integer('reminder_submit_weekday').notNull().default(1),
+  reminderSubmitHour: integer('reminder_submit_hour').notNull().default(17),
+  reminderReviewWeekday: integer('reminder_review_weekday').notNull().default(1),
+  reminderReviewHour: integer('reminder_review_hour').notNull().default(9),
   fallbackApproverId: uuid('fallback_approver_id'),
 }, (table): PgTableExtraConfigValue[] => [
   check('companies_week_start_check', sql`${table.weekStart} between 0 and 6`),
+  check('companies_reminder_submit_weekday_check', sql`${table.reminderSubmitWeekday} between 0 and 6`),
+  check('companies_reminder_review_weekday_check', sql`${table.reminderReviewWeekday} between 0 and 6`),
+  check('companies_reminder_submit_hour_check', sql`${table.reminderSubmitHour} between 0 and 23`),
+  check('companies_reminder_review_hour_check', sql`${table.reminderReviewHour} between 0 and 23`),
   foreignKey({ name: 'companies_fallback_approver_company_fk', columns: [table.id, table.fallbackApproverId], foreignColumns: [members.companyId, members.id] }),
 ]);
 
@@ -251,3 +261,67 @@ export const auditEvents = pgTable('audit_events', {
   foreignKey({ name: 'audit_events_actor_company_fk', columns: [table.companyId, table.actorId], foreignColumns: [members.companyId, members.id] }),
   index('audit_events_company_created_index').on(table.companyId, table.createdAt),
 ]);
+
+export const jobs = pgTable('jobs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  kind: text('kind').notNull(),
+  payload: jsonb('payload').notNull(),
+  dedupeKey: text('dedupe_key').notNull(),
+  runAfter: timestamp('run_after', { withTimezone: true }).notNull().defaultNow(),
+  attempts: integer('attempts').notNull().default(0),
+  status: jobStatus('status').notNull().default('pending'),
+  lastError: text('last_error'),
+  lockedAt: timestamp('locked_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique('jobs_company_dedupe_unique').on(table.companyId, table.dedupeKey),
+  index('jobs_due_index').on(table.companyId, table.status, table.runAfter),
+]);
+
+export const emailDeliveries = pgTable('email_deliveries', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  jobId: uuid('job_id'),
+  to: text('to').notNull(),
+  template: text('template').notNull(),
+  status: text('status').notNull(),
+  providerId: text('provider_id'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index('email_deliveries_company_created_index').on(table.companyId, table.createdAt)]);
+
+export const importBatches = pgTable('import_batches', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  kind: importKind('kind').notNull(),
+  fileSha256: text('file_sha256').notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  dryRun: boolean('dry_run').notNull().default(true),
+  result: jsonb('result'),
+  appliedAt: timestamp('applied_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [unique('import_batches_company_idempotency_unique').on(table.companyId, table.idempotencyKey)]);
+
+export const importRows = pgTable('import_rows', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  batchId: uuid('batch_id').notNull(),
+  rowNumber: integer('row_number').notNull(),
+  data: jsonb('data').notNull(),
+  rowHash: text('row_hash').notNull(),
+  error: text('error'),
+  status: text('status').notNull().default('pending'),
+}, (table) => [
+  unique('import_rows_batch_row_unique').on(table.companyId, table.batchId, table.rowNumber),
+  foreignKey({ name: 'import_rows_batch_company_fk', columns: [table.companyId, table.batchId], foreignColumns: [importBatches.companyId, importBatches.id] }),
+]);
+
+export const backups = pgTable('backups', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  sha256: text('sha256').notNull(),
+  counts: jsonb('counts').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index('backups_company_created_index').on(table.companyId, table.createdAt)]);

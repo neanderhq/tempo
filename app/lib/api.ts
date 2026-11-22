@@ -43,6 +43,9 @@ export async function requireActor(request: Request): Promise<{ db: Database; ac
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) throw new Response('Authentication required', { status: 401 });
   const { db } = getDatabase();
+  const requestedCompany = request.headers.get('x-company-id') ?? new URL(request.url).searchParams.get('companyId');
+  const conditions = [eq(members.userId, session.user.id), eq(members.active, true)];
+  if (requestedCompany) conditions.push(eq(members.companyId, requestedCompany));
   const [member] = await db.select({
     memberId: members.id,
     companyId: members.companyId,
@@ -51,7 +54,7 @@ export async function requireActor(request: Request): Promise<{ db: Database; ac
     teamId: members.teamId,
     timezone: members.timezone,
     active: members.active,
-  }).from(members).where(and(eq(members.userId, session.user.id), eq(members.active, true))).limit(1);
+  }).from(members).where(and(...conditions)).limit(1);
   if (!member) throw new Response('Active company membership required', { status: 403 });
   return { db, actor: { ...member, userId: session.user.id } };
 }
