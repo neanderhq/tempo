@@ -15,7 +15,14 @@ x-neander:
     service: web
     port: 8080
     root_probe: /
-  environment: []
+  environment:
+    - DATABASE_URL
+    - BETTER_AUTH_SECRET
+    - BETTER_AUTH_URL
+    - APP_ORIGIN
+    - COMPANY_SETUP_KEY
+    - RESEND_API_KEY
+    - EMAIL_FROM
   probes:
     - path: /api/health
       success_status_range: 2xx

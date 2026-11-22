@@ -1,0 +1,26 @@
+import { eq } from 'drizzle-orm';
+import { companies } from '../../db/schema';
+import { jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
+
+export async function GET(request: Request) {
+  return runRoute(async () => {
+    const { db, actor } = await requireActor(request);
+    const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
+    return jsonOk(company);
+  });
+}
+
+export async function PATCH(request: Request) {
+  return runRoute(async () => {
+    const { db, actor } = await requireActor(request);
+    requireRole(actor, ['admin']);
+    const body = await readJson<{ name?: string; timezone?: string; weekStart?: number; cutoffLockDate?: string | null }>(request);
+    const values: Partial<typeof companies.$inferInsert> = {};
+    if (body.name !== undefined) values.name = body.name.trim();
+    if (body.timezone !== undefined) { try { new Intl.DateTimeFormat('en-US', { timeZone: body.timezone }); } catch { return new Response('Invalid timezone', { status: 400 }); } values.timezone = body.timezone; }
+    if (body.weekStart !== undefined) { if (!Number.isInteger(body.weekStart) || body.weekStart < 0 || body.weekStart > 6) return new Response('Invalid week start', { status: 400 }); values.weekStart = body.weekStart; }
+    if (body.cutoffLockDate !== undefined) values.cutoffLockDate = body.cutoffLockDate;
+    const [company] = await db.update(companies).set(values).where(eq(companies.id, actor.companyId)).returning();
+    return jsonOk(company);
+  });
+}

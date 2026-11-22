@@ -16,12 +16,25 @@ Open http://localhost:3000. Application source is in `app/`; the display name is
 `project.json`. No credentials or external services are needed for the shell.
 Put real local environment values in ignored `.env.local`.
 
-The initial PostgreSQL schema is groundwork only; the app does not yet use it
-and is not ready for real company or time data. To apply migrations to a local
-development database, set `DATABASE_URL` in your shell and run `pnpm db:migrate`.
-This is an explicit operation and is never run automatically at startup. For
-schema changes, generate and review SQL using `pnpm db:generate`.
-Production database provisioning is not yet configured.
+Tempo now includes the phase 1 company, membership, project, task, time-entry and
+server-timer APIs. Auth is Better Auth email/password with CLI-generated Drizzle
+schema (`drizzle/better-auth.generated.ts`) and migrations. The Better Auth route
+handles sign-in, sign-out, password reset, session listing/revocation and password
+changes; password changes can revoke other sessions using Better Auth's
+`revokeOtherSessions` option. Password reset and invitation emails use Resend when
+`RESEND_API_KEY` is configured; `.test` recipients are never sent.
+
+For local development, start PostgreSQL with `docker compose -f
+.neander/compose.local.yaml up -d postgres`, copy `.env.example` to ignored
+`.env.local`, then run `pnpm db:migrate`. The test command creates an isolated
+temporary PostgreSQL cluster automatically when `TEST_DATABASE_URL` is unset, or
+uses the URL you provide. It does not skip database tests.
+
+The first signed-in user can create a company through `POST /api/setup` with the
+`COMPANY_SETUP_KEY`. Every resource route checks the authenticated company,
+member role, record ownership and project membership server-side. Production
+requires `DATABASE_URL`, `BETTER_AUTH_SECRET`, `COMPANY_SETUP_KEY`, and the email
+settings shown in `.env.example`.
 
 ## Checks
 
@@ -37,7 +50,9 @@ pnpm test:production
 CI runs `policy`, `app` and `production` on pull requests and main pushes. These
 cover types, lint, the health contract, repository policy, production build,
 container entrypoint and browser smoke tests. See [coverage](docs/testing.md).
-Add tests for application behavior as it is implemented.
+Add tests for application behavior as it is implemented. Phase 1 includes tests for
+cross-company constraints, role isolation, one running timer, request idempotency,
+midnight splitting and DST elapsed-time handling.
 
 ## Deployment and contributions
 

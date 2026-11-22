@@ -4,6 +4,53 @@ import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 
 export const memberRole = pgEnum('member_role', ['admin', 'manager', 'member']);
 export const entrySource = pgEnum('entry_source', ['manual', 'timer', 'import']);
+export const invitationStatus = pgEnum('invitation_status', ['pending', 'accepted', 'revoked']);
+
+export const authUser = pgTable('user', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  email: text('email').notNull().unique(),
+  emailVerified: boolean('email_verified').notNull().default(false),
+  image: text('image'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+
+export const authSession = pgTable('session', {
+  id: text('id').primaryKey(),
+  expiresAt: timestamp('expires_at').notNull(),
+  token: text('token').notNull().unique(),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at'),
+  ipAddress: text('ip_address'),
+  userAgent: text('user_agent'),
+  userId: text('user_id').notNull().references(() => authUser.id, { onDelete: 'cascade' }),
+}, (table) => [index('session_userId_idx').on(table.userId)]);
+
+export const authAccount = pgTable('account', {
+  id: text('id').primaryKey(),
+  accountId: text('account_id').notNull(),
+  providerId: text('provider_id').notNull(),
+  userId: text('user_id').notNull().references(() => authUser.id, { onDelete: 'cascade' }),
+  accessToken: text('access_token'),
+  refreshToken: text('refresh_token'),
+  idToken: text('id_token'),
+  accessTokenExpiresAt: timestamp('access_token_expires_at'),
+  refreshTokenExpiresAt: timestamp('refresh_token_expires_at'),
+  scope: text('scope'),
+  password: text('password'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+}, (table) => [index('account_userId_idx').on(table.userId)]);
+
+export const authVerification = pgTable('verification', {
+  id: text('id').primaryKey(),
+  identifier: text('identifier').notNull(),
+  value: text('value').notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+}, (table) => [index('verification_identifier_idx').on(table.identifier)]);
 
 export const companies = pgTable('companies', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -83,6 +130,24 @@ export const projectMembers = pgTable('project_members', {
   foreignKey({ name: 'project_members_member_company_fk', columns: [table.companyId, table.memberId], foreignColumns: [members.companyId, members.id] }),
 ]);
 
+export const companyInvitations = pgTable('company_invitations', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  email: text('email').notNull(),
+  role: memberRole('role').notNull(),
+  managerId: uuid('manager_id'),
+  teamId: uuid('team_id'),
+  tokenHash: text('token_hash').notNull().unique(),
+  status: invitationStatus('status').notNull().default('pending'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table): PgTableExtraConfigValue[] => [
+  uniqueIndex('company_invitations_company_email_pending').on(table.companyId, table.email).where(sql`${table.status} = 'pending'`),
+  foreignKey({ name: 'company_invitations_manager_company_fk', columns: [table.companyId, table.managerId], foreignColumns: [members.companyId, members.id] }),
+  foreignKey({ name: 'company_invitations_team_company_fk', columns: [table.companyId, table.teamId], foreignColumns: [teams.companyId, teams.id] }),
+]);
+
 export const timers = pgTable('timers', {
   id: uuid('id').defaultRandom().primaryKey(),
   companyId: uuid('company_id').notNull().references(() => companies.id),
@@ -93,9 +158,11 @@ export const timers = pgTable('timers', {
   startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
   stoppedAt: timestamp('stopped_at', { withTimezone: true }),
   clientRequestId: text('client_request_id').notNull(),
+  stopRequestId: text('stop_request_id'),
 }, (table) => [
   unique('timers_company_id_id_unique').on(table.companyId, table.id),
   unique('timers_member_request_unique').on(table.companyId, table.memberId, table.clientRequestId),
+  unique('timers_member_stop_request_unique').on(table.companyId, table.memberId, table.stopRequestId),
   uniqueIndex('timers_one_running_per_member').on(table.companyId, table.memberId).where(sql`${table.stoppedAt} is null`),
   foreignKey({ name: 'timers_member_company_fk', columns: [table.companyId, table.memberId], foreignColumns: [members.companyId, members.id] }),
   foreignKey({ name: 'timers_project_company_fk', columns: [table.companyId, table.projectId], foreignColumns: [projects.companyId, projects.id] }),

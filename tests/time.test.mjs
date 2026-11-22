@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { intervalsOverlap, parseDuration } from '../app/lib/time.ts';
+import { intervalsOverlap, parseDuration, splitByLocalDate } from '../app/lib/time.ts';
 
 test('duration parsing preserves exact whole seconds', () => {
   assert.equal(parseDuration('1:30'), 5400);
@@ -19,4 +19,17 @@ test('intervals overlap only when their elapsed times intersect', () => {
   assert.equal(intervalsOverlap(first, interval('2026-03-29T01:30:00Z', '2026-03-29T02:00:00Z')), false);
   assert.throws(() => intervalsOverlap(first, interval('invalid', '2026-03-29T02:00:00Z')));
   assert.throws(() => intervalsOverlap(first, interval('2026-03-29T02:00:00Z', '2026-03-29T02:00:00Z')));
+});
+
+test('splits at the member local midnight across a spring DST change', () => {
+  const parts = splitByLocalDate(new Date('2026-03-08T04:30:00Z'), new Date('2026-03-08T06:30:00Z'), 'America/New_York');
+  assert.deepEqual(parts.map(({ workDate, seconds }) => ({ workDate, seconds })), [
+    { workDate: '2026-03-07', seconds: 1800 },
+    { workDate: '2026-03-08', seconds: 5400 },
+  ]);
+});
+
+test('keeps the real elapsed duration through the fall DST repeat hour', () => {
+  const parts = splitByLocalDate(new Date('2026-11-01T04:30:00Z'), new Date('2026-11-01T07:30:00Z'), 'America/New_York');
+  assert.deepEqual(parts.map(({ workDate, seconds }) => ({ workDate, seconds })), [{ workDate: '2026-11-01', seconds: 10_800 }]);
 });
