@@ -46,7 +46,7 @@ export async function requireActor(request: Request): Promise<{ db: Database; ac
   const requestedCompany = request.headers.get('x-company-id') ?? new URL(request.url).searchParams.get('companyId');
   const conditions = [eq(members.userId, session.user.id), eq(members.active, true)];
   if (requestedCompany) conditions.push(eq(members.companyId, requestedCompany));
-  const [member] = await db.select({
+  const available = await db.select({
     memberId: members.id,
     companyId: members.companyId,
     role: members.role,
@@ -54,7 +54,9 @@ export async function requireActor(request: Request): Promise<{ db: Database; ac
     teamId: members.teamId,
     timezone: members.timezone,
     active: members.active,
-  }).from(members).where(and(...conditions)).limit(1);
+  }).from(members).where(and(...conditions)).limit(requestedCompany ? 1 : 2);
+  if (!requestedCompany && available.length > 1) throw new Response('Multiple active company memberships found; provide x-company-id.', { status: 400 });
+  const member = available[0];
   if (!member) throw new Response('Active company membership required', { status: 403 });
   return { db, actor: { ...member, userId: session.user.id } };
 }

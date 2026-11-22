@@ -1,4 +1,4 @@
-import { and, asc, eq, lte } from 'drizzle-orm';
+import { and, asc, eq, lte, or } from 'drizzle-orm';
 import { emailDeliveries, jobs } from '../../../db/schema';
 import { sendTempoEmail } from '../../../lib/email';
 import { enqueueDueReminderJobs } from '../../../lib/jobs';
@@ -14,14 +14,17 @@ export async function POST(request: Request) {
     const { db } = getDatabase();
     const now = new Date();
     await enqueueDueReminderJobs(db, now);
-    const due = await db.select().from(jobs).where(and(eq(jobs.status, 'pending'), lte(jobs.runAfter, now))).orderBy(asc(jobs.runAfter)).limit(50);
+    await db.update(jobs).set({ status: 'pending', lockedAt: null }).where(and(eq(jobs.status, 'running'), lte(jobs.lockedAt, new Date(now.getTime() - 15 * 60_000))));
+    const due = await db.select().from(jobs).where(and(or(eq(jobs.status, 'pending'), eq(jobs.status, 'running')), lte(jobs.runAfter, now))).orderBy(asc(jobs.runAfter)).limit(50);
     const results = [];
     for (const job of due) {
-      const [claimed] = await db.update(jobs).set({ status: 'running', attempts: job.attempts + 1, lockedAt: now }).where(and(eq(jobs.id, job.id), eq(jobs.status, 'pending'))).returning();
+      const [claimed] = await db.update(jobs).set({ status: 'running', attempts: job.attempts + 1, lockedAt: now }).where(and(eq(jobs.id, job.id), or(eq(jobs.status, 'pending'), and(eq(jobs.status, 'running'), lte(jobs.lockedAt, new Date(now.getTime() - 15 * 60_000)))))).returning();
       if (!claimed) continue;
       try {
         const payload = job.payload as { to?: string; subject?: string; html?: string; template?: string };
         if (job.kind.startsWith('email') && payload.to && payload.subject && payload.html) {
+          const [existingDelivery] = await db.select({ id: emailDeliveries.id }).from(emailDeliveries).where(eq(emailDeliveries.jobId, job.id)).limit(1);
+          if (existingDelivery) { await db.update(jobs).set({ status: 'succeeded', completedAt: new Date(), lockedAt: null }).where(eq(jobs.id, job.id)); continue; }
           const delivery = await sendTempoEmail({ to: payload.to, subject: payload.subject, html: payload.html });
           await db.insert(emailDeliveries).values({ companyId: job.companyId, jobId: job.id, to: payload.to, template: payload.template ?? job.kind, status: delivery.delivered ? 'delivered' : 'skipped', error: delivery.delivered ? null : delivery.reason });
         }
