@@ -8,14 +8,18 @@ import { getDatabase } from '../../../db';
 const staleAfter = 15 * 60_000;
 const batchSize = 50;
 
-async function reclaimStale(db: ReturnType<typeof getDatabase>['db'], now: Date) {
-  await db.update(jobs).set({ status: 'pending', lockedAt: null }).where(and(eq(jobs.status, 'running'), lte(jobs.lockedAt, new Date(now.getTime() - staleAfter))));
+async function reclaimStale(db: ReturnType<typeof getDatabase>['db'], now: Date, companyId?: string) {
+  const scope = companyId ? eq(jobs.companyId, companyId) : undefined;
+  await db.transaction(async (tx) => {
+    await tx.update(jobs).set({ status: 'pending', lockedAt: null }).where(and(eq(jobs.status, 'running'), lte(jobs.lockedAt, new Date(now.getTime() - staleAfter)), scope));
+  });
 }
 
-async function claimNext(db: ReturnType<typeof getDatabase>['db'], now: Date) {
+async function claimNext(db: ReturnType<typeof getDatabase>['db'], now: Date, companyId?: string) {
   return db.transaction(async (tx) => {
+    const scope = companyId ? eq(jobs.companyId, companyId) : undefined;
     const [candidate] = await tx.select().from(jobs)
-      .where(and(eq(jobs.status, 'pending'), lte(jobs.runAfter, now)))
+      .where(and(eq(jobs.status, 'pending'), lte(jobs.runAfter, now), scope))
       .orderBy(asc(jobs.runAfter), asc(jobs.id)).limit(1).for('update', { skipLocked: true });
     if (!candidate) return null;
     const [claimed] = await tx.update(jobs).set({ status: 'running', attempts: sql`${jobs.attempts} + 1`, lockedAt: now })
@@ -51,14 +55,14 @@ async function processClaimed(db: ReturnType<typeof getDatabase>['db'], job: Non
 export async function POST(request: Request) {
   return runRoute(async () => {
     const secret = process.env.JOB_TICK_SECRET;
-    if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`) {
-      const { actor } = await requireActor(request); requireRole(actor, ['admin']);
-    }
+    const scheduler = Boolean(secret && request.headers.get('authorization') === `Bearer ${secret}`);
+    let companyId: string | undefined;
+    if (!scheduler) { const { actor } = await requireActor(request); requireRole(actor, ['admin']); companyId = actor.companyId; }
     const { db } = getDatabase(); const now = new Date();
-    await enqueueDueReminderJobs(db, now); await reclaimStale(db, now);
+    await enqueueDueReminderJobs(db, now, companyId); await reclaimStale(db, now, companyId);
     const results = [];
     for (let index = 0; index < batchSize; index += 1) {
-      const job = await claimNext(db, now);
+      const job = await claimNext(db, now, companyId);
       if (!job) break;
       results.push(await processClaimed(db, job));
     }

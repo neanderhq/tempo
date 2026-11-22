@@ -36,8 +36,8 @@ export function reminderDueAt(weekStartDate: string, weekStart: number, weekday:
   return localDateTimeToUtc(addDays(weekStartDate, (weekday - weekStart + 7) % 7), hour, timeZone);
 }
 
-export async function enqueueDueReminderJobs(db: Database, now = new Date()) {
-  const companyRows = await db.select().from(companies);
+export async function enqueueDueReminderJobs(db: Database, now = new Date(), companyId?: string) {
+  const companyRows = await db.select().from(companies).where(companyId ? eq(companies.id, companyId) : undefined);
   let enqueued = 0;
   for (const company of companyRows) {
     const local = localNow(now, company.timezone);

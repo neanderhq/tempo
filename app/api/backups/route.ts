@@ -31,12 +31,18 @@ function canonical(data: Backup) {
   const strip = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(strip);
     if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value as AnyRow).filter(([key]) => key !== 'id' && key !== 'companyId' && !key.endsWith('Id')).map(([key, item]) => [key, strip(item)]));
+    return Object.fromEntries(Object.entries(value as AnyRow).filter(([key]) => key !== 'id' && key !== 'companyId').map(([key, item]) => [key, strip(item)]));
   };
-  return JSON.stringify(Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'company').map(([key, rows]) => [key, (Array.isArray(rows) ? rows : [rows]).map(strip).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))])));
+  return JSON.stringify(Object.fromEntries(Object.entries(data).map(([key, rows]) => [key, (Array.isArray(rows) ? rows : [rows]).map(strip).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))])));
 }
 
 function mapId(value: unknown, mapping: Map<string, string>) { return value ? mapping.get(String(value)) ?? null : null; }
+function requiredId(value: unknown, mapping: Map<string, string>, label: string) {
+  if (!value) throw new Error(`Backup restore: ${label} reference is missing.`);
+  const mapped = mapping.get(String(value));
+  if (!mapped) throw new Error(`Backup restore: ${label} reference ${String(value)} was not found.`);
+  return mapped;
+}
 
 export async function GET(request: Request) {
   return runRoute(async () => {
@@ -57,7 +63,7 @@ export async function POST(request: Request) {
 
     const restored = await db.transaction(async (tx: any) => {
       const [company] = await tx.insert(companies).values({
-        name: `${source.company.name} (restored)`, timezone: source.company.timezone, weekStart: source.company.weekStart,
+        name: source.company.name, timezone: source.company.timezone, weekStart: source.company.weekStart,
         cutoffLockDate: source.company.cutoffLockDate ?? null, reminderSubmitWeekday: source.company.reminderSubmitWeekday,
         reminderSubmitHour: source.company.reminderSubmitHour, reminderReviewWeekday: source.company.reminderReviewWeekday,
         reminderReviewHour: source.company.reminderReviewHour,
@@ -69,47 +75,56 @@ export async function POST(request: Request) {
       }
       const teamMap = new Map<string, string>();
       for (const row of source.teams ?? []) {
-        const [team] = await tx.insert(teams).values({ companyId: company.id, name: row.name, managerId: mapId(row.managerId, memberMap) }).returning(); teamMap.set(row.id, team.id);
+        const [team] = await tx.insert(teams).values({ companyId: company.id, name: row.name, managerId: row.managerId == null ? null : requiredId(row.managerId, memberMap, 'team manager') }).returning(); teamMap.set(row.id, team.id);
       }
       for (const row of source.members ?? []) {
-        const memberId = memberMap.get(row.id); if (memberId) await tx.update(members).set({ managerId: mapId(row.managerId, memberMap), teamId: mapId(row.teamId, teamMap) }).where(eq(members.id, memberId));
+        const memberId = requiredId(row.id, memberMap, 'member');
+        await tx.update(members).set({ managerId: row.managerId == null ? null : requiredId(row.managerId, memberMap, 'member manager'), teamId: row.teamId == null ? null : requiredId(row.teamId, teamMap, 'member team') }).where(eq(members.id, memberId));
       }
-      const fallbackApproverId = mapId(source.company.fallbackApproverId, memberMap);
-      if (fallbackApproverId) await tx.update(companies).set({ fallbackApproverId }).where(eq(companies.id, company.id));
+      const fallbackApproverId = source.company.fallbackApproverId == null ? null : requiredId(source.company.fallbackApproverId, memberMap, 'fallback approver');
+      await tx.update(companies).set({ fallbackApproverId }).where(eq(companies.id, company.id));
 
       const clientMap = new Map<string, string>();
       for (const row of source.clients ?? []) { const [client] = await tx.insert(clients).values({ companyId: company.id, name: row.name, archivedAt: toDate(row.archivedAt) }).returning(); clientMap.set(row.id, client.id); }
       const projectMap = new Map<string, string>();
-      for (const row of source.projects ?? []) { const clientId = mapId(row.clientId, clientMap); if (!clientId) continue; const [project] = await tx.insert(projects).values({ companyId: company.id, clientId, name: row.name, code: row.code, billableDefault: row.billableDefault, archivedAt: toDate(row.archivedAt) }).returning(); projectMap.set(row.id, project.id); }
+      for (const row of source.projects ?? []) { const clientId = requiredId(row.clientId, clientMap, 'project client'); const [project] = await tx.insert(projects).values({ companyId: company.id, clientId, name: row.name, code: row.code, billableDefault: row.billableDefault, archivedAt: toDate(row.archivedAt) }).returning(); projectMap.set(row.id, project.id); }
       const taskMap = new Map<string, string>();
-      for (const row of source.tasks ?? []) { const [task] = await tx.insert(tasks).values({ companyId: company.id, projectId: mapId(row.projectId, projectMap), name: row.name, billable: row.billable, archivedAt: toDate(row.archivedAt) }).returning(); taskMap.set(row.id, task.id); }
-      for (const row of source.projectMembers ?? []) { const projectId = mapId(row.projectId, projectMap); const memberId = mapId(row.memberId, memberMap); if (projectId && memberId) await tx.insert(projectMembers).values({ companyId: company.id, projectId, memberId }).onConflictDoNothing(); }
+      for (const row of source.tasks ?? []) { const [task] = await tx.insert(tasks).values({ companyId: company.id, projectId: row.projectId == null ? null : requiredId(row.projectId, projectMap, 'task project'), name: row.name, billable: row.billable, archivedAt: toDate(row.archivedAt) }).returning(); taskMap.set(row.id, task.id); }
+      const projectMemberMap = new Map<string, string>();
+      for (const row of source.projectMembers ?? []) { const projectId = requiredId(row.projectId, projectMap, 'project membership project'); const memberId = requiredId(row.memberId, memberMap, 'project membership member'); await tx.insert(projectMembers).values({ companyId: company.id, projectId, memberId }).onConflictDoNothing(); projectMemberMap.set(`${row.projectId}:${row.memberId}`, `${projectId}:${memberId}`); }
 
       const timerMap = new Map<string, string>();
       for (const row of source.timers ?? []) {
-        const memberId = mapId(row.memberId, memberMap); const projectId = mapId(row.projectId, projectMap); if (!memberId || !projectId) continue;
+        const memberId = requiredId(row.memberId, memberMap, 'timer member'); const projectId = requiredId(row.projectId, projectMap, 'timer project');
         const [timer] = await tx.insert(timers).values({ companyId: company.id, memberId, projectId, taskId: mapId(row.taskId, taskMap), notes: row.notes ?? '', startedAt: new Date(row.startedAt), stoppedAt: toDate(row.stoppedAt), clientRequestId: `${row.clientRequestId}:restored:${company.id}`, stopRequestId: row.stopRequestId ? `${row.stopRequestId}:restored:${company.id}` : null }).returning(); timerMap.set(row.id, timer.id);
       }
       const timesheetMap = new Map<string, string>();
-      for (const row of source.timesheets ?? []) { const memberId = mapId(row.memberId, memberMap); if (!memberId) continue; const [sheet] = await tx.insert(timesheets).values({ companyId: company.id, memberId, weekStartDate: row.weekStartDate, state: row.state, revision: row.revision, submittedAt: toDate(row.submittedAt), submittedRevision: row.submittedRevision, reviewerId: mapId(row.reviewerId, memberMap), reviewedAt: toDate(row.reviewedAt), version: row.version }).returning(); timesheetMap.set(row.id, sheet.id); }
-      for (const row of source.timeEntries ?? []) { const memberId = mapId(row.memberId, memberMap); const projectId = mapId(row.projectId, projectMap); if (!memberId || !projectId) continue; await tx.insert(timeEntries).values({ companyId: company.id, memberId, projectId, taskId: mapId(row.taskId, taskMap), workDate: row.workDate, seconds: row.seconds, startedAt: toDate(row.startedAt), endedAt: toDate(row.endedAt), notes: row.notes ?? '', billable: row.billable, source: row.source, timerId: mapId(row.timerId, timerMap), version: row.version, createdBy: mapId(row.createdBy, memberMap) ?? memberId, updatedAt: toDate(row.updatedAt) ?? new Date(), deletedAt: toDate(row.deletedAt) }); }
-      for (const row of source.revisions ?? []) { const timesheetId = mapId(row.timesheetId, timesheetMap); if (!timesheetId) continue; await tx.insert(timesheetRevisions).values({ companyId: company.id, timesheetId, revision: row.revision, state: row.state, snapshot: row.snapshot, totals: row.totals, sha256: row.sha256, actorId: mapId(row.actorId, memberMap), comment: row.comment, createdAt: toDate(row.createdAt) ?? new Date() }); }
-      for (const row of source.invitations ?? []) await tx.insert(companyInvitations).values({ companyId: company.id, email: row.email, role: row.role, managerId: mapId(row.managerId, memberMap), teamId: mapId(row.teamId, teamMap), tokenHash: `${row.tokenHash}:restored:${company.id}`, status: row.status, expiresAt: new Date(row.expiresAt), acceptedAt: toDate(row.acceptedAt), createdAt: toDate(row.createdAt) ?? new Date() });
+      for (const row of source.timesheets ?? []) { const memberId = requiredId(row.memberId, memberMap, 'timesheet member'); const [sheet] = await tx.insert(timesheets).values({ companyId: company.id, memberId, weekStartDate: row.weekStartDate, state: row.state, revision: row.revision, submittedAt: toDate(row.submittedAt), submittedRevision: row.submittedRevision, reviewerId: row.reviewerId == null ? null : requiredId(row.reviewerId, memberMap, 'timesheet reviewer'), reviewedAt: toDate(row.reviewedAt), version: row.version }).returning(); timesheetMap.set(row.id, sheet.id); }
+      const timeEntryMap = new Map<string, string>();
+      for (const row of source.timeEntries ?? []) { const memberId = requiredId(row.memberId, memberMap, 'time entry member'); const projectId = requiredId(row.projectId, projectMap, 'time entry project'); const [entry] = await tx.insert(timeEntries).values({ companyId: company.id, memberId, projectId, taskId: row.taskId == null ? null : requiredId(row.taskId, taskMap, 'time entry task'), workDate: row.workDate, seconds: row.seconds, startedAt: toDate(row.startedAt), endedAt: toDate(row.endedAt), notes: row.notes ?? '', billable: row.billable, source: row.source, timerId: row.timerId == null ? null : requiredId(row.timerId, timerMap, 'time entry timer'), version: row.version, createdBy: requiredId(row.createdBy, memberMap, 'time entry creator'), updatedAt: toDate(row.updatedAt) ?? new Date(), deletedAt: toDate(row.deletedAt) }).returning(); timeEntryMap.set(row.id, entry.id); }
+      const revisionMap = new Map<string, string>();
+      for (const row of source.revisions ?? []) { const timesheetId = requiredId(row.timesheetId, timesheetMap, 'revision timesheet'); const [revision] = await tx.insert(timesheetRevisions).values({ companyId: company.id, timesheetId, revision: row.revision, state: row.state, snapshot: row.snapshot, totals: row.totals, sha256: row.sha256, actorId: row.actorId == null ? null : requiredId(row.actorId, memberMap, 'revision actor'), comment: row.comment, createdAt: toDate(row.createdAt) ?? new Date() }).returning(); revisionMap.set(row.id, revision.id); }
+      const invitationMap = new Map<string, string>();
+      for (const row of source.invitations ?? []) { const [invitation] = await tx.insert(companyInvitations).values({ companyId: company.id, email: row.email, role: row.role, managerId: row.managerId == null ? null : requiredId(row.managerId, memberMap, 'invitation manager'), teamId: row.teamId == null ? null : requiredId(row.teamId, teamMap, 'invitation team'), tokenHash: `${row.tokenHash}:restored:${company.id}`, status: row.status, expiresAt: new Date(row.expiresAt), acceptedAt: toDate(row.acceptedAt), createdAt: toDate(row.createdAt) ?? new Date() }).returning(); invitationMap.set(row.id, invitation.id); }
 
       const batchMap = new Map<string, string>();
       for (const row of source.importBatches ?? []) { const [batch] = await tx.insert(importBatches).values({ companyId: company.id, kind: row.kind, fileSha256: row.fileSha256, idempotencyKey: `${row.idempotencyKey}:restored:${company.id}`, dryRun: row.dryRun, result: row.result, appliedAt: toDate(row.appliedAt), createdAt: toDate(row.createdAt) ?? new Date() }).returning(); batchMap.set(row.id, batch.id); }
-      for (const row of source.importRows ?? []) { const batchId = mapId(row.batchId, batchMap); if (batchId) await tx.insert(importRows).values({ companyId: company.id, batchId, rowNumber: row.rowNumber, data: row.data, rowHash: row.rowHash, error: row.error, status: row.status }); }
+      const importRowMap = new Map<string, string>();
+      for (const row of source.importRows ?? []) { const batchId = requiredId(row.batchId, batchMap, 'import row batch'); const [inserted] = await tx.insert(importRows).values({ companyId: company.id, batchId, rowNumber: row.rowNumber, data: row.data, rowHash: row.rowHash, error: row.error, status: row.status }).returning(); importRowMap.set(row.id, inserted.id); }
 
       const jobMap = new Map<string, string>();
       for (const row of source.jobs ?? []) { const [job] = await tx.insert(jobs).values({ companyId: company.id, kind: row.kind, payload: row.payload, dedupeKey: `${row.dedupeKey}:restored:${company.id}`, runAfter: new Date(row.runAfter), attempts: row.attempts, status: row.status, lastError: row.lastError, lockedAt: toDate(row.lockedAt), completedAt: toDate(row.completedAt), createdAt: toDate(row.createdAt) ?? new Date() }).returning(); jobMap.set(row.id, job.id); }
-      for (const row of source.emailDeliveries ?? []) await tx.insert(emailDeliveries).values({ companyId: company.id, jobId: mapId(row.jobId, jobMap), to: row.to, template: row.template, status: row.status, providerId: row.providerId, error: row.error, createdAt: toDate(row.createdAt) ?? new Date() });
-      for (const row of source.auditEvents ?? []) await tx.insert(auditEvents).values({ companyId: company.id, actorId: mapId(row.actorId, memberMap), action: row.action, subject: row.subject, details: row.details, createdAt: toDate(row.createdAt) ?? new Date() });
-      return { company, maps: { members: Object.fromEntries(memberMap), teams: Object.fromEntries(teamMap), clients: Object.fromEntries(clientMap), projects: Object.fromEntries(projectMap), tasks: Object.fromEntries(taskMap), timers: Object.fromEntries(timerMap), timesheets: Object.fromEntries(timesheetMap), importBatches: Object.fromEntries(batchMap), jobs: Object.fromEntries(jobMap) } };
+      const deliveryMap = new Map<string, string>();
+      for (const row of source.emailDeliveries ?? []) { const [delivery] = await tx.insert(emailDeliveries).values({ companyId: company.id, jobId: row.jobId == null ? null : requiredId(row.jobId, jobMap, 'email delivery job'), to: row.to, template: row.template, status: row.status, providerId: row.providerId, error: row.error, createdAt: toDate(row.createdAt) ?? new Date() }).returning(); deliveryMap.set(row.id, delivery.id); }
+      const auditMap = new Map<string, string>();
+      for (const row of source.auditEvents ?? []) { const [event] = await tx.insert(auditEvents).values({ companyId: company.id, actorId: row.actorId == null ? null : requiredId(row.actorId, memberMap, 'audit actor'), action: row.action, subject: row.subject, details: row.details, createdAt: toDate(row.createdAt) ?? new Date() }).returning(); auditMap.set(row.id, event.id); }
+      return { company, maps: { members: Object.fromEntries(memberMap), teams: Object.fromEntries(teamMap), clients: Object.fromEntries(clientMap), projects: Object.fromEntries(projectMap), tasks: Object.fromEntries(taskMap), projectMembers: Object.fromEntries(projectMemberMap), timers: Object.fromEntries(timerMap), timeEntries: Object.fromEntries(timeEntryMap), timesheets: Object.fromEntries(timesheetMap), revisions: Object.fromEntries(revisionMap), invitations: Object.fromEntries(invitationMap), importBatches: Object.fromEntries(batchMap), importRows: Object.fromEntries(importRowMap), jobs: Object.fromEntries(jobMap), emailDeliveries: Object.fromEntries(deliveryMap), auditEvents: Object.fromEntries(auditMap) } };
     });
 
     const restoredData = await backupForCompany(db, restored.company.id);
     const sourceSummary = summary(source); const restoredSummary = summary(restoredData);
     const sourceCanonical = canonical(source); const restoredCanonical = canonical(restoredData);
+    if (digest(sourceCanonical) !== digest(restoredCanonical)) throw new Error('Backup restore verification failed: canonical entity and relationship digest mismatch.');
     return jsonOk({ company: restored.company, sha256: bodySha, isolated: restored.company.id !== actor.companyId, idRemapping: restored.maps, verification: {
       counts: { source: sourceSummary.counts, restored: restoredSummary.counts, match: JSON.stringify(sourceSummary.counts) === JSON.stringify(restoredSummary.counts) },
       totals: { source: sourceSummary.totals, restored: restoredSummary.totals, match: JSON.stringify(sourceSummary.totals) === JSON.stringify(restoredSummary.totals) },

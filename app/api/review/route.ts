@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { clients, companies, members, projects, timeEntries, timesheets } from '../../db/schema';
 import { canManageMember, jsonOk, pagination, requireActor, requireRole, runRoute } from '../../lib/api';
 import { weekStartForDate, weekDates } from '../../lib/timesheet';
@@ -14,6 +14,13 @@ export async function GET(request: Request) {
     const from = url.searchParams.get('from'); const to = url.searchParams.get('to');
     const person = url.searchParams.get('memberId'); const team = url.searchParams.get('teamId');
     const projectId = url.searchParams.get('projectId'); const clientId = url.searchParams.get('clientId');
+    if (state !== 'missing' && !projectId && !clientId) {
+      const visibility = actor.role === 'admin' ? undefined : eq(members.managerId, actor.memberId);
+      const filters = [eq(timesheets.companyId, actor.companyId), visibility, state === 'all' ? undefined : eq(timesheets.state, state as typeof timesheets.$inferSelect.state), person ? eq(members.id, person) : undefined, team ? eq(members.teamId, team) : undefined, from ? gte(timesheets.weekStartDate, from) : undefined, to ? lte(timesheets.weekStartDate, to) : undefined];
+      const [{ total }] = await db.select({ total: sql<number>`count(*)` }).from(timesheets).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timesheets.memberId))).where(and(...filters));
+      const items = await db.select({ timesheet: timesheets, member: members }).from(timesheets).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timesheets.memberId))).where(and(...filters)).orderBy(asc(timesheets.weekStartDate), asc(members.id), asc(timesheets.id)).limit(pageSize).offset(offset);
+      return jsonOk({ items, page, pageSize, total: Number(total), hasMore: offset + items.length < Number(total), state });
+    }
     const rows = await db.select({ timesheet: timesheets, member: members }).from(timesheets).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timesheets.memberId))).where(eq(timesheets.companyId, actor.companyId)).orderBy(asc(timesheets.weekStartDate));
     let scoped = rows.filter(({ member, timesheet }) => { const dates = weekDates(timesheet.weekStartDate); return (actor.role === 'admin' || canManageMember(actor, member)) && (!person || member.id === person) && (!team || member.teamId === team) && (!from || dates[6] >= from) && (!to || dates[0] <= to) && (state === 'all' || timesheet.state === state); });
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
