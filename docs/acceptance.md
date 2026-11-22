@@ -6,8 +6,7 @@ the accepted project becomes public. No scheduled or PR workflow performs this.
 
 Before public release, a maintainer must:
 
-1. Complete the agreed scope review, test evidence, bug spreadsheet and handover;
-   obtain the user's acceptance and explicit public-release authorization.
+1. Obtain the owner's delivery acceptance and authorization for public release.
 2. Inspect tracked source and Git history for secrets, real customer data/private
    documents, credentials and incompatible third-party material. `.gitignore`
    alone is not sufficient. Resolve findings and review the intended open-source

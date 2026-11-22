@@ -1,11 +1,7 @@
-## Behavior and scope
-Describe the requirement IDs and resulting behavior. Mark incomplete scope explicitly.
+## Change
+Describe the resulting behavior and relevant context.
 
-## Evidence
-- Exact tested commit and CI run:
-- Automated and manual checks, including role/company isolation where applicable:
-- Published/preview/mobile evidence when required:
-- Bug sheet/handover changes:
+## Validation
+List the checks run and any limitations.
 
-## Acceptance
-Maintainer review is required. This PR does not authorize making the repository public.
+Maintainer review and passing CI are required before merge.
