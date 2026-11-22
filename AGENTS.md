@@ -9,3 +9,7 @@
   explicit and use isolated test data when persistence is added.
 - Publish approved source through Neander without bypassing protected-main rules.
 - Keep the repository private until its owner authorizes release after acceptance.
+
+## Development setup
+
+Runtime versions are pinned in `mise.toml`. Install dependencies with `pnpm install --frozen-lockfile`, start the app with `pnpm dev`, and run checks with `pnpm verify`. Application source lives in `app/`; see README.md for further details.
