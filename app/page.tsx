@@ -6,6 +6,7 @@ type Project = { id: string; name: string; code: string; clientId: string; billa
 type Entry = { id: string; projectId: string; workDate: string; seconds: number; notes: string; billable: boolean };
 type Timer = { id: string; projectId: string; startedAt: string; notes: string } | null;
 type Viewer = { session: { user: { name: string; email: string } }; member: { role: string; timezone: string | null }; company: { name: string } };
+type Timesheet = { state: 'draft' | 'submitted' | 'changes_requested' | 'approved'; revision: number; version: number };
 
 function formatHours(seconds: number) {
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60).toString().padStart(2, '0')}m`;
@@ -32,6 +33,7 @@ export default function Home() {
   const [duration, setDuration] = useState('');
   const [selectedProject, setSelectedProject] = useState('');
   const [busy, setBusy] = useState(false);
+  const [timesheet, setTimesheet] = useState<Timesheet | null>(null);
 
   async function request<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } });
@@ -44,18 +46,20 @@ export default function Home() {
     setError('');
     try {
       const me = await request<Viewer>('/api/me');
-      const week = startOfWeek();
-      const from = dateValue(week);
-      const to = dateValue(new Date(week.getTime() + 6 * 86_400_000));
-      const [projectRows, entryRows, running] = await Promise.all([
+      const calendarWeek = startOfWeek();
+      const from = dateValue(calendarWeek);
+      const to = dateValue(new Date(calendarWeek.getTime() + 6 * 86_400_000));
+      const [projectRows, entryRows, running, timesheetResult] = await Promise.all([
         request<Project[]>('/api/projects'),
         request<Entry[]>(`/api/time-entries?from=${from}&to=${to}`),
         request<Timer>('/api/timer'),
+        request<{ timesheet: Timesheet }>('/api/timesheets'),
       ]);
       setViewer(me);
       setProjects(projectRows);
       setEntries(entryRows);
       setTimer(running);
+      setTimesheet(timesheetResult.timesheet);
       setSelectedProject((current) => current || projectRows[0]?.id || '');
       setStatus('ready');
     } catch (caught) {
@@ -100,6 +104,14 @@ export default function Home() {
     finally { setBusy(false); }
   }
 
+  async function submitTimesheet() {
+    if (!timesheet || (timesheet.state !== 'draft' && timesheet.state !== 'changes_requested')) return;
+    setBusy(true); setError('');
+    try { await request('/api/timesheets', { method: 'POST', body: JSON.stringify({ action: 'submit', expectedVersion: timesheet.version }) }); await load(); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not submit the timesheet.'); }
+    finally { setBusy(false); }
+  }
+
   if (status === 'loading') return <main className="auth-shell"><section className="auth-card"><div className="brand"><span className="brand-mark">T</span><span>Tempo</span></div><p className="muted">Loading your workspace…</p></section></main>;
   if (status === 'login') return <main className="auth-shell"><section className="auth-card"><div className="brand"><span className="brand-mark">T</span><span>Tempo</span></div><h1>Sign in to Tempo</h1><p className="muted">Your session is not active.</p><a className="start-button" href="/login">Open sign in</a></section></main>;
   if (status === 'setup') return <main className="auth-shell"><section className="auth-card"><div className="brand"><span className="brand-mark">T</span><span>Tempo</span></div><h1>Company setup required</h1><p className="muted">Your account needs an active company membership before the workspace can load.</p><a className="start-button" href="/login">Return to sign in</a></section></main>;
@@ -114,7 +126,7 @@ export default function Home() {
         <section className="content-grid">
           <article className="hero-card"><div><p className="eyebrow">Focus time</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? (projectById.get(timer.projectId)?.name ?? 'Selected project') : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Project" value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)} disabled={!projects.length}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || (!timer && !selectedProject)}>{busy ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button></div></article>
           <div className="metric-row"><div><span className="metric-label">This week</span><strong>{formatHours(totalSeconds)}</strong><small>{entries.length} entries</small></div><div><span className="metric-label">Today</span><strong>{formatHours(todaySeconds)}</strong><small>{viewer?.member.timezone ?? 'Company timezone'}</small></div><div><span className="metric-label">Projects</span><strong>{projects.length}</strong><small>Available to you</small></div></div>
-          <section className="panel week-panel"><div className="panel-heading"><div><p className="eyebrow">Current period</p><h2>Time entries</h2></div></div>{entries.length ? <div className="entry-list" id="entries">{entries.map((entry) => <div className="entry-row" key={entry.id}><i className="project-dot" style={{ background: 'var(--green)' }} /><div className="entry-main"><strong>{projectById.get(entry.projectId)?.name ?? 'Project'}</strong><small>{entry.workDate}{entry.notes ? ` · ${entry.notes}` : ''}</small></div><span className="entry-time">{formatHours(entry.seconds)}</span></div>)}</div> : <p className="muted">No time entries exist for this week.</p>}<form className="manual-entry" onSubmit={addEntry}><select aria-label="Entry project" value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)} disabled={!projects.length}><option value="">Select a project</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><input aria-label="Duration" value={duration} onChange={(event) => setDuration(event.target.value)} placeholder="Duration, e.g. 1:30" /><button className="outline-button" disabled={busy || !projects.length}>Add entry</button></form></section>
+          <section className="panel week-panel"><div className="panel-heading"><div><p className="eyebrow">Current period</p><h2>Time entries</h2></div><div><strong>{timesheet?.state?.replace('_', ' ') ?? 'draft'}</strong><button className="outline-button" onClick={() => void submitTimesheet()} disabled={busy || !timesheet || (timesheet.state !== 'draft' && timesheet.state !== 'changes_requested')}>Submit week</button></div></div>{entries.length ? <div className="entry-list" id="entries">{entries.map((entry) => <div className="entry-row" key={entry.id}><i className="project-dot" style={{ background: 'var(--green)' }} /><div className="entry-main"><strong>{projectById.get(entry.projectId)?.name ?? 'Project'}</strong><small>{entry.workDate}{entry.notes ? ` · ${entry.notes}` : ''}</small></div><span className="entry-time">{formatHours(entry.seconds)}</span></div>)}</div> : <p className="muted">No time entries exist for this week.</p>}<form className="manual-entry" onSubmit={addEntry}><select aria-label="Entry project" value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)} disabled={!projects.length}><option value="">Select a project</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><input aria-label="Duration" value={duration} onChange={(event) => setDuration(event.target.value)} placeholder="Duration, e.g. 1:30" /><button className="outline-button" disabled={busy || !projects.length}>Add entry</button></form></section>
         </section>
       </main>
     </div>

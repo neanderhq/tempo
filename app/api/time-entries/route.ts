@@ -1,9 +1,10 @@
 import { and, eq, gte, isNull, lte } from 'drizzle-orm';
 import { companies, members, projects, tasks, timeEntries } from '../../db/schema';
 import { parseDuration, splitByLocalDate, validateCapturedInterval, intervalsOverlap } from '../../lib/time';
+import { assertDailyTotals, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
 
-type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean };
+type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown };
 
 async function targetMember(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true))).limit(1);
@@ -54,12 +55,24 @@ export async function POST(request: Request) {
       validateCapturedInterval(start, end);
       await assertNoOverlap(db, actor.companyId, member.id, start, end);
       const segments = splitByLocalDate(start, end, member.timezone ?? company?.timezone ?? 'UTC');
-      const inserted = await db.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: member.id, projectId: body.projectId!, taskId: body.taskId ?? null, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes, billable, source: 'manual' as const, createdBy: actor.memberId }))).returning();
+      const inserted = await db.transaction(async (tx) => {
+        const locked = await lockMutationWeeks(tx, actor.companyId, member.id, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+        await assertDailyTotals(tx, actor.companyId, member.id, segments.map((segment) => ({ date: segment.workDate, seconds: segment.seconds })));
+        const rows = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: member.id, projectId: body.projectId!, taskId: body.taskId ?? null, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes, billable, source: 'manual' as const, createdBy: actor.memberId }))).returning();
+        await invalidateSubmitted(tx, actor.memberId, locked);
+        return rows;
+      });
       return jsonOk(inserted, 201);
     }
     const seconds = body.seconds ?? (body.duration ? parseDuration(body.duration) : 0);
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400) return jsonError('Duration must be between one second and 24 hours.');
-    const [entry] = await db.insert(timeEntries).values({ companyId: actor.companyId, memberId: member.id, projectId: body.projectId, taskId: body.taskId ?? null, workDate: body.workDate, seconds, notes, billable, source: 'manual', createdBy: actor.memberId }).returning();
+    const [entry] = await db.transaction(async (tx) => {
+      const locked = await lockMutationWeeks(tx, actor.companyId, member.id, [body.workDate!], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+      await assertDailyTotals(tx, actor.companyId, member.id, [{ date: body.workDate!, seconds }]);
+      const [created] = await tx.insert(timeEntries).values({ companyId: actor.companyId, memberId: member.id, projectId: body.projectId!, taskId: body.taskId ?? null, workDate: body.workDate!, seconds, notes, billable, source: 'manual', createdBy: actor.memberId }).returning();
+      await invalidateSubmitted(tx, actor.memberId, locked);
+      return [created];
+    });
     return jsonOk(entry, 201);
   });
 }
@@ -72,12 +85,23 @@ export async function PATCH(request: Request) {
     const [entry] = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, body.id), isNull(timeEntries.deletedAt))).limit(1);
     if (!entry) return jsonError('Entry not found.', 404);
     await targetMember(db, actor, entry.memberId);
-    if (body.deleted) { const [deleted] = await db.update(timeEntries).set({ deletedAt: new Date(), version: entry.version + 1 }).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, entry.version))).returning(); return jsonOk(deleted); }
-    const values: Partial<typeof timeEntries.$inferInsert> = { notes: body.notes, billable: body.billable, version: entry.version + 1 };
-    if (body.workDate) values.workDate = body.workDate;
-    if (body.seconds !== undefined || body.duration) values.seconds = body.seconds ?? parseDuration(body.duration!);
-    const [updated] = await db.update(timeEntries).set(values).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, entry.version))).returning();
-    if (!updated) return jsonError('Entry changed in another tab; reload and retry.', 409);
-    return jsonOk(updated);
+    const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
+    const expectedVersion = body.expectedVersion ?? entry.version;
+    const result = await db.transaction(async (tx) => {
+      const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, body.workDate ?? entry.workDate], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+      const [current] = await tx.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), isNull(timeEntries.deletedAt))).for('update');
+      if (!current || current.version !== expectedVersion) return { conflict: true, current: current ?? entry };
+      if (body.deleted) { const [deleted] = await tx.update(timeEntries).set({ deletedAt: new Date(), version: current.version + 1 }).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning(); await invalidateSubmitted(tx, actor.memberId, locked); return { row: deleted }; }
+      const values: Partial<typeof timeEntries.$inferInsert> = { notes: body.notes, billable: body.billable, version: current.version + 1, updatedAt: new Date() };
+      if (body.workDate) values.workDate = body.workDate;
+      if (body.seconds !== undefined || body.duration) values.seconds = body.seconds ?? parseDuration(body.duration!);
+      await assertDailyTotals(tx, actor.companyId, entry.memberId, [{ date: body.workDate ?? current.workDate, seconds: Number(values.seconds ?? current.seconds) }], { id: current.id, date: current.workDate, seconds: current.seconds });
+      const [updated] = await tx.update(timeEntries).set(values).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning();
+      if (!updated) return { conflict: true, current };
+      await invalidateSubmitted(tx, actor.memberId, locked);
+      return { row: updated };
+    });
+    if ('conflict' in result) return Response.json({ error: 'Entry changed in another tab.', currentData: result.current, unsentInput: body.clientInput }, { status: 409 });
+    return jsonOk(result.row);
   });
 }

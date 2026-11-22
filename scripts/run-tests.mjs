@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const root = process.cwd();
-const testFiles = ['tests/database.integration.test.mjs', 'tests/health.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/time.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
-const env = { ...process.env };
+const testFiles = ['tests/database.integration.test.mjs', 'tests/health.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
+const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
 let dataDir;
 let started = false;
 const port = env.TEST_DATABASE_URL ? null : 5433;
@@ -20,7 +20,12 @@ try {
     if (!postgres) throw new Error('TEST_DATABASE_URL is not set and a local postgres executable was not found. Start .neander/compose.local.yaml or set TEST_DATABASE_URL.');
     dataDir = mkdtempSync(join(tmpdir(), 'tempo-postgres-'));
     run('initdb', ['-D', dataDir, '--no-locale', '--encoding=UTF8', '-A', 'trust', '-U', 'tempo'], { stdio: 'ignore' });
-    run('pg_ctl', ['-D', dataDir, '-o', `-p ${port} -h 127.0.0.1`, '-w', 'start'], { stdio: 'ignore' });
+    const startupLog = join(dataDir, 'postgres-startup.log');
+    const startup = spawnSync('pg_ctl', ['-D', dataDir, '-o', `-p ${port} -h 127.0.0.1`, '-l', startupLog, '-w', 'start'], { cwd: root, env, encoding: 'utf8' });
+    if (startup.error || startup.status !== 0) {
+      const log = existsSync(startupLog) ? readFileSync(startupLog, 'utf8') : '(PostgreSQL did not create a startup log.)';
+      throw new Error(`PostgreSQL test server failed to start.\npg_ctl stderr:\n${startup.stderr ?? ''}\npg_ctl stdout:\n${startup.stdout ?? ''}\nPostgreSQL startup log:\n${log}`);
+    }
     started = true;
     run('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', 'tempo', 'tempo_test'], { stdio: 'ignore' });
     env.TEST_DATABASE_URL = `postgres://tempo@127.0.0.1:${port}/tempo_test`;

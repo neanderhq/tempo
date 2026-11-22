@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { companies, members, tasks, timeEntries, timers } from '../../db/schema';
 import { intervalsOverlap, splitByLocalDate, validateCapturedInterval } from '../../lib/time';
+import { assertDailyTotals, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
 import { jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
 
 type TimerBody = { projectId?: string; taskId?: string | null; notes?: string; clientRequestId?: string; stopRequestId?: string; endedAt?: string };
@@ -48,9 +49,12 @@ async function stopTimer(db: Parameters<typeof requireProjectAccess>[0], actor: 
   const existing = await db.select({ startedAt: timeEntries.startedAt, endedAt: timeEntries.endedAt }).from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.memberId, actor.memberId), isNull(timeEntries.deletedAt)));
   for (const segment of segments) for (const row of existing) if (row.startedAt && row.endedAt && intervalsOverlap({ start: segment.startedAt, end: segment.endedAt }, { start: row.startedAt, end: row.endedAt })) return jsonError('The timer interval overlaps an existing time entry.', 409);
   const result = await db.transaction(async (tx) => {
+    const locked = await lockMutationWeeks(tx, actor.companyId, actor.memberId, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+    await assertDailyTotals(tx, actor.companyId, actor.memberId, segments.map((segment) => ({ date: segment.workDate, seconds: segment.seconds })));
     const [stopped] = await tx.update(timers).set({ stoppedAt: endedAt, stopRequestId: body.stopRequestId }).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id), isNull(timers.stoppedAt))).returning();
     if (!stopped) return null;
     const entries = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: actor.memberId, projectId: timer.projectId, taskId: timer.taskId, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes: timer.notes, billable: true, source: 'timer' as const, timerId: timer.id, createdBy: actor.memberId }))).returning();
+    await invalidateSubmitted(tx, actor.memberId, locked);
     return { timer: stopped, entries };
   });
   if (!result) return jsonOk(alreadyStopped ?? { status: 'already-stopped' });

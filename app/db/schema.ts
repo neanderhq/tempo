@@ -1,10 +1,11 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 
 export const memberRole = pgEnum('member_role', ['admin', 'manager', 'member']);
 export const entrySource = pgEnum('entry_source', ['manual', 'timer', 'import']);
 export const invitationStatus = pgEnum('invitation_status', ['pending', 'accepted', 'revoked']);
+export const timesheetState = pgEnum('timesheet_state', ['draft', 'submitted', 'changes_requested', 'approved']);
 
 export const authUser = pgTable('user', {
   id: text('id').primaryKey(),
@@ -58,7 +59,11 @@ export const companies = pgTable('companies', {
   timezone: text('timezone').notNull(),
   weekStart: integer('week_start').notNull(),
   cutoffLockDate: date('cutoff_lock_date'),
-}, (table) => [check('companies_week_start_check', sql`${table.weekStart} between 0 and 6`)]);
+  fallbackApproverId: uuid('fallback_approver_id'),
+}, (table): PgTableExtraConfigValue[] => [
+  check('companies_week_start_check', sql`${table.weekStart} between 0 and 6`),
+  foreignKey({ name: 'companies_fallback_approver_company_fk', columns: [table.id, table.fallbackApproverId], foreignColumns: [members.companyId, members.id] }),
+]);
 
 export const members = pgTable('members', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -195,4 +200,54 @@ export const timeEntries = pgTable('time_entries', {
   foreignKey({ name: 'entries_project_company_fk', columns: [table.companyId, table.projectId], foreignColumns: [projects.companyId, projects.id] }),
   foreignKey({ name: 'entries_task_company_fk', columns: [table.companyId, table.taskId], foreignColumns: [tasks.companyId, tasks.id] }),
   foreignKey({ name: 'entries_timer_company_fk', columns: [table.companyId, table.timerId], foreignColumns: [timers.companyId, timers.id] }),
+]);
+
+export const timesheets = pgTable('timesheets', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  memberId: uuid('member_id').notNull(),
+  weekStartDate: date('week_start_date').notNull(),
+  state: timesheetState('state').notNull().default('draft'),
+  revision: integer('revision').notNull().default(1),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  submittedRevision: integer('submitted_revision'),
+  reviewerId: uuid('reviewer_id'),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+  version: integer('version').notNull().default(1),
+}, (table) => [
+  unique('timesheets_company_id_id_unique').on(table.companyId, table.id),
+  unique('timesheets_company_member_week_unique').on(table.companyId, table.memberId, table.weekStartDate),
+  foreignKey({ name: 'timesheets_member_company_fk', columns: [table.companyId, table.memberId], foreignColumns: [members.companyId, members.id] }),
+  foreignKey({ name: 'timesheets_reviewer_company_fk', columns: [table.companyId, table.reviewerId], foreignColumns: [members.companyId, members.id] }),
+]);
+
+export const timesheetRevisions = pgTable('timesheet_revisions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  timesheetId: uuid('timesheet_id').notNull(),
+  revision: integer('revision').notNull(),
+  state: timesheetState('state').notNull(),
+  snapshot: jsonb('snapshot').notNull(),
+  totals: jsonb('totals').notNull(),
+  sha256: text('sha256').notNull(),
+  actorId: uuid('actor_id'),
+  comment: text('comment'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique('timesheet_revisions_unique').on(table.companyId, table.timesheetId, table.revision),
+  foreignKey({ name: 'timesheet_revisions_timesheet_company_fk', columns: [table.companyId, table.timesheetId], foreignColumns: [timesheets.companyId, timesheets.id] }),
+  foreignKey({ name: 'timesheet_revisions_actor_company_fk', columns: [table.companyId, table.actorId], foreignColumns: [members.companyId, members.id] }),
+]);
+
+export const auditEvents = pgTable('audit_events', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  actorId: uuid('actor_id'),
+  action: text('action').notNull(),
+  subject: text('subject').notNull(),
+  details: jsonb('details').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({ name: 'audit_events_actor_company_fk', columns: [table.companyId, table.actorId], foreignColumns: [members.companyId, members.id] }),
+  index('audit_events_company_created_index').on(table.companyId, table.createdAt),
 ]);
