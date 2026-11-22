@@ -1,16 +1,14 @@
-import { eq } from 'drizzle-orm';
-import { auth } from '../../lib/auth';
-import { jsonOk, runRoute } from '../../lib/api';
-import { getDatabase } from '../../db';
 import { companies, members } from '../../db/schema';
+import { auth } from '../../lib/auth';
+import { eq } from 'drizzle-orm';
+import { jsonOk, requireActor, runRoute } from '../../lib/api';
 
 export async function GET(request: Request) {
   return runRoute(async () => {
+    const { db, actor } = await requireActor(request);
     const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) return new Response('Authentication required', { status: 401 });
-    const { db } = getDatabase();
-    const [row] = await db.select({ member: members, company: companies }).from(members).innerJoin(companies, eq(companies.id, members.companyId)).where(eq(members.userId, session.user.id)).limit(1);
-    if (!row || !row.member.active) return new Response('Active company membership required', { status: 403 });
-    return jsonOk({ session: { id: session.session.id, user: session.user }, ...row });
+    const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
+    const [membership] = await db.select().from(members).where(eq(members.id, actor.memberId)).limit(1);
+    return jsonOk({ session: session ? { id: session.session.id, user: session.user } : null, company, member: membership });
   });
 }

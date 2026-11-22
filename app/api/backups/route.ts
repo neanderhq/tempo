@@ -1,68 +1,119 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { auditEvents, clients, companies, companyInvitations, emailDeliveries, jobs, members, projectMembers, projects, tasks, timers, timeEntries, timesheets, timesheetRevisions, teams } from '../../db/schema';
+import {
+  auditEvents, clients, companies, companyInvitations, emailDeliveries, importBatches, importRows,
+  jobs, members, projectMembers, projects, tasks, timers, timeEntries, timesheets, timesheetRevisions, teams,
+} from '../../db/schema';
 import { jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 
+type AnyRow = Record<string, any>;
+type Backup = Record<string, any>;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const toDate = (value: unknown) => value ? new Date(String(value)) : null;
+const tables = { members, teams, clients, projects, tasks, projectMembers, timers, timeEntries, timesheets, revisions: timesheetRevisions, invitations: companyInvitations, jobs, emailDeliveries, importBatches, importRows, auditEvents };
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-function summary(data: Record<string, any>) {
+async function backupForCompany(db: any, companyId: string) {
+  const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
+  const data: Backup = { company };
+  for (const [key, table] of Object.entries(tables)) data[key] = await db.select().from(table).where(eq((table as any).companyId, companyId));
+  return data;
+}
+
+function summary(data: Backup) {
   const entries = data.timeEntries ?? [];
-  return {
-    counts: { members: (data.members ?? []).length, clients: (data.clients ?? []).length, projects: (data.projects ?? []).length, tasks: (data.tasks ?? []).length, timeEntries: entries.length, timesheets: (data.timesheets ?? []).length, revisions: (data.revisions ?? []).length },
-    totals: { seconds: entries.reduce((sum: number, row: any) => sum + Number(row.seconds ?? 0), 0), billableSeconds: entries.reduce((sum: number, row: any) => sum + (row.billable ? Number(row.seconds ?? 0) : 0), 0) },
+  const counts = Object.fromEntries(Object.keys(tables).map((key) => [key, (data[key] ?? []).length]));
+  counts.company = data.company ? 1 : 0;
+  return { counts, totals: { seconds: entries.reduce((sum: number, row: AnyRow) => sum + Number(row.seconds ?? 0), 0), billableSeconds: entries.reduce((sum: number, row: AnyRow) => sum + (row.billable ? Number(row.seconds ?? 0) : 0), 0) } };
+}
+
+function canonical(data: Backup) {
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(strip);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value as AnyRow).filter(([key]) => key !== 'id' && key !== 'companyId' && !key.endsWith('Id')).map(([key, item]) => [key, strip(item)]));
   };
+  return JSON.stringify(Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'company').map(([key, rows]) => [key, (Array.isArray(rows) ? rows : [rows]).map(strip).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))])));
 }
-function canonicalRows(data: Record<string, any>) {
-  return Object.entries(data).filter(([key]) => key !== 'company').map(([key, rows]) => [key, (Array.isArray(rows) ? rows : [rows]).map((row: any) => { const copy = { ...row }; delete copy.companyId; return copy; }).sort((a: any, b: any) => JSON.stringify(a).localeCompare(JSON.stringify(b))) ]);
-}
-/* eslint-enable @typescript-eslint/no-explicit-any */
+
+function mapId(value: unknown, mapping: Map<string, string>) { return value ? mapping.get(String(value)) ?? null : null; }
 
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request); requireRole(actor, ['admin']);
-    const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId));
-    const data = { company, members: await db.select().from(members).where(eq(members.companyId, actor.companyId)), teams: await db.select().from(teams).where(eq(teams.companyId, actor.companyId)), clients: await db.select().from(clients).where(eq(clients.companyId, actor.companyId)), projects: await db.select().from(projects).where(eq(projects.companyId, actor.companyId)), tasks: await db.select().from(tasks).where(eq(tasks.companyId, actor.companyId)), projectMembers: await db.select().from(projectMembers).where(eq(projectMembers.companyId, actor.companyId)), timers: await db.select().from(timers).where(eq(timers.companyId, actor.companyId)), timeEntries: await db.select().from(timeEntries).where(eq(timeEntries.companyId, actor.companyId)), timesheets: await db.select().from(timesheets).where(eq(timesheets.companyId, actor.companyId)), revisions: await db.select().from(timesheetRevisions).where(eq(timesheetRevisions.companyId, actor.companyId)), invitations: await db.select().from(companyInvitations).where(eq(companyInvitations.companyId, actor.companyId)), jobs: await db.select().from(jobs).where(eq(jobs.companyId, actor.companyId)), emailDeliveries: await db.select().from(emailDeliveries).where(eq(emailDeliveries.companyId, actor.companyId)), auditEvents: await db.select().from(auditEvents).where(eq(auditEvents.companyId, actor.companyId)) };
-    const body = JSON.stringify(data); const sha256 = digest(body);
-    return new Response(body, { headers: { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="tempo-backup.json"', 'x-tempo-sha256': sha256 } });
+    const data = await backupForCompany(db, actor.companyId); const body = JSON.stringify(data);
+    return new Response(body, { headers: { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="tempo-backup.json"', 'x-tempo-sha256': digest(body) } });
   });
 }
 
 export async function POST(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request); requireRole(actor, ['admin']);
-    // The backup is validated by its SHA-256 and restored through company-scoped mappings below.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const body = await readJson<{ backup?: Record<string, any>; sha256?: string }>(request);
+    const body = await readJson<{ backup?: Backup; sha256?: string }>(request);
     if (!body.backup || !body.sha256) return jsonError('backup and sha256 are required.');
-    const canonical = JSON.stringify(body.backup); const sha256 = digest(canonical);
-    if (body.sha256 !== sha256) return jsonError('Backup SHA-256 does not match.', 400);
-    const restored = await db.transaction(async (tx) => {
-      const source = body.backup!.company; if (!source?.name) throw new Response('Invalid backup company.', { status: 400 });
-      const [company] = await tx.insert(companies).values({ name: `${source.name} (restored)`, timezone: source.timezone, weekStart: source.weekStart, cutoffLockDate: null, reminderSubmitWeekday: source.reminderSubmitWeekday, reminderSubmitHour: source.reminderSubmitHour, reminderReviewWeekday: source.reminderReviewWeekday, reminderReviewHour: source.reminderReviewHour }).returning();
-      const memberMap = new Map<string, string>(); for (const row of body.backup!.members ?? []) { const [m] = await tx.insert(members).values({ companyId: company.id, userId: row.userId, role: row.role, timezone: row.timezone, active: row.active }).onConflictDoNothing().returning(); if (m) memberMap.set(row.id, m.id); }
-      const teamMap = new Map<string, string>(); for (const row of body.backup!.teams ?? []) { const [team] = await tx.insert(teams).values({ companyId: company.id, name: row.name, managerId: row.managerId ? memberMap.get(row.managerId) ?? null : null }).returning(); teamMap.set(row.id, team.id); }
-      for (const row of body.backup!.members ?? []) if (row.managerId || row.teamId) await tx.update(members).set({ managerId: row.managerId ? memberMap.get(row.managerId) ?? null : null, teamId: row.teamId ? teamMap.get(row.teamId) ?? null : null }).where(eq(members.id, memberMap.get(row.id)!));
-      const clientMap = new Map<string, string>(); for (const row of body.backup!.clients ?? []) { const [c] = await tx.insert(clients).values({ companyId: company.id, name: row.name, archivedAt: row.archivedAt ? new Date(row.archivedAt) : null }).returning(); clientMap.set(row.id, c.id); }
-      const projectMap = new Map<string, string>(); for (const row of body.backup!.projects ?? []) { const clientId = clientMap.get(row.clientId); if (!clientId) continue; const [p] = await tx.insert(projects).values({ companyId: company.id, clientId, name: row.name, code: row.code, billableDefault: row.billableDefault, archivedAt: row.archivedAt ? new Date(row.archivedAt) : null }).returning(); projectMap.set(row.id, p.id); }
-      const taskMap = new Map<string, string>(); for (const row of body.backup!.tasks ?? []) { const [t] = await tx.insert(tasks).values({ companyId: company.id, projectId: row.projectId ? projectMap.get(row.projectId) : null, name: row.name, billable: row.billable, archivedAt: row.archivedAt ? new Date(row.archivedAt) : null }).returning(); taskMap.set(row.id, t.id); }
-      const timesheetMap = new Map<string, string>();
-      for (const row of body.backup!.timesheets ?? []) {
-        const memberId = memberMap.get(row.memberId); if (!memberId) continue;
-        const reviewerId = row.reviewerId ? memberMap.get(row.reviewerId) ?? null : null;
-        const [sheet] = await tx.insert(timesheets).values({ companyId: company.id, memberId, weekStartDate: row.weekStartDate, state: row.state, revision: row.revision, submittedAt: row.submittedAt ? new Date(row.submittedAt) : null, submittedRevision: row.submittedRevision, reviewerId, reviewedAt: row.reviewedAt ? new Date(row.reviewedAt) : null, version: row.version }).returning();
-        timesheetMap.set(row.id, sheet.id);
+    const source = body.backup; const bodySha = digest(JSON.stringify(source));
+    if (body.sha256 !== bodySha) return jsonError('Backup SHA-256 does not match.', 400);
+    if (!source.company?.name || !source.company?.timezone) return jsonError('Invalid backup company.', 400);
+
+    const restored = await db.transaction(async (tx: any) => {
+      const [company] = await tx.insert(companies).values({
+        name: `${source.company.name} (restored)`, timezone: source.company.timezone, weekStart: source.company.weekStart,
+        cutoffLockDate: source.company.cutoffLockDate ?? null, reminderSubmitWeekday: source.company.reminderSubmitWeekday,
+        reminderSubmitHour: source.company.reminderSubmitHour, reminderReviewWeekday: source.company.reminderReviewWeekday,
+        reminderReviewHour: source.company.reminderReviewHour,
+      }).returning();
+      const memberMap = new Map<string, string>();
+      for (const row of source.members ?? []) {
+        const [member] = await tx.insert(members).values({ companyId: company.id, userId: row.userId, role: row.role, timezone: row.timezone, active: row.active, invitedAt: toDate(row.invitedAt), deactivatedAt: toDate(row.deactivatedAt) }).returning();
+        if (member) memberMap.set(row.id, member.id);
       }
-      for (const row of body.backup!.timeEntries ?? []) { const memberId = memberMap.get(row.memberId); const projectId = projectMap.get(row.projectId); if (!memberId || !projectId) continue; await tx.insert(timeEntries).values({ companyId: company.id, memberId, projectId, taskId: row.taskId ? taskMap.get(row.taskId) : null, workDate: row.workDate, seconds: row.seconds, startedAt: row.startedAt ? new Date(row.startedAt) : null, endedAt: row.endedAt ? new Date(row.endedAt) : null, notes: row.notes, billable: row.billable, source: row.source, timerId: null, version: row.version, createdBy: memberMap.get(row.createdBy) ?? memberId, updatedAt: row.updatedAt ? new Date(row.updatedAt) : undefined, deletedAt: row.deletedAt ? new Date(row.deletedAt) : null }); }
-      for (const row of body.backup!.revisions ?? []) { const timesheetId = timesheetMap.get(row.timesheetId); if (!timesheetId) continue; await tx.insert(timesheetRevisions).values({ companyId: company.id, timesheetId, revision: row.revision, state: row.state, snapshot: row.snapshot, totals: row.totals, sha256: row.sha256, actorId: row.actorId ? memberMap.get(row.actorId) ?? null : null, comment: row.comment, createdAt: row.createdAt ? new Date(row.createdAt) : undefined }); }
-      for (const row of body.backup!.projectMembers ?? []) { const projectId = projectMap.get(row.projectId); const memberId = memberMap.get(row.memberId); if (projectId && memberId) await tx.insert(projectMembers).values({ companyId: company.id, projectId, memberId }); }
-      for (const row of body.backup!.invitations ?? []) await tx.insert(companyInvitations).values({ companyId: company.id, email: row.email, role: row.role, managerId: row.managerId ? memberMap.get(row.managerId) ?? null : null, teamId: row.teamId ? teamMap.get(row.teamId) ?? null : null, tokenHash: row.tokenHash, status: row.status, expiresAt: new Date(row.expiresAt), acceptedAt: row.acceptedAt ? new Date(row.acceptedAt) : null, createdAt: row.createdAt ? new Date(row.createdAt) : undefined });
-      return company;
+      const teamMap = new Map<string, string>();
+      for (const row of source.teams ?? []) {
+        const [team] = await tx.insert(teams).values({ companyId: company.id, name: row.name, managerId: mapId(row.managerId, memberMap) }).returning(); teamMap.set(row.id, team.id);
+      }
+      for (const row of source.members ?? []) {
+        const memberId = memberMap.get(row.id); if (memberId) await tx.update(members).set({ managerId: mapId(row.managerId, memberMap), teamId: mapId(row.teamId, teamMap) }).where(eq(members.id, memberId));
+      }
+      const fallbackApproverId = mapId(source.company.fallbackApproverId, memberMap);
+      if (fallbackApproverId) await tx.update(companies).set({ fallbackApproverId }).where(eq(companies.id, company.id));
+
+      const clientMap = new Map<string, string>();
+      for (const row of source.clients ?? []) { const [client] = await tx.insert(clients).values({ companyId: company.id, name: row.name, archivedAt: toDate(row.archivedAt) }).returning(); clientMap.set(row.id, client.id); }
+      const projectMap = new Map<string, string>();
+      for (const row of source.projects ?? []) { const clientId = mapId(row.clientId, clientMap); if (!clientId) continue; const [project] = await tx.insert(projects).values({ companyId: company.id, clientId, name: row.name, code: row.code, billableDefault: row.billableDefault, archivedAt: toDate(row.archivedAt) }).returning(); projectMap.set(row.id, project.id); }
+      const taskMap = new Map<string, string>();
+      for (const row of source.tasks ?? []) { const [task] = await tx.insert(tasks).values({ companyId: company.id, projectId: mapId(row.projectId, projectMap), name: row.name, billable: row.billable, archivedAt: toDate(row.archivedAt) }).returning(); taskMap.set(row.id, task.id); }
+      for (const row of source.projectMembers ?? []) { const projectId = mapId(row.projectId, projectMap); const memberId = mapId(row.memberId, memberMap); if (projectId && memberId) await tx.insert(projectMembers).values({ companyId: company.id, projectId, memberId }).onConflictDoNothing(); }
+
+      const timerMap = new Map<string, string>();
+      for (const row of source.timers ?? []) {
+        const memberId = mapId(row.memberId, memberMap); const projectId = mapId(row.projectId, projectMap); if (!memberId || !projectId) continue;
+        const [timer] = await tx.insert(timers).values({ companyId: company.id, memberId, projectId, taskId: mapId(row.taskId, taskMap), notes: row.notes ?? '', startedAt: new Date(row.startedAt), stoppedAt: toDate(row.stoppedAt), clientRequestId: `${row.clientRequestId}:restored:${company.id}`, stopRequestId: row.stopRequestId ? `${row.stopRequestId}:restored:${company.id}` : null }).returning(); timerMap.set(row.id, timer.id);
+      }
+      const timesheetMap = new Map<string, string>();
+      for (const row of source.timesheets ?? []) { const memberId = mapId(row.memberId, memberMap); if (!memberId) continue; const [sheet] = await tx.insert(timesheets).values({ companyId: company.id, memberId, weekStartDate: row.weekStartDate, state: row.state, revision: row.revision, submittedAt: toDate(row.submittedAt), submittedRevision: row.submittedRevision, reviewerId: mapId(row.reviewerId, memberMap), reviewedAt: toDate(row.reviewedAt), version: row.version }).returning(); timesheetMap.set(row.id, sheet.id); }
+      for (const row of source.timeEntries ?? []) { const memberId = mapId(row.memberId, memberMap); const projectId = mapId(row.projectId, projectMap); if (!memberId || !projectId) continue; await tx.insert(timeEntries).values({ companyId: company.id, memberId, projectId, taskId: mapId(row.taskId, taskMap), workDate: row.workDate, seconds: row.seconds, startedAt: toDate(row.startedAt), endedAt: toDate(row.endedAt), notes: row.notes ?? '', billable: row.billable, source: row.source, timerId: mapId(row.timerId, timerMap), version: row.version, createdBy: mapId(row.createdBy, memberMap) ?? memberId, updatedAt: toDate(row.updatedAt) ?? new Date(), deletedAt: toDate(row.deletedAt) }); }
+      for (const row of source.revisions ?? []) { const timesheetId = mapId(row.timesheetId, timesheetMap); if (!timesheetId) continue; await tx.insert(timesheetRevisions).values({ companyId: company.id, timesheetId, revision: row.revision, state: row.state, snapshot: row.snapshot, totals: row.totals, sha256: row.sha256, actorId: mapId(row.actorId, memberMap), comment: row.comment, createdAt: toDate(row.createdAt) ?? new Date() }); }
+      for (const row of source.invitations ?? []) await tx.insert(companyInvitations).values({ companyId: company.id, email: row.email, role: row.role, managerId: mapId(row.managerId, memberMap), teamId: mapId(row.teamId, teamMap), tokenHash: `${row.tokenHash}:restored:${company.id}`, status: row.status, expiresAt: new Date(row.expiresAt), acceptedAt: toDate(row.acceptedAt), createdAt: toDate(row.createdAt) ?? new Date() });
+
+      const batchMap = new Map<string, string>();
+      for (const row of source.importBatches ?? []) { const [batch] = await tx.insert(importBatches).values({ companyId: company.id, kind: row.kind, fileSha256: row.fileSha256, idempotencyKey: `${row.idempotencyKey}:restored:${company.id}`, dryRun: row.dryRun, result: row.result, appliedAt: toDate(row.appliedAt), createdAt: toDate(row.createdAt) ?? new Date() }).returning(); batchMap.set(row.id, batch.id); }
+      for (const row of source.importRows ?? []) { const batchId = mapId(row.batchId, batchMap); if (batchId) await tx.insert(importRows).values({ companyId: company.id, batchId, rowNumber: row.rowNumber, data: row.data, rowHash: row.rowHash, error: row.error, status: row.status }); }
+
+      const jobMap = new Map<string, string>();
+      for (const row of source.jobs ?? []) { const [job] = await tx.insert(jobs).values({ companyId: company.id, kind: row.kind, payload: row.payload, dedupeKey: `${row.dedupeKey}:restored:${company.id}`, runAfter: new Date(row.runAfter), attempts: row.attempts, status: row.status, lastError: row.lastError, lockedAt: toDate(row.lockedAt), completedAt: toDate(row.completedAt), createdAt: toDate(row.createdAt) ?? new Date() }).returning(); jobMap.set(row.id, job.id); }
+      for (const row of source.emailDeliveries ?? []) await tx.insert(emailDeliveries).values({ companyId: company.id, jobId: mapId(row.jobId, jobMap), to: row.to, template: row.template, status: row.status, providerId: row.providerId, error: row.error, createdAt: toDate(row.createdAt) ?? new Date() });
+      for (const row of source.auditEvents ?? []) await tx.insert(auditEvents).values({ companyId: company.id, actorId: mapId(row.actorId, memberMap), action: row.action, subject: row.subject, details: row.details, createdAt: toDate(row.createdAt) ?? new Date() });
+      return { company, maps: { members: Object.fromEntries(memberMap), teams: Object.fromEntries(teamMap), clients: Object.fromEntries(clientMap), projects: Object.fromEntries(projectMap), tasks: Object.fromEntries(taskMap), timers: Object.fromEntries(timerMap), timesheets: Object.fromEntries(timesheetMap), importBatches: Object.fromEntries(batchMap), jobs: Object.fromEntries(jobMap) } };
     });
-    const restoredData = { members: await db.select().from(members).where(eq(members.companyId, restored.id)), clients: await db.select().from(clients).where(eq(clients.companyId, restored.id)), projects: await db.select().from(projects).where(eq(projects.companyId, restored.id)), tasks: await db.select().from(tasks).where(eq(tasks.companyId, restored.id)), timeEntries: await db.select().from(timeEntries).where(eq(timeEntries.companyId, restored.id)), timesheets: await db.select().from(timesheets).where(eq(timesheets.companyId, restored.id)), revisions: await db.select().from(timesheetRevisions).where(eq(timesheetRevisions.companyId, restored.id)) };
-    const sourceSummary = summary(body.backup!); const restoredSummary = summary(restoredData);
-    const sourceDataSha = digest(JSON.stringify(sourceSummary)); const restoredDataSha = digest(JSON.stringify(restoredSummary));
-    const sourceRowsSha = digest(JSON.stringify(canonicalRows(body.backup!))); const restoredRowsSha = digest(JSON.stringify(canonicalRows(restoredData)));
-    return jsonOk({ company: restored, sha256, isolated: true, verification: { counts: { source: sourceSummary.counts, restored: restoredSummary.counts, match: JSON.stringify(sourceSummary.counts) === JSON.stringify(restoredSummary.counts) }, totals: { source: sourceSummary.totals, restored: restoredSummary.totals, match: JSON.stringify(sourceSummary.totals) === JSON.stringify(restoredSummary.totals) }, rowDigest: { source: sourceRowsSha, restored: restoredRowsSha, match: sourceRowsSha === restoredRowsSha }, sha256: { source: sourceDataSha, restored: restoredDataSha, match: sourceDataSha === restoredDataSha } } });
+
+    const restoredData = await backupForCompany(db, restored.company.id);
+    const sourceSummary = summary(source); const restoredSummary = summary(restoredData);
+    const sourceCanonical = canonical(source); const restoredCanonical = canonical(restoredData);
+    return jsonOk({ company: restored.company, sha256: bodySha, isolated: restored.company.id !== actor.companyId, idRemapping: restored.maps, verification: {
+      counts: { source: sourceSummary.counts, restored: restoredSummary.counts, match: JSON.stringify(sourceSummary.counts) === JSON.stringify(restoredSummary.counts) },
+      totals: { source: sourceSummary.totals, restored: restoredSummary.totals, match: JSON.stringify(sourceSummary.totals) === JSON.stringify(restoredSummary.totals) },
+      sha256: { source: bodySha, restored: digest(JSON.stringify(restoredData)), sourceCanonical: digest(sourceCanonical), restoredCanonical: digest(restoredCanonical), canonicalMatch: digest(sourceCanonical) === digest(restoredCanonical), match: digest(sourceCanonical) === digest(restoredCanonical) },
+    }});
   });
 }

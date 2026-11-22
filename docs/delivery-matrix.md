@@ -1,13 +1,14 @@
 # Tempo delivery matrix
 
-| Contract area | Status | Evidence / remaining proof |
-| --- | --- | --- |
-| Company scoped roles and second-company selection | Partial | `x-company-id` selection is server checked; real role-account walkthrough is Not run |
-| Time, timezone, DST, cutoff and approval locks | Partial | Existing unit/integration coverage plus new archived/future guards; race proof is Not run |
-| Review queues, reports and formula-safe exports | Implemented locally | `/api/review`, `/api/reports`, `/api/exports`; browser and scale evidence Not run |
-| CSV preview, row errors, retry-safe apply | Implemented locally | `/api/imports`; representative files and locked-period retry proof Not run |
-| Durable email jobs and reminders | Implemented locally | Deduplicated due/review reminder scheduling, tick processing and admin visibility; provider delivery is Blocked without production credentials |
-| Archive/restore and historical names | Implemented locally | Existing archive routes plus backup restore; end-to-end recovery evidence Not run |
-| Backup and isolated restore | Implemented locally | `/api/backups`, SHA-256 response header, timesheet/revision restore and returned count/total/data-hash verification; end-to-end recovery evidence Not run |
-| 200-person benchmark | Not run | Synthetic fixture and timings still required |
-| Published preview/device/client evidence | Not run | Deferred until implementation review and proof window |
+| Contract area | Status | Implemented evidence | Unverified / remaining proof |
+| --- | --- | --- | --- |
+| Company scoped roles and second-company selection | Implemented locally | requireActor requires x-company-id when a user has multiple active memberships; /api/me uses the same rule; every scoped query carries company filters | Real two-company role-account walkthrough |
+| Session revocation and sole-admin recovery | Implemented locally | /api/sessions lists and revokes owned sessions or all other sessions, with audit events; Better Auth reset flow revokes sessions on reset; member updates retain the sole-admin guard | Real reset email, revoked-cookie, and recovery walkthrough |
+| Time, timezone, DST, cutoff and approval locks | Implemented locally | Existing time/timesheet guards and transactional row locks | Race and DST proof on populated fixtures |
+| Review queues and reports | Implemented locally | Server-side scoped filtering, deterministic ordering, bounded pages, and totals | 200-person response timings |
+| CSV exports | Implemented locally | Repeatable-read transaction, formula-safe CSV, deterministic bounded pages for entries and approved snapshots | Full export reconciliation against fixture totals |
+| CSV preview/apply/retry | Implemented locally | Stored import batches/rows, idempotency keys, row errors, locked-period checks, retry-safe duplicate detection | Quoted/multiline fixture and locked retry proof |
+| Durable email jobs | Implemented locally | PostgreSQL transaction claim with FOR UPDATE SKIP LOCKED, stale-running reclamation, attempt increment, dedupe key, unique delivery job index, and admin pagination | Provider delivery with production credentials |
+| Backup and isolated restore | Implemented locally | Full captured entity/relationship restore, ID maps, SHA/count/total/digest verification | Populated isolated database recovery evidence |
+| 200-person benchmark | Not run | Pagination is bounded to 100/1,000 depending on endpoint and ordering is deterministic | Synthetic 200-person fixture and timings |
+| Published/device/client evidence | Not run | Deferred by instruction | Preview/published, phone, walkthrough, and client acceptance |

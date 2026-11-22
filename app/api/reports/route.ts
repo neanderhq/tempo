@@ -1,6 +1,6 @@
 import { and, eq, gte, isNull, lte } from 'drizzle-orm';
 import { clients, members, projects, timeEntries, tasks } from '../../db/schema';
-import { jsonOk, requireActor, runRoute } from '../../lib/api';
+import { jsonOk, pagination, requireActor, runRoute } from '../../lib/api';
 
 export async function GET(request: Request) {
   return runRoute(async () => {
@@ -23,6 +23,9 @@ export async function GET(request: Request) {
       add(byProject, row.project.id, { projectId: row.project.id, name: row.project.name, seconds: row.entry.seconds, billableSeconds: row.entry.billable ? row.entry.seconds : 0 });
       add(byClient, row.client.id, { clientId: row.client.id, name: row.client.name, seconds: row.entry.seconds, billableSeconds: row.entry.billable ? row.entry.seconds : 0 });
     }
-    return jsonOk({ from, to, totals: { seconds: visible.reduce((n, r) => n + r.entry.seconds, 0), billableSeconds: visible.reduce((n, r) => n + (r.entry.billable ? r.entry.seconds : 0), 0) }, byPerson: [...byPerson.values()], byProject: [...byProject.values()], byClient: [...byClient.values()] });
+    const { page, pageSize, offset } = pagination(request, { pageSize: 50, maxPageSize: 100 });
+    const sortRows = <T extends { name: string; memberId?: string; projectId?: string; clientId?: string }>(rows: T[]) => rows.sort((a, b) => a.name.localeCompare(b.name) || String(a.memberId ?? a.projectId ?? a.clientId).localeCompare(String(b.memberId ?? b.projectId ?? b.clientId)));
+    const personRows = sortRows([...byPerson.values()]); const projectRows = sortRows([...byProject.values()]); const clientRows = sortRows([...byClient.values()]);
+    return jsonOk({ from, to, page, pageSize, totals: { seconds: visible.reduce((n, r) => n + r.entry.seconds, 0), billableSeconds: visible.reduce((n, r) => n + (r.entry.billable ? r.entry.seconds : 0), 0) }, byPerson: personRows.slice(offset, offset + pageSize), byProject: projectRows.slice(offset, offset + pageSize), byClient: clientRows.slice(offset, offset + pageSize), totalsByGroup: { people: personRows.length, projects: projectRows.length, clients: clientRows.length } });
   });
 }

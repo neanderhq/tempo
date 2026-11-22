@@ -290,7 +290,7 @@ export const emailDeliveries = pgTable('email_deliveries', {
   providerId: text('provider_id'),
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index('email_deliveries_company_created_index').on(table.companyId, table.createdAt)]);
+}, (table) => [index('email_deliveries_company_created_index').on(table.companyId, table.createdAt), uniqueIndex('email_deliveries_job_unique').on(table.jobId).where(sql`${table.jobId} is not null`)]);
 
 export const importBatches = pgTable('import_batches', {
   id: uuid('id').defaultRandom().primaryKey(),

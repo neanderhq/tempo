@@ -1,5 +1,5 @@
-import { eq } from 'drizzle-orm';
-import { companies } from '../../db/schema';
+import { and, eq } from 'drizzle-orm';
+import { companies, members } from '../../db/schema';
 import { jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 import { audit } from '../../lib/timesheet';
 
@@ -21,7 +21,13 @@ export async function PATCH(request: Request) {
     if (body.timezone !== undefined) { try { new Intl.DateTimeFormat('en-US', { timeZone: body.timezone }); } catch { return new Response('Invalid timezone', { status: 400 }); } values.timezone = body.timezone; }
     if (body.weekStart !== undefined) { if (!Number.isInteger(body.weekStart) || body.weekStart < 0 || body.weekStart > 6) return new Response('Invalid week start', { status: 400 }); values.weekStart = body.weekStart; }
     if (body.cutoffLockDate !== undefined) values.cutoffLockDate = body.cutoffLockDate;
-    if (body.fallbackApproverId !== undefined) values.fallbackApproverId = body.fallbackApproverId;
+    if (body.fallbackApproverId !== undefined) {
+      if (body.fallbackApproverId) {
+        const [approver] = await db.select({ id: members.id }).from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, body.fallbackApproverId), eq(members.active, true))).limit(1);
+        if (!approver) return new Response('Fallback approver must be an active member of this company.', { status: 400 });
+      }
+      values.fallbackApproverId = body.fallbackApproverId;
+    }
     const [company] = await db.update(companies).set(values).where(eq(companies.id, actor.companyId)).returning();
     if (body.cutoffLockDate !== undefined) await db.transaction(async (tx) => audit(tx, actor.companyId, actor.memberId, 'cutoff_lock_changed', actor.companyId, { cutoffLockDate: body.cutoffLockDate }));
     return jsonOk(company);

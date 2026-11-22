@@ -1,6 +1,6 @@
 import { and, asc, eq, gte, isNull, lte } from 'drizzle-orm';
 import { clients, companies, members, projects, timeEntries, timesheets } from '../../db/schema';
-import { canManageMember, jsonOk, requireActor, requireRole, runRoute } from '../../lib/api';
+import { canManageMember, jsonOk, pagination, requireActor, requireRole, runRoute } from '../../lib/api';
 import { weekStartForDate, weekDates } from '../../lib/timesheet';
 import { reminderDueAt } from '../../lib/jobs';
 
@@ -10,8 +10,7 @@ export async function GET(request: Request) {
     requireRole(actor, ['admin', 'manager']);
     const url = new URL(request.url);
     const state = url.searchParams.get('state') ?? 'submitted';
-    const page = Math.max(1, Number(url.searchParams.get('page') ?? 1));
-    const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') ?? 25)));
+    const { page, pageSize, offset } = pagination(request, { pageSize: 25, maxPageSize: 100 });
     const from = url.searchParams.get('from'); const to = url.searchParams.get('to');
     const person = url.searchParams.get('memberId'); const team = url.searchParams.get('teamId');
     const projectId = url.searchParams.get('projectId'); const clientId = url.searchParams.get('clientId');
@@ -36,6 +35,7 @@ export async function GET(request: Request) {
         return entries.some((e) => dates.has(e.entry.workDate) && e.entry.memberId === r.member.id && (!projectId || e.project.id === projectId) && (!clientId || e.client.id === clientId));
       });
     }
-    return jsonOk({ items: scoped.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: scoped.length, state });
+    scoped.sort((a, b) => String(a.timesheet.weekStartDate).localeCompare(String(b.timesheet.weekStartDate)) || a.member.id.localeCompare(b.member.id) || String(a.timesheet.id ?? '').localeCompare(String(b.timesheet.id ?? '')));
+    return jsonOk({ items: scoped.slice(offset, offset + pageSize), page, pageSize, total: scoped.length, state });
   });
 }

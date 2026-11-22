@@ -1,13 +1,15 @@
-import { and, eq, count } from 'drizzle-orm';
+import { and, asc, count, eq } from 'drizzle-orm';
 import { members } from '../../db/schema';
-import { canManageMember, jsonError, jsonOk, readJson, requireActor, runRoute } from '../../lib/api';
+import { canManageMember, jsonError, jsonOk, pagination, readJson, requireActor, runRoute } from '../../lib/api';
+import { audit } from '../../lib/timesheet';
 
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
-    const url = new URL(request.url); const page = Math.max(1, Number(url.searchParams.get('page') ?? 1)); const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') ?? 50)));
+    const { page, pageSize, offset } = pagination(request, { pageSize: 50, maxPageSize: 100 });
     const conditions = actor.role === 'admin' ? eq(members.companyId, actor.companyId) : actor.role === 'manager' ? and(eq(members.companyId, actor.companyId), eq(members.managerId, actor.memberId)) : and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId));
-    const rows = await db.select().from(members).where(conditions); return jsonOk({ items: rows.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: rows.length });
+    const [{ total }] = await db.select({ total: count() }).from(members).where(conditions);
+    const rows = await db.select().from(members).where(conditions).orderBy(asc(members.id)).limit(pageSize).offset(offset); return jsonOk({ items: rows, page, pageSize, total });
   });
 }
 
@@ -36,6 +38,7 @@ export async function PATCH(request: Request) {
     if (body.timezone !== undefined) values.timezone = body.timezone;
     if (body.active !== undefined) { values.active = body.active; values.deactivatedAt = body.active ? null : new Date(); }
     const [updated] = await db.update(members).set(values).where(and(eq(members.companyId, actor.companyId), eq(members.id, target.id))).returning();
+    await db.transaction(async (tx) => audit(tx, actor.companyId, actor.memberId, 'member_updated', target.id, { changes: values }));
     return jsonOk(updated);
   });
 }

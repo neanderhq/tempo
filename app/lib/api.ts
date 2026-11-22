@@ -61,6 +61,14 @@ export async function requireActor(request: Request): Promise<{ db: Database; ac
   return { db, actor: { ...member, userId: session.user.id } };
 }
 
+export function pagination(request: Request, defaults: { page?: number; pageSize?: number; maxPageSize?: number } = {}) {
+  const url = new URL(request.url);
+  const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? String(defaults.page ?? 1), 10) || 1);
+  const maxPageSize = defaults.maxPageSize ?? 100;
+  const pageSize = Math.min(maxPageSize, Math.max(1, Number.parseInt(url.searchParams.get('pageSize') ?? String(defaults.pageSize ?? 25), 10) || (defaults.pageSize ?? 25)));
+  return { page, pageSize, offset: (page - 1) * pageSize };
+}
+
 export function requireRole(actor: Actor, roles: Role[]) {
   if (!roles.includes(actor.role)) throw new Response('Insufficient role', { status: 403 });
 }

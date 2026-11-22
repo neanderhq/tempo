@@ -2,6 +2,9 @@
 
 | ID | Reproduction | Expected | Actual | Status |
 | --- | --- | --- | --- | --- |
-| B-001 | Use a member with multiple company memberships without `x-company-id` | Explicit company choice | First active membership remains the default | Workaround: send `x-company-id`; follow-up UI wiring required |
-| B-002 | Run email job without `RESEND_API_KEY` in production | Durable provider delivery | Job retries/fails and records the error | Expected configuration blocker |
-| B-003 | Run full proof suite after Phase 2 changes | Complete evidence | Not run by instruction | Not run |
+| B-001 | Request a scoped API as a user with multiple active company memberships without x-company-id | Explicit company choice | API returns a 400 asking for x-company-id | Fixed locally; UI selection walkthrough still unverified |
+| B-002 | Run an email job without RESEND_API_KEY | Durable provider delivery | Job records a skipped/failed delivery and retries according to policy | Expected configuration blocker; production provider proof not run |
+| B-003 | Retry the same email job or run two ticks concurrently | One delivery record and one job execution | Job claim is transaction-locked and delivery has a unique job index | Fixed locally; concurrency proof not run |
+| B-004 | Restore a backup into the same database | New isolated company with all captured records and links | Restore creates a namespaced company and returns old-to-new ID maps plus verification | Fixed locally; populated recovery proof not run |
+| B-005 | Revoke another session or all other sessions | Only owned target sessions are removed and action is auditable | /api/sessions enforces user ownership and writes audit events | Fixed locally; browser cookie/session walkthrough not run |
+| B-006 | Run the final proof suite | Complete release evidence | Not run by instruction | Not run |
