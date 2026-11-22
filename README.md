@@ -16,6 +16,13 @@ Open http://localhost:3000. Application source is in `app/`; the display name is
 `project.json`. No credentials or external services are needed for the shell.
 Put real local environment values in ignored `.env.local`.
 
+The initial PostgreSQL schema is groundwork only; the app does not yet use it
+and is not ready for real company or time data. To apply migrations to a local
+development database, set `DATABASE_URL` in your shell and run `pnpm db:migrate`.
+This is an explicit operation and is never run automatically at startup. For
+schema changes, generate and review SQL using `pnpm db:generate`.
+Production database provisioning is not yet configured.
+
 ## Checks
 
 ```sh

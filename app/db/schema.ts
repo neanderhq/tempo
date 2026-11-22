@@ -1,0 +1,131 @@
+import { sql } from 'drizzle-orm';
+import { boolean, check, date, foreignKey, index, integer, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
+
+export const memberRole = pgEnum('member_role', ['admin', 'manager', 'member']);
+export const entrySource = pgEnum('entry_source', ['manual', 'timer', 'import']);
+
+export const companies = pgTable('companies', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  name: text('name').notNull(),
+  timezone: text('timezone').notNull(),
+  weekStart: integer('week_start').notNull(),
+  cutoffLockDate: date('cutoff_lock_date'),
+}, (table) => [check('companies_week_start_check', sql`${table.weekStart} between 0 and 6`)]);
+
+export const members = pgTable('members', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  userId: text('user_id').notNull(),
+  role: memberRole('role').notNull(),
+  managerId: uuid('manager_id'),
+  teamId: uuid('team_id'),
+  timezone: text('timezone'),
+  active: boolean('active').notNull().default(true),
+  invitedAt: timestamp('invited_at', { withTimezone: true }),
+  deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
+}, (table): PgTableExtraConfigValue[] => [
+  unique('members_company_id_id_unique').on(table.companyId, table.id),
+  unique('members_company_user_unique').on(table.companyId, table.userId),
+  foreignKey({ name: 'members_manager_company_fk', columns: [table.companyId, table.managerId], foreignColumns: [table.companyId, table.id] }),
+  foreignKey({ name: 'members_team_company_fk', columns: [table.companyId, table.teamId], foreignColumns: [teams.companyId, teams.id] }),
+]);
+
+export const teams = pgTable('teams', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  name: text('name').notNull(),
+  managerId: uuid('manager_id'),
+}, (table): PgTableExtraConfigValue[] => [
+  unique('teams_company_id_id_unique').on(table.companyId, table.id),
+  foreignKey({ name: 'teams_manager_company_fk', columns: [table.companyId, table.managerId], foreignColumns: [members.companyId, members.id] }),
+]);
+
+export const clients = pgTable('clients', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  name: text('name').notNull(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+}, (table) => [unique('clients_company_id_id_unique').on(table.companyId, table.id)]);
+
+export const projects = pgTable('projects', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  clientId: uuid('client_id').notNull(),
+  name: text('name').notNull(),
+  code: text('code').notNull(),
+  billableDefault: boolean('billable_default').notNull(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+}, (table) => [
+  unique('projects_company_id_id_unique').on(table.companyId, table.id),
+  foreignKey({ name: 'projects_client_company_fk', columns: [table.companyId, table.clientId], foreignColumns: [clients.companyId, clients.id] }),
+]);
+
+export const tasks = pgTable('tasks', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  projectId: uuid('project_id'),
+  name: text('name').notNull(),
+  billable: boolean('billable').notNull(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+}, (table) => [
+  unique('tasks_company_id_id_unique').on(table.companyId, table.id),
+  foreignKey({ name: 'tasks_project_company_fk', columns: [table.companyId, table.projectId], foreignColumns: [projects.companyId, projects.id] }),
+]);
+
+export const projectMembers = pgTable('project_members', {
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  projectId: uuid('project_id').notNull(),
+  memberId: uuid('member_id').notNull(),
+}, (table) => [
+  unique('project_members_unique').on(table.companyId, table.projectId, table.memberId),
+  foreignKey({ name: 'project_members_project_company_fk', columns: [table.companyId, table.projectId], foreignColumns: [projects.companyId, projects.id] }),
+  foreignKey({ name: 'project_members_member_company_fk', columns: [table.companyId, table.memberId], foreignColumns: [members.companyId, members.id] }),
+]);
+
+export const timers = pgTable('timers', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  memberId: uuid('member_id').notNull(),
+  projectId: uuid('project_id').notNull(),
+  taskId: uuid('task_id'),
+  notes: text('notes').notNull().default(''),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+  stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+  clientRequestId: text('client_request_id').notNull(),
+}, (table) => [
+  unique('timers_company_id_id_unique').on(table.companyId, table.id),
+  unique('timers_member_request_unique').on(table.companyId, table.memberId, table.clientRequestId),
+  uniqueIndex('timers_one_running_per_member').on(table.companyId, table.memberId).where(sql`${table.stoppedAt} is null`),
+  foreignKey({ name: 'timers_member_company_fk', columns: [table.companyId, table.memberId], foreignColumns: [members.companyId, members.id] }),
+  foreignKey({ name: 'timers_project_company_fk', columns: [table.companyId, table.projectId], foreignColumns: [projects.companyId, projects.id] }),
+  foreignKey({ name: 'timers_task_company_fk', columns: [table.companyId, table.taskId], foreignColumns: [tasks.companyId, tasks.id] }),
+]);
+
+export const timeEntries = pgTable('time_entries', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id),
+  memberId: uuid('member_id').notNull(),
+  projectId: uuid('project_id').notNull(),
+  taskId: uuid('task_id'),
+  workDate: date('work_date').notNull(),
+  seconds: integer('seconds').notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+  notes: text('notes').notNull().default(''),
+  billable: boolean('billable').notNull(),
+  source: entrySource('source').notNull(),
+  timerId: uuid('timer_id'),
+  version: integer('version').notNull().default(1),
+  createdBy: uuid('created_by').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+}, (table) => [
+  check('time_entries_seconds_check', sql`${table.seconds} between 1 and 86400`),
+  index('time_entries_member_date_index').on(table.companyId, table.memberId, table.workDate),
+  foreignKey({ name: 'entries_member_company_fk', columns: [table.companyId, table.memberId], foreignColumns: [members.companyId, members.id] }),
+  foreignKey({ name: 'entries_creator_company_fk', columns: [table.companyId, table.createdBy], foreignColumns: [members.companyId, members.id] }),
+  foreignKey({ name: 'entries_project_company_fk', columns: [table.companyId, table.projectId], foreignColumns: [projects.companyId, projects.id] }),
+  foreignKey({ name: 'entries_task_company_fk', columns: [table.companyId, table.taskId], foreignColumns: [tasks.companyId, tasks.id] }),
+  foreignKey({ name: 'entries_timer_company_fk', columns: [table.companyId, table.timerId], foreignColumns: [timers.companyId, timers.id] }),
+]);
