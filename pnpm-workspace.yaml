@@ -1,3 +1,6 @@
-allowBuilds: {}
+allowBuilds:
+  '@prisma/client': true
+  better-sqlite3: true
+  esbuild: true
 overrides:
   source-map-js: '1.2.2'
