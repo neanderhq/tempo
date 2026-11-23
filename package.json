@@ -14,6 +14,8 @@
     "lint": "eslint .",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node scripts/migrate.mjs",
+    "db:seed": "node --env-file-if-exists=.env.local --env-file-if-exists=.env.seed.local scripts/seed.mjs",
+    "db:seed:check": "node --env-file-if-exists=.env.local --env-file-if-exists=.env.seed.local scripts/seed.mjs --check",
     "auth:generate": "better-auth generate --config scripts/better-auth.config.ts --output drizzle/better-auth.generated.ts --yes",
     "test": "node scripts/run-tests.mjs",
     "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",

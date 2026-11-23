@@ -36,6 +36,40 @@ member role, record ownership and project membership server-side. Production
 requires `DATABASE_URL`, `BETTER_AUTH_SECRET`, `COMPANY_SETUP_KEY`, and the email
 settings shown in `.env.example`.
 
+## Synthetic local dataset
+
+After migrating an isolated local PostgreSQL database, put `DATABASE_URL` and a
+new `TEMPO_SEED_PASSWORD` (16–128 characters) in ignored `.env.seed.local`, then run:
+
+```sh
+pnpm db:seed
+pnpm db:seed:check
+```
+
+The command accepts only loopback PostgreSQL databases and refuses production.
+It inserts both companies in one transaction, prints counts and exact totals in
+seconds, and never prints the password. Repeating it validates the existing seed;
+it never resets, overwrites or adopts existing data. A name, identity or email
+collision, or changed seed data, fails without replacing records. Use a separate
+empty database for a fresh run. `db:seed:check` validates without inserting data.
+
+Northwind Studio has 200 people (1 admin, 12 managers, 187 members), 8 teams,
+25 clients, 60 projects, 180 tasks, 600 project memberships, 40,000 time entries
+and 1,600 timesheets. Harbor Labs has 4 separate people, 3 projects and 800 entries
+for isolation checks. Both cover the eight Monday-based weeks from 28 September
+through 22 November 2026 in Europe/Rome. Each person has 40 hours per week,
+25 billable hours; Northwind totals are 230,400,000 seconds and 144,000,000 billable
+seconds. Timesheets include draft, submitted, changes requested and approved;
+one Northwind approved week is reopened by its admin with a recorded reason.
+These are direct synthetic database fixtures, not proof that API workflows pass.
+Historical seed events use distinct revision numbers, satisfying both the current
+revision key and the planned `(company_id, timesheet_id, revision, state)` key.
+
+Sign in using the local seed password and `admin@northwind.test`,
+`manager-001@northwind.test`, `member-001@northwind.test` or `admin@harbor.test`.
+All 204 accounts have `.test` emails and locally hashed passwords. No invitations,
+email jobs, timers or external-service calls are created.
+
 ## Checks
 
 ```sh
