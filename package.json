@@ -20,7 +20,8 @@
     "test": "node scripts/run-tests.mjs",
     "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
-    "test:production": "node scripts/verify-production.mjs"
+    "test:production": "node scripts/verify-production.mjs",
+    "perf": "node scripts/perf.mjs"
   },
   "dependencies": {
     "better-auth": "1.7.27",

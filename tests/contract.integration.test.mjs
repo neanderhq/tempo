@@ -562,3 +562,34 @@ test('a revoked Better Auth session gets 401 on the next request', async () => {
   await expectStatus(await call(meRoute.GET, first, '/api/me', { method: 'GET' }), 200);
   assert.equal(await count("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='session_revoked'", [companyId]), 1);
 });
+
+test('a refused timer stop can be retried with the same stopRequestId once the cause is fixed, and a later retry replays the result', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: manager.id });
+  const target = await project(companyId, [worker.id]);
+  const week = '2026-09-14';
+  await entry(worker, target.id, '2026-09-14', 3600);
+  const approved = await approve(manager, await submit(worker, week));
+  const timer = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId: target.id, clientRequestId: randomUUID() } }), 201);
+  await pool.query('UPDATE timers SET started_at=$2 WHERE id=$1', [timer.id, '2026-09-16T09:00:00Z']);
+  const stopRequestId = randomUUID();
+  const stop = () => call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt: '2026-09-16T10:30:00Z' } });
+
+  // The approved week refuses the stop; the timer keeps running and nothing is remembered under the request id.
+  assert.equal(await expectStatus(await stop(), 409), 'The approved week is frozen for all seven days.');
+  const running = await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200);
+  assert.deepEqual([running.id, running.stoppedAt, running.stopRequestId], [timer.id, null, null]);
+
+  // Once an admin reopens the week, the same stop request succeeds, and a later retry replays it.
+  await expectStatus(await transition(admin, { action: 'reopen', memberId: worker.id, weekStartDate: week, expectedVersion: approved.version, reason: 'Timer left running' }), 200);
+  const stopped = await expectStatus(await stop(), 200);
+  assert.deepEqual([stopped.timer.id, stopped.timer.stopRequestId], [timer.id, stopRequestId]);
+  assert.deepEqual(stopped.entries.map((item) => [item.workDate, item.seconds]), [['2026-09-16', 5400]]);
+  const entriesAfterStop = await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND deleted_at IS NULL', [companyId]);
+  const replayed = await expectStatus(await stop(), 200);
+  assert.deepEqual(sorted(replayed.entries.map((item) => item.id)), sorted(stopped.entries.map((item) => item.id)));
+  assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND deleted_at IS NULL', [companyId]), entriesAfterStop);
+  assert.equal(entriesAfterStop, 2);
+});
