@@ -172,6 +172,7 @@ export const timers = pgTable('timers', {
   notes: text('notes').notNull().default(''),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
   stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+  discardedAt: timestamp('discarded_at', { withTimezone: true }),
   clientRequestId: text('client_request_id').notNull(),
   stopRequestId: text('stop_request_id'),
 }, (table) => [

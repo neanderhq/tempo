@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean };
 type Entry = { id: string; projectId: string; workDate: string; seconds: number; notes: string; billable: boolean };
@@ -34,10 +34,18 @@ export default function Home() {
   const [selectedProject, setSelectedProject] = useState('');
   const [busy, setBusy] = useState(false);
   const [timesheet, setTimesheet] = useState<Timesheet | null>(null);
+  const [overdueTimer, setOverdueTimer] = useState<{ startedAt: string } | null>(null);
+  // A retried stop reuses its request id so the server returns the original result instead of stopping twice.
+  const stopRequestId = useRef<string | null>(null);
 
   async function request<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } });
-    if (!response.ok) throw Object.assign(new Error(await response.text()), { status: response.status });
+    if (!response.ok) {
+      const text = await response.text();
+      let body: { error?: string; startedAt?: string } | undefined;
+      try { body = JSON.parse(text); } catch { body = undefined; }
+      throw Object.assign(new Error(body?.error ?? text), { status: response.status, body });
+    }
     return response.json() as Promise<T>;
   }
 
@@ -83,12 +91,32 @@ export default function Home() {
     setBusy(true); setError('');
     try {
       if (timer) {
-        await request('/api/timer', { method: 'POST', body: JSON.stringify({ stopRequestId: crypto.randomUUID() }) });
+        stopRequestId.current ??= crypto.randomUUID();
+        try {
+          await request('/api/timer', { method: 'POST', body: JSON.stringify({ action: 'stop', stopRequestId: stopRequestId.current }) });
+        } catch (caught) {
+          const failure = caught as { status?: number; body?: { startedAt?: string } };
+          if (failure.status === 409 && failure.body?.startedAt) { setOverdueTimer({ startedAt: failure.body.startedAt }); return; }
+          throw caught;
+        }
+        stopRequestId.current = null;
       } else {
         if (!selectedProject) throw new Error('Create or select a project before starting a timer.');
         await request('/api/timer', { method: 'POST', body: JSON.stringify({ projectId: selectedProject, clientRequestId: crypto.randomUUID() }) });
       }
       await load();
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Timer request failed.'); }
+    finally { setBusy(false); }
+  }
+
+  async function resolveOverdueTimer(choice: 'stop' | 'discard') {
+    if (busy || !overdueTimer) return;
+    setBusy(true); setError('');
+    try {
+      stopRequestId.current ??= crypto.randomUUID();
+      const endedAt = new Date(new Date(overdueTimer.startedAt).getTime() + 86_400_000).toISOString();
+      await request('/api/timer', { method: 'POST', body: JSON.stringify(choice === 'stop' ? { action: 'stop', stopRequestId: stopRequestId.current, endedAt } : { action: 'discard', stopRequestId: stopRequestId.current }) });
+      stopRequestId.current = null; setOverdueTimer(null); await load();
     } catch (caught) { setError(caught instanceof Error ? caught.message : 'Timer request failed.'); }
     finally { setBusy(false); }
   }
@@ -123,6 +151,7 @@ export default function Home() {
       <main className="workspace" id="workspace">
         <header className="topbar"><div><p className="eyebrow">{viewer?.company.name}</p><h1>Weekly workspace</h1><p className="muted">{viewer?.session.user.email}</p></div><div className="top-actions"><button className="quiet-button" onClick={() => void load()}>Refresh</button></div></header>
         {error && <p className="auth-message">{error}</p>}
+        {overdueTimer && <div className="auth-message" role="alert"><p>This timer has run for more than 24 hours since {new Date(overdueTimer.startedAt).toLocaleString()}. Save the first 24 hours or discard it.</p><button className="outline-button" disabled={busy} onClick={() => void resolveOverdueTimer('stop')}>Save first 24 hours</button> <button className="quiet-button" disabled={busy} onClick={() => void resolveOverdueTimer('discard')}>Discard timer</button></div>}
         <section className="content-grid">
           <article className="hero-card"><div><p className="eyebrow">Focus time</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? (projectById.get(timer.projectId)?.name ?? 'Selected project') : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Project" value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)} disabled={!projects.length}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || (!timer && !selectedProject)}>{busy ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button></div></article>
           <div className="metric-row"><div><span className="metric-label">This week</span><strong>{formatHours(totalSeconds)}</strong><small>{entries.length} entries</small></div><div><span className="metric-label">Today</span><strong>{formatHours(todaySeconds)}</strong><small>{viewer?.member.timezone ?? 'Company timezone'}</small></div><div><span className="metric-label">Projects</span><strong>{projects.length}</strong><small>Available to you</small></div></div>

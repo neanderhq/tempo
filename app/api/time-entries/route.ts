@@ -1,10 +1,9 @@
 import { and, eq, gte, isNull, lte } from 'drizzle-orm';
-import { companies, members, projects, tasks, timeEntries } from '../../db/schema';
-import { parseDuration, splitByLocalDate, validateCapturedInterval, intervalsOverlap } from '../../lib/time';
-import { assertDailyTotals, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
+import { companies, members, projectMembers, projects, tasks, timeEntries } from '../../db/schema';
+import { parseDuration, splitByLocalDate, validateCapturedInterval } from '../../lib/time';
+import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
 import type { Database } from '../../db';
-import type { Tx } from '../../lib/timesheet';
 
 type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown };
 
@@ -18,9 +17,12 @@ async function targetMember(db: Parameters<typeof requireProjectAccess>[0], acto
   return member;
 }
 
-async function assertNoOverlap(db: Database | Tx, companyId: string, memberId: string, start: Date, end: Date, ignoreId?: string) {
-  const rows = await db.select({ id: timeEntries.id, startedAt: timeEntries.startedAt, endedAt: timeEntries.endedAt }).from(timeEntries).where(and(eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, memberId), isNull(timeEntries.deletedAt)));
-  for (const row of rows) if (row.startedAt && row.endedAt && row.id !== ignoreId && intervalsOverlap({ start, end }, { start: row.startedAt, end: row.endedAt })) throw new Response('The interval overlaps an existing time entry.', { status: 409 });
+async function requireTargetProject(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string, projectId: string) {
+  await requireProjectAccess(db, actor, projectId, true);
+  if (memberId !== actor.memberId) {
+    const [membership] = await db.select({ id: projectMembers.memberId }).from(projectMembers).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.projectId, projectId), eq(projectMembers.memberId, memberId))).limit(1);
+    if (!membership) throw new Response('The target member requires project membership.', { status: 403 });
+  }
 }
 
 export async function GET(request: Request) {
@@ -44,7 +46,7 @@ export async function POST(request: Request) {
     const body = await readJson<EntryBody>(request);
     const member = await targetMember(db, actor, body.memberId ?? actor.memberId);
     if (!body.projectId || !body.workDate) return jsonError('Project and work date are required.');
-    await requireProjectAccess(db, actor, body.projectId, true);
+    await requireTargetProject(db, actor, member.id, body.projectId);
     const [project] = await db.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, body.projectId))).limit(1);
     if (!project) return jsonError('Project not found.', 404);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
@@ -68,10 +70,10 @@ export async function POST(request: Request) {
       if (!body.startedAt || !body.endedAt) return jsonError('Both startedAt and endedAt are required for an interval.');
       const start = new Date(body.startedAt); const end = new Date(body.endedAt);
       validateCapturedInterval(start, end);
-      await assertNoOverlap(db, actor.companyId, member.id, start, end);
       const segments = splitByLocalDate(start, end, member.timezone ?? company?.timezone ?? 'UTC');
       const inserted = await db.transaction(async (tx) => {
         const locked = await lockMutationWeeks(tx, actor.companyId, member.id, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+        await assertNoOverlap(tx, actor.companyId, member.id, start, end);
         await assertDailyTotals(tx, actor.companyId, member.id, segments.map((segment) => ({ date: segment.workDate, seconds: segment.seconds })));
         const rows = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: member.id, projectId: body.projectId!, taskId: body.taskId ?? null, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes, billable, source: 'manual' as const, createdBy: actor.memberId }))).returning();
         await invalidateSubmitted(tx, actor.memberId, locked);
@@ -97,29 +99,45 @@ export async function PATCH(request: Request) {
     const { db, actor } = await requireActor(request);
     const body = await readJson<EntryBody>(request);
     if (!body.id) return jsonError('Entry id is required.');
+    if (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1) return jsonError('expectedVersion is required.');
     const [entry] = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, body.id), isNull(timeEntries.deletedAt))).limit(1);
     if (!entry) return jsonError('Entry not found.', 404);
     const entryMember = await targetMember(db, actor, entry.memberId);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
-    const expectedVersion = body.expectedVersion ?? entry.version;
+    await requireTargetProject(db, actor, entry.memberId, entry.projectId);
+    const expectedVersion = body.expectedVersion;
+    let segment: ReturnType<typeof splitByLocalDate>[number] | undefined;
+    // Existing captured intervals remain authoritative even for a notes-only edit.
+    if (!body.deleted && (body.startedAt !== undefined || body.endedAt !== undefined || entry.startedAt || entry.endedAt)) {
+      const start = body.startedAt !== undefined ? new Date(body.startedAt) : entry.startedAt;
+      const end = body.endedAt !== undefined ? new Date(body.endedAt) : entry.endedAt;
+      if (!start || !end) return jsonError('Both startedAt and endedAt are required for an interval.');
+      validateCapturedInterval(start, end);
+      const segments = splitByLocalDate(start, end, entryMember.timezone ?? company?.timezone ?? 'UTC');
+      if (segments.length !== 1) return jsonError('An edited interval must fit within one local day.', 409);
+      segment = segments[0];
+    }
+    const workDate = body.deleted ? entry.workDate : segment?.workDate ?? body.workDate ?? entry.workDate;
+    const seconds = segment?.seconds ?? body.seconds ?? (body.duration ? parseDuration(body.duration) : undefined);
+    if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400)) return jsonError('Duration must be between one second and 24 hours.');
     const result = await db.transaction(async (tx) => {
-      const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, body.workDate ?? entry.workDate], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+      const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, workDate], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
       const [current] = await tx.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), isNull(timeEntries.deletedAt))).for('update');
       if (!current || current.version !== expectedVersion) return { conflict: true, current: current ?? entry };
       if (body.deleted) { const [deleted] = await tx.update(timeEntries).set({ deletedAt: new Date(), version: current.version + 1 }).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning(); await invalidateSubmitted(tx, actor.memberId, locked); return { row: deleted }; }
       const values: Partial<typeof timeEntries.$inferInsert> = { notes: body.notes, billable: body.billable, version: current.version + 1, updatedAt: new Date() };
-      if (body.workDate) values.workDate = body.workDate;
-      if (body.seconds !== undefined || body.duration) values.seconds = body.seconds ?? parseDuration(body.duration!);
-      if (body.startedAt || body.endedAt) {
-        if (!body.startedAt || !body.endedAt) throw new Response('Both startedAt and endedAt are required for an interval.', { status: 400 });
-        const start = new Date(body.startedAt); const end = new Date(body.endedAt); validateCapturedInterval(start, end); await assertNoOverlap(tx, actor.companyId, entry.memberId, start, end, entry.id); values.startedAt = start; values.endedAt = end;
+      values.workDate = workDate;
+      if (seconds !== undefined) values.seconds = seconds;
+      if (segment) {
+        await assertNoOverlap(tx, actor.companyId, entry.memberId, segment.startedAt, segment.endedAt, entry.id);
+        values.startedAt = segment.startedAt; values.endedAt = segment.endedAt;
       }
       if (values.workDate) {
         const today = new Intl.DateTimeFormat('en-CA', { timeZone: entryMember.timezone ?? company?.timezone ?? 'UTC' }).format(new Date());
         const max = new Date(`${today}T00:00:00Z`); max.setUTCDate(max.getUTCDate() + 1);
         if (values.workDate > max.toISOString().slice(0, 10)) throw new Response('Work date cannot be more than one day in the future.', { status: 400 });
       }
-      await assertDailyTotals(tx, actor.companyId, entry.memberId, [{ date: body.workDate ?? current.workDate, seconds: Number(values.seconds ?? current.seconds) }], { id: current.id, date: current.workDate, seconds: current.seconds });
+      await assertDailyTotals(tx, actor.companyId, entry.memberId, [{ date: workDate, seconds: Number(values.seconds ?? current.seconds) }], { id: current.id, date: current.workDate, seconds: current.seconds });
       const [updated] = await tx.update(timeEntries).set(values).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning();
       if (!updated) return { conflict: true, current };
       await invalidateSubmitted(tx, actor.memberId, locked);
@@ -127,5 +145,12 @@ export async function PATCH(request: Request) {
     });
     if ('conflict' in result) return Response.json({ error: 'Entry changed in another tab.', currentData: result.current, unsentInput: body.clientInput }, { status: 409 });
     return jsonOk(result.row);
+  });
+}
+
+export async function DELETE(request: Request) {
+  return runRoute(async () => {
+    const body = await readJson<EntryBody>(request);
+    return PATCH(new Request(request.url, { method: 'PATCH', headers: request.headers, body: JSON.stringify({ ...body, deleted: true }) }));
   });
 }

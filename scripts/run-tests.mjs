@@ -1,11 +1,14 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const root = process.cwd();
-const testFiles = ['tests/database.integration.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
+const testFiles = ['tests/auth-secret.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
+// Tests use a throwaway auth secret generated per run; production requires a real one (see app/lib/auth-secret.ts).
+env.BETTER_AUTH_SECRET ||= randomBytes(32).toString('hex');
 let dataDir;
 let started = false;
 const port = env.TEST_DATABASE_URL ? null : 5433;
@@ -32,7 +35,7 @@ try {
   }
   env.DATABASE_URL = env.TEST_DATABASE_URL;
   run(process.execPath, ['scripts/migrate.mjs']);
-  const result = spawnSync(process.execPath, ['--test', ...testFiles], { cwd: root, env, stdio: 'inherit' });
+  const result = spawnSync(process.execPath, ['--import', './tests/support/resolve-app.mjs', '--test', ...testFiles], { cwd: root, env, stdio: 'inherit' });
   if (result.status !== 0) process.exitCode = result.status ?? 1;
 } finally {
   if (started) spawnSync('pg_ctl', ['-D', dataDir, '-m', 'immediate', 'stop'], { cwd: root, stdio: 'ignore' });

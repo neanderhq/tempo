@@ -1,13 +1,14 @@
 import { and, eq, gte, isNull, lte, sql, asc } from 'drizzle-orm';
 import { clients, members, projects, timeEntries, tasks } from '../../db/schema';
 import { jsonOk, pagination, requireActor, runRoute } from '../../lib/api';
+import { visibleMembersPredicate } from '../../lib/visibility';
 
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
     const url = new URL(request.url); const from = url.searchParams.get('from'); const to = url.searchParams.get('to');
     if (!from || !to) return Response.json({ error: 'from and to are required' }, { status: 400 });
-    const visibility = actor.role === 'admin' ? undefined : actor.role === 'manager' ? eq(members.managerId, actor.memberId) : eq(members.id, actor.memberId);
+    const visibility = await visibleMembersPredicate(db, actor);
     const rows = await db.select({ entry: timeEntries, member: members, project: projects, client: clients, task: tasks }).from(timeEntries)
       .innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timeEntries.memberId)))
       .innerJoin(projects, and(eq(projects.companyId, actor.companyId), eq(projects.id, timeEntries.projectId)))

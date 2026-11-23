@@ -1,6 +1,6 @@
-import { and, eq } from 'drizzle-orm';
-import { companies, members } from '../../db/schema';
-import { jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
+import { and, eq, ne } from 'drizzle-orm';
+import { companies, members, timesheets } from '../../db/schema';
+import { jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 import { audit } from '../../lib/timesheet';
 
 export async function GET(request: Request) {
@@ -28,8 +28,15 @@ export async function PATCH(request: Request) {
       }
       values.fallbackApproverId = body.fallbackApproverId;
     }
-    const [company] = await db.update(companies).set(values).where(eq(companies.id, actor.companyId)).returning();
-    if (body.cutoffLockDate !== undefined) await db.transaction(async (tx) => audit(tx, actor.companyId, actor.memberId, 'cutoff_lock_changed', actor.companyId, { cutoffLockDate: body.cutoffLockDate }));
-    return jsonOk(company);
+    return db.transaction(async (tx) => {
+      const [current] = await tx.select().from(companies).where(eq(companies.id, actor.companyId)).for('update');
+      if (values.weekStart !== undefined && values.weekStart !== current.weekStart) {
+        const [existing] = await tx.select({ id: timesheets.id }).from(timesheets).where(and(eq(timesheets.companyId, actor.companyId), ne(timesheets.state, 'draft'))).limit(1);
+        if (existing) return jsonError('Week start cannot change while a non-draft timesheet exists.', 409);
+      }
+      const [company] = await tx.update(companies).set(values).where(eq(companies.id, actor.companyId)).returning();
+      if (body.cutoffLockDate !== undefined) await audit(tx, actor.companyId, actor.memberId, 'cutoff_lock_changed', actor.companyId, { cutoffLockDate: body.cutoffLockDate });
+      return jsonOk(company);
+    });
   });
 }

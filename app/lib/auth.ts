@@ -2,17 +2,18 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { getDatabase } from '../db';
-import { auditEvents, members } from '../db/schema';
+import { authUser, authSession, authAccount, authVerification, auditEvents, members } from '../db/schema';
 import { eq } from 'drizzle-orm';
 import { sendTempoEmail } from './email';
+import { authSecret } from './auth-secret';
 
 const memoryDatabase = { user: [], session: [], account: [], verification: [] };
 const database = process.env.DATABASE_URL
-  ? drizzleAdapter(getDatabase().db, { provider: 'pg' })
+  ? drizzleAdapter(getDatabase().db, { provider: 'pg', schema: { user: authUser, session: authSession, account: authAccount, verification: authVerification } })
   : memoryAdapter(memoryDatabase);
 
 export const auth = betterAuth({
-  secret: process.env.BETTER_AUTH_SECRET ?? 'tempo-development-only-secret-change-me',
+  secret: authSecret(),
   baseURL: process.env.BETTER_AUTH_URL ?? process.env.APP_ORIGIN ?? 'http://localhost:3000',
   database,
   emailAndPassword: {

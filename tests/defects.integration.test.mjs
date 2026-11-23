@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, mock, test } from 'node:test';
+
+// Route-level checks for review defects D2-D14, run against the real handlers and the isolated test database.
+// scripts/run-tests.mjs loads tests/support/resolve-app.mjs so the app's bundler-style imports resolve.
+if (!process.env.TEST_DATABASE_URL) throw new Error('TEST_DATABASE_URL is required; run pnpm test for an isolated database.');
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+
+const { auth } = await import('../app/lib/auth.ts');
+const { getDatabase } = await import('../app/db/index.ts');
+const { timeEntries } = await import('../app/db/schema.ts');
+const { handleRouteError } = await import('../app/lib/api.ts');
+const timesheetRoute = await import('../app/api/timesheets/route.ts');
+const reviewRoute = await import('../app/api/review/route.ts');
+const timerRoute = await import('../app/api/timer/route.ts');
+const entryRoute = await import('../app/api/time-entries/route.ts');
+const importRoute = await import('../app/api/imports/route.ts');
+const companyRoute = await import('../app/api/company/route.ts');
+const memberRoute = await import('../app/api/members/route.ts');
+const exportRoute = await import('../app/api/exports/route.ts');
+const reportRoute = await import('../app/api/reports/route.ts');
+const { db, pool } = getDatabase();
+
+// Session lookup is isolated; membership authorization and all route/database behavior remain real.
+const sessions = new Map();
+mock.method(auth.api, 'getSession', async ({ headers }) => {
+  const user = sessions.get(headers.get('cookie'));
+  return user ? { user } : null;
+});
+const createdCompanies = [];
+const createdUsers = [];
+after(async () => {
+  for (const companyId of createdCompanies) {
+    await pool.query('UPDATE companies SET fallback_approver_id=NULL WHERE id=$1', [companyId]);
+    await pool.query('UPDATE members SET manager_id=NULL WHERE company_id=$1', [companyId]);
+    for (const table of ['audit_events', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members']) {
+      await pool.query(`DELETE FROM ${table} WHERE company_id=$1`, [companyId]);
+    }
+    await pool.query('DELETE FROM companies WHERE id=$1', [companyId]);
+  }
+  if (createdUsers.length) await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [createdUsers]);
+  mock.restoreAll();
+  await pool.end();
+});
+
+const origin = 'http://localhost:3000';
+
+async function company({ weekStart = 1, timezone = 'UTC' } = {}) {
+  const id = (await pool.query("INSERT INTO companies (name, timezone, week_start) VALUES ('Defect checks', $1, $2) RETURNING id", [timezone, weekStart])).rows[0].id;
+  createdCompanies.push(id);
+  return id;
+}
+
+async function person(companyId, role, { managerId = null, timezone = null } = {}) {
+  const user = { id: randomUUID(), name: `${role} person`, email: `${randomUUID()}@tempo.test` };
+  await pool.query('INSERT INTO "user" (id, name, email) VALUES ($1,$2,$3)', [user.id, user.name, user.email]);
+  createdUsers.push(user.id);
+  const cookie = `defects-session=${user.id}`;
+  sessions.set(cookie, user);
+  const id = (await pool.query('INSERT INTO members (company_id, user_id, role, manager_id, timezone) VALUES ($1,$2,$3,$4,$5) RETURNING id', [companyId, user.id, role, managerId, timezone])).rows[0].id;
+  return { id, userId: user.id, email: user.email, cookie, companyId };
+}
+
+async function project(companyId, memberIds = []) {
+  const name = `Project ${randomUUID().slice(0, 8)}`;
+  const clientId = (await pool.query("INSERT INTO clients (company_id, name) VALUES ($1, 'Client') RETURNING id", [companyId])).rows[0].id;
+  const id = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,$3,'P',true) RETURNING id", [companyId, clientId, name])).rows[0].id;
+  for (const memberId of memberIds) await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, id, memberId]);
+  return { id, name };
+}
+
+async function entry(actor, projectId, workDate, seconds, { billable = true, memberId = actor.id } = {}) {
+  return (await pool.query("INSERT INTO time_entries (company_id, member_id, project_id, work_date, seconds, billable, notes, created_by, source) VALUES ($1,$2,$3,$4,$5,$6,'seeded',$2,'manual') RETURNING id", [actor.companyId, memberId, projectId, workDate, seconds, billable])).rows[0].id;
+}
+
+function call(handler, actor, path, { method = 'POST', body } = {}) {
+  return handler(new Request(origin + path, {
+    method,
+    headers: { cookie: actor.cookie, 'x-company-id': actor.companyId, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+}
+
+async function expectStatus(response, status) {
+  const text = await response.text();
+  assert.equal(response.status, status, text);
+  // Access failures raised as plain Responses carry text, not JSON.
+  try { return text ? JSON.parse(text) : null; } catch { return text; }
+}
+
+const getSheet = (viewer, memberId, week) => call(timesheetRoute.GET, viewer, `/api/timesheets?memberId=${memberId}&weekStartDate=${week}`, { method: 'GET' });
+const transition = (actor, body) => call(timesheetRoute.POST, actor, '/api/timesheets', { body });
+const queue = async (actor, query = 'state=submitted') => expectStatus(await call(reviewRoute.GET, actor, `/api/review?${query}`, { method: 'GET' }), 200);
+const exportText = async (response) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(await response.arrayBuffer());
+// Entry exports carry no embedded JSON, so every field is a plain quoted CSV value.
+function entryCsv(text) {
+  assert.ok(text.startsWith('\uFEFF'), 'export starts with a UTF-8 BOM');
+  return text.slice(1).split('\r\n').filter(Boolean).map((line) => line.slice(1, -1).split('","').map((value) => value.replaceAll('""', '"')));
+}
+async function dbTotals(companyId, from, to, memberIds) {
+  const { rows: [row] } = await pool.query('SELECT count(*)::int AS rows, coalesce(sum(seconds),0)::int AS seconds, coalesce(sum(CASE WHEN billable THEN seconds ELSE 0 END),0)::int AS billable FROM time_entries WHERE company_id=$1 AND work_date BETWEEN $2 AND $3 AND deleted_at IS NULL AND ($4::uuid[] IS NULL OR member_id=ANY($4::uuid[]))', [companyId, from, to, memberIds ?? null]);
+  return row;
+}
+
+test('D2 the fallback approver opens, queues and approves timesheets once the assigned manager is inactive', async () => {
+  const companyId = await company();
+  await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const fallback = await person(companyId, 'manager');
+  const otherManager = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: manager.id });
+  await pool.query('UPDATE companies SET fallback_approver_id=$2 WHERE id=$1', [companyId, fallback.id]);
+  const { id: projectId } = await project(companyId, [worker.id]);
+  await entry(worker, projectId, '2026-11-03', 3600);
+  const week = '2026-11-02';
+  const submitted = await expectStatus(await transition(worker, { action: 'submit', weekStartDate: week }), 200);
+
+  // While the assigned manager is active, the fallback approver is not this person's reviewer.
+  await expectStatus(await getSheet(fallback, worker.id, week), 403);
+  assert.equal((await queue(fallback)).items.some((item) => item.timesheet.id === submitted.id), false);
+  assert.equal((await queue(manager)).items.some((item) => item.timesheet.id === submitted.id), true);
+
+  await pool.query('UPDATE members SET active=false WHERE id=$1', [manager.id]);
+  const opened = await expectStatus(await getSheet(fallback, worker.id, week), 200);
+  assert.equal(opened.timesheet.id, submitted.id);
+  const fallbackQueue = await queue(fallback);
+  assert.deepEqual(fallbackQueue.items.map((item) => item.timesheet.id), [submitted.id]);
+  assert.equal(fallbackQueue.total, 1);
+  assert.equal((await queue(otherManager)).items.some((item) => item.timesheet.id === submitted.id), false);
+  await expectStatus(await getSheet(otherManager, worker.id, week), 403);
+  await expectStatus(await transition(otherManager, { action: 'approve', memberId: worker.id, weekStartDate: week, expectedVersion: submitted.version }), 403);
+
+  const approved = await expectStatus(await transition(fallback, { action: 'approve', memberId: worker.id, weekStartDate: week, expectedVersion: submitted.version }), 200);
+  assert.equal(approved.state, 'approved');
+  assert.equal(approved.reviewerId, fallback.id);
+});
+
+test('D3 discarding a timer stops it without creating entries and records an audit event', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id]);
+  const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, clientRequestId: randomUUID() } }), 201);
+  const stopRequestId = randomUUID();
+  const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+  assert.equal(discarded.timer.id, started.id);
+  assert.ok(discarded.timer.stoppedAt);
+  assert.equal(discarded.timer.discardedAt, discarded.timer.stoppedAt);
+  assert.deepEqual(discarded.entries, []);
+  // A retried discard returns the original result.
+  const retried = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+  assert.equal(retried.timer.id, started.id);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='timer_discarded' AND subject=$2", [companyId, started.id])).rows[0].n, 1);
+  assert.equal(await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200), null);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 404);
+});
+
+test('D3 a timer running for more than 24 hours returns 409 with startedAt; a capped end time saves exactly 24 hours', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id]);
+  const timer = (await pool.query("INSERT INTO timers (company_id, member_id, project_id, started_at, client_request_id) VALUES ($1,$2,$3,date_trunc('second', now() - interval '30 hours'),$4) RETURNING id, started_at", [companyId, worker.id, projectId, randomUUID()])).rows[0];
+  const stopRequestId = randomUUID();
+  const overdue = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId } }), 409);
+  assert.equal(overdue.startedAt, timer.started_at.toISOString());
+  assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE id=$1', [timer.id])).rows[0].stopped_at, null);
+  const endedAt = new Date(timer.started_at.getTime() + 86_400_000).toISOString();
+  const stopped = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } }), 200);
+  assert.equal(stopped.timer.stoppedAt, endedAt);
+  assert.equal(stopped.entries.reduce((sum, row) => sum + row.seconds, 0), 86_400);
+});
+
+test('D4 a stop time in the future or not after the start returns 400 and leaves the timer running', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id]);
+  const timer = (await pool.query("INSERT INTO timers (company_id, member_id, project_id, started_at, client_request_id) VALUES ($1,$2,$3,date_trunc('second', now() - interval '1 hour'),$4) RETURNING id, started_at", [companyId, worker.id, projectId, randomUUID()])).rows[0];
+  const startedAt = timer.started_at.getTime();
+  for (const endedAt of [new Date(Date.now() + 5 * 60_000).toISOString(), new Date(startedAt).toISOString(), new Date(startedAt - 1000).toISOString(), 'not-a-date']) {
+    await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId: randomUUID(), endedAt } }), 400);
+    assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE id=$1', [timer.id])).rows[0].stopped_at, null, endedAt);
+  }
+  const stopped = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId: randomUUID(), endedAt: new Date(startedAt + 30 * 60_000).toISOString() } }), 200);
+  assert.equal(stopped.entries.reduce((sum, row) => sum + row.seconds, 0), 1800);
+});
+
+test('D5 imported time invalidates a submitted week, and an approved week refuses imported rows', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const worker = await person(companyId, 'member');
+  const target = await project(companyId, [worker.id]);
+  await entry(worker, target.id, '2026-11-03', 3600);
+  const submitted = await expectStatus(await transition(worker, { action: 'submit', weekStartDate: '2026-11-02' }), 200);
+  const importTime = async (date) => expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: false, idempotencyKey: randomUUID(), csv: `email,date,project,seconds,notes\n${worker.email},${date},${target.name},1800,Imported` } }), 200);
+  const applied = await importTime('2026-11-04');
+  assert.equal(applied.applied, 1);
+  assert.deepEqual(applied.errors, []);
+  const { rows: [sheet] } = await pool.query('SELECT state, revision, version FROM timesheets WHERE id=$1', [submitted.id]);
+  assert.deepEqual(sheet, { state: 'draft', revision: submitted.revision + 1, version: submitted.version + 1 });
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='invalidate' AND subject=$2", [companyId, submitted.id])).rows[0].n, 1);
+
+  await entry(worker, target.id, '2026-11-10', 2400, { billable: false });
+  await entry(worker, target.id, '2026-11-11', 1200);
+  const next = await expectStatus(await transition(worker, { action: 'submit', weekStartDate: '2026-11-09' }), 200);
+  await expectStatus(await transition(admin, { action: 'approve', memberId: worker.id, weekStartDate: '2026-11-09', expectedVersion: next.version }), 200);
+  const refused = await importTime('2026-11-12');
+  assert.equal(refused.applied, 0);
+  assert.deepEqual(refused.errors, [{ row: 2, error: 'The approved week is frozen for all seven days.' }]);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND work_date='2026-11-12'", [companyId])).rows[0].n, 0);
+
+  // The approved export TOTAL row equals the database sums for the approved week.
+  const lines = (await exportText(await call(exportRoute.GET, admin, '/api/exports?kind=approved', { method: 'GET' }))).split('\r\n').filter(Boolean);
+  const totals = await dbTotals(companyId, '2026-11-09', '2026-11-15', [worker.id]);
+  assert.equal(lines.at(-1), `"TOTAL","","","","","","${totals.seconds}","${totals.billable}"`);
+  assert.deepEqual([totals.seconds, totals.billable], [3600, 1200]);
+});
+
+test('D6 changing the company week start returns 409 once any timesheet is not draft', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const worker = await person(companyId, 'member');
+  await expectStatus(await getSheet(worker, worker.id, '2026-11-02'), 200);
+  assert.equal((await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { weekStart: 0 } }), 200)).weekStart, 0);
+  await expectStatus(await transition(worker, { action: 'submit', workDate: '2026-11-03' }), 200);
+  await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { weekStart: 2 } }), 409);
+  assert.equal((await pool.query('SELECT week_start FROM companies WHERE id=$1', [companyId])).rows[0].week_start, 0);
+  // Other settings, and an unchanged week start, still save.
+  assert.equal((await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { weekStart: 0, name: 'Renamed' } }), 200)).name, 'Renamed');
+});
+
+test('D7 approve, return, reopen and entry edits and deletes require expectedVersion', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: manager.id });
+  const { id: projectId } = await project(companyId, [worker.id]);
+  const created = await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-11-03', duration: '1:00' } }), 201);
+  assert.equal(created.version, 1);
+  const patch = (body) => call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id: created.id, ...body } });
+  const remove = (body) => call(entryRoute.DELETE, worker, '/api/time-entries', { method: 'DELETE', body: { id: created.id, ...body } });
+  assert.equal((await expectStatus(await patch({ notes: 'no version' }), 400)).error, 'expectedVersion is required.');
+  await expectStatus(await remove({}), 400);
+  const stale = await expectStatus(await patch({ notes: 'stale', expectedVersion: 7, clientInput: { notes: 'stale' } }), 409);
+  assert.equal(stale.currentData.version, 1);
+  assert.deepEqual(stale.unsentInput, { notes: 'stale' });
+  const edited = await expectStatus(await patch({ notes: 'edited', expectedVersion: 1 }), 200);
+  assert.equal(edited.version, 2);
+  await expectStatus(await remove({ expectedVersion: 1 }), 409);
+  assert.ok((await expectStatus(await remove({ expectedVersion: 2 }), 200)).deletedAt);
+
+  await entry(worker, projectId, '2026-11-04', 1800);
+  const week = { memberId: worker.id, weekStartDate: '2026-11-02' };
+  let sheet = await expectStatus(await transition(worker, { action: 'submit', ...week }), 200);
+  for (const [actor, action, extra] of [[manager, 'approve', {}], [manager, 'return', { comment: 'Check' }]]) {
+    assert.equal((await expectStatus(await transition(actor, { action, ...week, ...extra }), 400)).error, 'expectedVersion is required.');
+  }
+  await expectStatus(await transition(manager, { action: 'approve', ...week, expectedVersion: sheet.version - 1 }), 409);
+  sheet = await expectStatus(await transition(manager, { action: 'approve', ...week, expectedVersion: sheet.version }), 200);
+  await expectStatus(await transition(admin, { action: 'reopen', ...week, reason: 'Correction' }), 400);
+  const reopened = await expectStatus(await transition(admin, { action: 'reopen', ...week, reason: 'Correction', expectedVersion: sheet.version }), 200);
+  assert.equal(reopened.state, 'draft');
+});
+
+test('D8 overlapping intervals and timer stops are rejected inside the locked transaction, also under concurrency', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id]);
+  const interval = (startedAt, endedAt) => call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: startedAt.slice(0, 10), startedAt, endedAt } });
+  for (const hour of [1, 3, 5, 7, 9]) {
+    const pad = (value) => String(value).padStart(2, '0');
+    const statuses = (await Promise.all([
+      interval(`2026-11-04T${pad(hour)}:00:00Z`, `2026-11-04T${pad(hour + 1)}:00:00Z`),
+      interval(`2026-11-04T${pad(hour)}:30:00Z`, `2026-11-04T${pad(hour + 1)}:30:00Z`),
+    ])).map((response) => response.status).sort();
+    assert.deepEqual(statuses, [201, 409], `round starting ${hour}:00`);
+  }
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND work_date='2026-11-04'", [companyId])).rows[0].n, 5);
+
+  const timer = (await pool.query("INSERT INTO timers (company_id, member_id, project_id, started_at, client_request_id) VALUES ($1,$2,$3,date_trunc('second', now() - interval '3 hours'),$4) RETURNING id, started_at", [companyId, worker.id, projectId, randomUUID()])).rows[0];
+  const at = (minutes) => new Date(timer.started_at.getTime() + minutes * 60_000).toISOString();
+  const blocking = await expectStatus(await interval(at(10), at(20)), 201);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId: randomUUID(), endedAt: at(60) } }), 409);
+  assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE id=$1', [timer.id])).rows[0].stopped_at, null);
+  await pool.query('UPDATE time_entries SET deleted_at=now() WHERE id=$1', [blocking[0].id]);
+  const [stop, manual] = await Promise.all([
+    call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId: randomUUID(), endedAt: at(60) } }),
+    interval(at(30), at(40)),
+  ]);
+  const outcomes = [stop.status, manual.status];
+  assert.equal(outcomes.filter((status) => status === 200 || status === 201).length, 1, JSON.stringify(outcomes));
+  assert.equal(outcomes.filter((status) => status === 409).length, 1, JSON.stringify(outcomes));
+});
+
+test('D9 editing an interval recomputes seconds and the local work date, and refuses an edit that spans two dates', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member', { timezone: 'America/New_York' });
+  const { id: projectId } = await project(companyId, [worker.id]);
+  let [row] = await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-11-04', startedAt: '2026-11-04T15:00:00Z', endedAt: '2026-11-04T16:00:00Z' } }), 201);
+  const patch = async (body, status = 200) => expectStatus(await call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id: row.id, expectedVersion: row.version, ...body } }), status);
+  row = await patch({ endedAt: '2026-11-04T17:30:00Z' });
+  assert.deepEqual([row.workDate, row.seconds], ['2026-11-04', 9000]);
+  // 22:00-23:00 New York time on 4 November, although the UTC date is the 5th.
+  row = await patch({ startedAt: '2026-11-05T03:00:00Z', endedAt: '2026-11-05T04:00:00Z' });
+  assert.deepEqual([row.workDate, row.seconds], ['2026-11-04', 3600]);
+  row = await patch({ startedAt: '2026-11-05T06:00:00Z', endedAt: '2026-11-05T07:15:00Z' });
+  assert.deepEqual([row.workDate, row.seconds], ['2026-11-05', 4500]);
+  // 23:30-00:30 local crosses midnight.
+  await patch({ startedAt: '2026-11-05T04:30:00Z', endedAt: '2026-11-05T05:30:00Z' }, 409);
+  // A captured interval stays authoritative over client-supplied seconds or dates.
+  row = await patch({ notes: 'kept', seconds: 10, workDate: '2026-11-01' });
+  assert.deepEqual([row.workDate, row.seconds, row.notes], ['2026-11-05', 4500, 'kept']);
+});
+
+test('D10 the sole-admin guard holds under concurrent demotion and deactivation', async () => {
+  const companyId = await company();
+  const first = await person(companyId, 'admin');
+  const second = await person(companyId, 'admin');
+  const update = (body) => call(memberRoute.PATCH, first, '/api/members', { method: 'PATCH', body });
+  const statuses = (await Promise.all([update({ id: first.id, role: 'member' }), update({ id: second.id, active: false })])).map((response) => response.status);
+  assert.equal(statuses.filter((status) => status === 200).length, 1, JSON.stringify(statuses));
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM members WHERE company_id=$1 AND role='admin' AND active", [companyId])).rows[0].n, 1);
+  const { rows: [remaining] } = await pool.query("SELECT id FROM members WHERE company_id=$1 AND role='admin' AND active", [companyId]);
+  const lastAdmin = remaining.id === first.id ? first : second;
+  await expectStatus(await call(memberRoute.PATCH, lastAdmin, '/api/members', { method: 'PATCH', body: { id: lastAdmin.id, role: 'manager' } }), 409);
+  await expectStatus(await call(memberRoute.PATCH, lastAdmin, '/api/members', { method: 'PATCH', body: { id: lastAdmin.id, active: false } }), 409);
+});
+
+test('D11 the entries export streams every row from one snapshot, appends exact totals and releases its connection', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const worker = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id]);
+  await pool.query("INSERT INTO time_entries (company_id, member_id, project_id, work_date, seconds, billable, notes, created_by, source) SELECT $1, $2, $3, date '2026-01-01' + (i % 300), 60 + (i % 50), i % 3 <> 0, 'bulk', $2, 'manual' FROM generate_series(1, 1205) AS i", [companyId, worker.id, projectId]);
+  const range = '/api/exports?kind=entries&from=2026-01-01&to=2026-12-31';
+  const expected = await dbTotals(companyId, '2026-01-01', '2026-12-31');
+
+  const response = await call(exportRoute.GET, admin, range, { method: 'GET' });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-tempo-total'), String(expected.rows));
+  // A row written after the export began is not part of its snapshot, even though it sorts into the second batch.
+  await entry(worker, projectId, '2026-12-30', 999);
+  const rows = entryCsv(await exportText(response));
+  assert.equal(rows[0][0], 'entry_id');
+  const data = rows.slice(1, -1);
+  const total = rows.at(-1);
+  assert.equal(data.length, expected.rows);
+  assert.equal(new Set(data.map((row) => row[0])).size, expected.rows);
+  assert.equal(total[0], 'TOTAL');
+  assert.equal(Number(total[7]), expected.seconds);
+  assert.equal(Number(total[12]), expected.billable);
+  assert.equal(data.reduce((sum, row) => sum + Number(row[7]), 0), expected.seconds);
+  assert.equal(data.reduce((sum, row) => sum + Number(row[12]), 0), expected.billable);
+
+  const after = await dbTotals(companyId, '2026-01-01', '2026-12-31');
+  assert.equal(Number(entryCsv(await exportText(await call(exportRoute.GET, admin, range, { method: 'GET' }))).at(-1)[7]), after.seconds);
+
+  // Cancelling a download part-way rolls back and releases the database connection.
+  const cancelled = await call(exportRoute.GET, admin, range, { method: 'GET' });
+  const reader = cancelled.body.getReader();
+  await reader.read();
+  await reader.cancel();
+  assert.equal(pool.totalCount - pool.idleCount, 0);
+});
+
+test('D12 reports and exports apply the same visibility to admins, managers and fallback approvers', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const fallback = await person(companyId, 'manager');
+  const otherManager = await person(companyId, 'manager');
+  const departed = await person(companyId, 'manager');
+  const managed = await person(companyId, 'member', { managerId: manager.id });
+  const orphaned = await person(companyId, 'member', { managerId: departed.id });
+  const unassigned = await person(companyId, 'member');
+  const otherReport = await person(companyId, 'member', { managerId: otherManager.id });
+  await pool.query('UPDATE members SET active=false WHERE id=$1', [departed.id]);
+  await pool.query('UPDATE companies SET fallback_approver_id=$2 WHERE id=$1', [companyId, fallback.id]);
+  const everyone = [admin, manager, fallback, otherManager, managed, orphaned, unassigned, otherReport];
+  const { id: projectId } = await project(companyId, everyone.map((member) => member.id));
+  for (const [index, member] of everyone.entries()) {
+    await entry(member, projectId, '2026-11-03', 600 + index * 37, { billable: index % 2 === 0 });
+    await entry(member, projectId, '2026-11-05', 900 + index * 11, { billable: index % 3 === 0 });
+  }
+  const expectations = [
+    [admin, everyone],
+    [manager, [manager, managed]],
+    // reviewerFor() falls back to the approver for everyone without an active manager, including admins and managers.
+    [fallback, [admin, manager, fallback, otherManager, orphaned, unassigned]],
+    [otherManager, [otherManager, otherReport]],
+  ];
+  for (const [actor, visible] of expectations) {
+    const report = await expectStatus(await call(reportRoute.GET, actor, '/api/reports?from=2026-11-01&to=2026-11-30', { method: 'GET' }), 200);
+    const rows = entryCsv(await exportText(await call(exportRoute.GET, actor, '/api/exports?kind=entries&from=2026-11-01&to=2026-11-30', { method: 'GET' })));
+    const expected = await dbTotals(companyId, '2026-11-01', '2026-11-30', visible.map((member) => member.id));
+    assert.deepEqual(new Set(rows.slice(1, -1).map((row) => row[1])), new Set(visible.map((member) => member.userId)));
+    assert.deepEqual(report.totals, { seconds: expected.seconds, billableSeconds: expected.billable });
+    assert.deepEqual([Number(rows.at(-1)[7]), Number(rows.at(-1)[12])], [expected.seconds, expected.billable]);
+  }
+});
+
+test('D13 validation failures and database check violations return 400', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id]);
+  const created = await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-11-03', duration: '0:30' } }), 201);
+  const patch = (body) => call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id: created.id, expectedVersion: created.version, ...body } });
+  assert.equal((await expectStatus(await patch({ duration: 'abc' }), 400)).error, 'Enter a duration as h:mm or decimal hours.');
+  await expectStatus(await patch({ seconds: 0 }), 400);
+  await expectStatus(await patch({ seconds: 1.5 }), 400);
+  assert.equal((await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-02-30', duration: '1:00' } }), 400)).error, 'Invalid week date.');
+  await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-11-03', startedAt: 'garbage', endedAt: '2026-11-03T10:00:00Z' } }), 400);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, clientRequestId: randomUUID() } }), 201);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId: randomUUID(), endedAt: '2000-01-01T00:00:00Z' } }), 400);
+
+  // A real PostgreSQL check violation (23514), wrapped by Drizzle, maps to 400 rather than 500.
+  const violation = await db.insert(timeEntries).values({ companyId, memberId: worker.id, projectId, workDate: '2026-11-03', seconds: 0, notes: '', billable: true, source: 'manual', createdBy: worker.id }).then(() => null, (error) => error);
+  assert.ok(violation, 'the insert violates time_entries_seconds_check');
+  const response = handleRouteError(violation);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, 'The supplied values do not meet the record constraints.');
+});
+
+test('D14 logging time for someone else requires that person to be on the project', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: manager.id });
+  const { id: projectId } = await project(companyId, [manager.id]);
+  const log = (actor) => call(entryRoute.POST, actor, '/api/time-entries', { body: { memberId: worker.id, projectId, workDate: '2026-11-03', duration: '1:00' } });
+  assert.equal(await expectStatus(await log(manager), 403), 'The target member requires project membership.');
+  await expectStatus(await log(admin), 403);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1', [companyId])).rows[0].n, 0);
+  await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, projectId, worker.id]);
+  const created = await expectStatus(await log(manager), 201);
+  assert.equal(created.memberId, worker.id);
+  // Removing the membership blocks later edits on the person's behalf as well.
+  await pool.query('DELETE FROM project_members WHERE company_id=$1 AND project_id=$2 AND member_id=$3', [companyId, projectId, worker.id]);
+  await expectStatus(await call(entryRoute.PATCH, manager, '/api/time-entries', { method: 'PATCH', body: { id: created.id, expectedVersion: created.version, notes: 'edit' } }), 403);
+});

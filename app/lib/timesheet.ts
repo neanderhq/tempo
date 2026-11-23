@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, isNull, lt, lte, ne } from 'drizzle-orm';
 import { auditEvents, clients, companies, members, projects, tasks, timeEntries, timesheetRevisions, timesheets } from '../db/schema';
 import type { Database } from '../db';
 import { weekDates, weekStartForDate } from './timesheet-calendar';
@@ -9,6 +9,7 @@ export type Tx = Parameters<Database['transaction']>[0] extends (tx: infer T) =>
 export type TimesheetState = 'draft' | 'submitted' | 'changes_requested' | 'approved';
 
 export async function lockTimesheet(tx: Tx, companyId: string, memberId: string, weekStartDate: string) {
+  await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId)).for('share');
   await tx.insert(timesheets).values({ companyId, memberId, weekStartDate }).onConflictDoNothing({ target: [timesheets.companyId, timesheets.memberId, timesheets.weekStartDate] });
   const [row] = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, companyId), eq(timesheets.memberId, memberId), eq(timesheets.weekStartDate, weekStartDate))).for('update');
   if (!row) throw new Error('Timesheet could not be created.');
@@ -75,11 +76,11 @@ export async function reviewerFor(db: Database, companyId: string, memberId: str
 }
 
 export async function lockMutationWeeks(tx: Tx, companyId: string, memberId: string, dates: string[], weekStart: number, cutoffLockDate: string | null) {
-  const unique = [...new Set(dates)];
+  const unique = [...new Set(dates)].sort();
   if (cutoffLockDate && unique.some((date) => date <= cutoffLockDate)) throw new Response('The company cutoff locks this date.', { status: 409 });
   const locked = [];
-  for (const date of unique) {
-    const week = await lockTimesheet(tx, companyId, memberId, weekStartForDate(date, weekStart));
+  for (const start of [...new Set(unique.map((date) => weekStartForDate(date, weekStart)))].sort()) {
+    const week = await lockTimesheet(tx, companyId, memberId, start);
     if (week.state === 'approved') throw new Response('The approved week is frozen for all seven days.', { status: 409 });
     locked.push(week);
   }
@@ -93,6 +94,12 @@ export async function invalidateSubmitted(tx: Tx, actorId: string, locked: Array
     await recordRevision(tx, updated, actorId, 'invalidated by edit');
     await audit(tx, current.companyId, actorId, 'invalidate', current.id, { reason: 'invalidated by edit', revision: updated.revision });
   }
+}
+
+// Call inside the mutation transaction after lockMutationWeeks so concurrent writers for the same person serialize.
+export async function assertNoOverlap(tx: Tx, companyId: string, memberId: string, start: Date, end: Date, ignoreId?: string) {
+  const [overlap] = await tx.select({ id: timeEntries.id }).from(timeEntries).where(and(eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, memberId), isNull(timeEntries.deletedAt), lt(timeEntries.startedAt, end), gt(timeEntries.endedAt, start), ignoreId ? ne(timeEntries.id, ignoreId) : undefined)).limit(1);
+  if (overlap) throw new Response('The interval overlaps an existing time entry.', { status: 409 });
 }
 
 export async function assertDailyTotals(tx: Tx, companyId: string, memberId: string, additions: Array<{ date: string; seconds: number }>, replacing?: { id: string; date: string; seconds: number }) {

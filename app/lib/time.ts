@@ -1,3 +1,5 @@
+import { ValidationError } from './validation';
+
 const MAX_SECONDS_PER_DAY = 86_400;
 
 export type CapturedInterval = {
@@ -13,25 +15,25 @@ export function parseDuration(value: string): number {
   let seconds: bigint;
 
   if (clock) {
-    if (clock[1].length > 12) throw new Error('Duration is too large.');
+    if (clock[1].length > 12) throw new ValidationError('Duration is too large.');
     seconds = BigInt(clock[1]) * 3600n + BigInt(clock[2]) * 60n;
   } else {
     const decimal = /^(\d+)(?:\.(\d+))?$/.exec(input);
-    if (!decimal) throw new Error('Enter a duration as h:mm or decimal hours.');
+    if (!decimal) throw new ValidationError('Enter a duration as h:mm or decimal hours.');
     const fraction = decimal[2] ?? '';
     if (fraction.length > 12 || decimal[1].length > 12) {
-      throw new Error('Duration is too precise or too large.');
+      throw new ValidationError('Duration is too precise or too large.');
     }
     const denominator = 10n ** BigInt(fraction.length);
     const numerator = (BigInt(decimal[1]) * denominator + BigInt(fraction || '0')) * 3600n;
     if (numerator % denominator !== 0n) {
-      throw new Error('Duration must resolve to whole seconds.');
+      throw new ValidationError('Duration must resolve to whole seconds.');
     }
     seconds = numerator / denominator;
   }
 
   if (seconds < 1n || seconds > BigInt(MAX_SECONDS_PER_DAY)) {
-    throw new Error('Duration must be between one second and 24 hours.');
+    throw new ValidationError('Duration must be between one second and 24 hours.');
   }
   return Number(seconds);
 }
@@ -46,7 +48,7 @@ export function intervalsOverlap(
   const secondEnd = second.end.getTime();
   if (![firstStart, firstEnd, secondStart, secondEnd].every(Number.isFinite) ||
       firstStart >= firstEnd || secondStart >= secondEnd) {
-    throw new Error('Intervals must have valid start and end times.');
+    throw new ValidationError('Intervals must have valid start and end times.');
   }
   return firstStart < secondEnd && secondStart < firstEnd;
 }
@@ -69,7 +71,7 @@ function localParts(date: Date, timeZone: string) {
 function offsetMinutes(date: Date, timeZone: string) {
   const label = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' }).formatToParts(date).find((part) => part.type === 'timeZoneName')?.value ?? 'GMT';
   const match = /^GMT(?:(\+|−|-)(\d{1,2})(?::(\d{2}))?)?$/.exec(label);
-  if (!match) throw new Error(`Unsupported timezone offset: ${label}`);
+  if (!match) throw new ValidationError(`Unsupported timezone offset: ${label}`);
   if (!match[1]) return 0;
   const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0);
   return match[1] === '+' ? minutes : -minutes;
@@ -85,9 +87,9 @@ function localMidnight(year: number, month: number, day: number, timeZone: strin
 export function splitByLocalDate(start: Date, end: Date, timeZone: string): CapturedInterval[] {
   const startMs = start.getTime();
   const endMs = end.getTime();
-  if (![startMs, endMs].every(Number.isFinite) || startMs >= endMs) throw new Error('Intervals must have valid start and end times.');
-  if (endMs - startMs > MAX_SECONDS_PER_DAY * 1000) throw new Error('A captured interval cannot exceed 24 hours.');
-  try { new Intl.DateTimeFormat('en-US', { timeZone }).format(start); } catch { throw new Error('Invalid IANA timezone.'); }
+  if (![startMs, endMs].every(Number.isFinite) || startMs >= endMs) throw new ValidationError('Intervals must have valid start and end times.');
+  if (endMs - startMs > MAX_SECONDS_PER_DAY * 1000) throw new ValidationError('A captured interval cannot exceed 24 hours.');
+  try { new Intl.DateTimeFormat('en-US', { timeZone }).format(start); } catch { throw new ValidationError('Invalid IANA timezone.'); }
 
   const segments: CapturedInterval[] = [];
   let cursor = new Date(startMs);
@@ -97,7 +99,7 @@ export function splitByLocalDate(start: Date, end: Date, timeZone: string): Capt
     const nextMidnight = localMidnight(parts.year, parts.month, parts.day + 1, timeZone);
     const segmentEnd = new Date(Math.min(endMs, nextMidnight.getTime()));
     const seconds = Math.round((segmentEnd.getTime() - cursor.getTime()) / 1000);
-    if (seconds < 1) throw new Error('Interval resolution is less than one second.');
+    if (seconds < 1) throw new ValidationError('Interval resolution is less than one second.');
     segments.push({ workDate: dateText, seconds, startedAt: cursor, endedAt: segmentEnd });
     cursor = segmentEnd;
   }
@@ -106,7 +108,7 @@ export function splitByLocalDate(start: Date, end: Date, timeZone: string): Capt
 
 export function validateCapturedInterval(start: Date, end: Date) {
   const elapsed = end.getTime() - start.getTime();
-  if (!Number.isFinite(elapsed) || elapsed < 1000) throw new Error('End time must be after start time.');
-  if (elapsed > MAX_SECONDS_PER_DAY * 1000) throw new Error('A captured interval cannot exceed 24 hours.');
+  if (!Number.isFinite(elapsed) || elapsed < 1000) throw new ValidationError('End time must be after start time.');
+  if (elapsed > MAX_SECONDS_PER_DAY * 1000) throw new ValidationError('A captured interval cannot exceed 24 hours.');
   return Math.round(elapsed / 1000);
 }

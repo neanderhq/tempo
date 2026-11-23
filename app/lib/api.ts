@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { auth } from './auth';
+import { ValidationError } from './validation';
 import { getDatabase, type Database } from '../db';
 import { members, projectMembers, projects, teams } from '../db/schema';
 export { canManageMember } from './policy';
@@ -94,6 +95,15 @@ export async function requireTeamInCompany(db: Database, actor: Actor, teamId: s
 
 export function handleRouteError(error: unknown) {
   if (error instanceof Response) return error;
+  if (error instanceof ValidationError) return jsonError(error.message);
+  // Drizzle wraps PostgreSQL errors in a query error.
+  let cause: unknown = error;
+  const seen = new Set();
+  while (cause && typeof cause === 'object' && !seen.has(cause)) {
+    seen.add(cause);
+    if ('code' in cause && cause.code === '23514') return jsonError('The supplied values do not meet the record constraints.');
+    cause = 'cause' in cause ? cause.cause : null;
+  }
   console.error(error);
   return jsonError('Unexpected server error', 500);
 }

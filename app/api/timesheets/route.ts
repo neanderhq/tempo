@@ -8,7 +8,7 @@ type Body = { action?: 'submit' | 'return' | 'resubmit' | 'approve' | 'reopen'; 
 
 async function accessibleMember(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true)));
-  if (!member || (member.id !== actor.memberId && !canManageMember(actor, member))) throw new Response('Member record is not accessible', { status: 403 });
+  if (!member || (member.id !== actor.memberId && !canManageMember(actor, member) && (await reviewerFor(db, actor.companyId, member.id))?.id !== actor.memberId)) throw new Response('Member record is not accessible', { status: 403 });
   return member;
 }
 
@@ -30,6 +30,7 @@ export async function POST(request: Request) {
     const { db, actor } = await requireActor(request);
     const body = await readJson<Body>(request);
     if (!body.action) return jsonError('Action is required.');
+    if (['approve', 'return', 'reopen'].includes(body.action) && (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1)) return jsonError('expectedVersion is required.');
     const member = await accessibleMember(db, actor, body.memberId ?? actor.memberId);
     const company = await companyFor(db, actor.companyId);
     const week = weekStartForDate(body.weekStartDate ?? body.workDate ?? new Date().toISOString().slice(0, 10), company.weekStart);
