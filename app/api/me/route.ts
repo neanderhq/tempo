@@ -9,6 +9,6 @@ export async function GET(request: Request) {
     const session = await auth.api.getSession({ headers: request.headers });
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     const [membership] = await db.select().from(members).where(eq(members.id, actor.memberId)).limit(1);
-    return jsonOk({ session: session ? { id: session.session.id, user: session.user } : null, company, member: membership });
+    return jsonOk({ session: session ? { id: session.session?.id ?? null, user: session.user } : null, company, member: membership });
   });
 }

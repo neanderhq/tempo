@@ -79,6 +79,7 @@ export async function GET(request: Request) {
       ${projectId ? sql`and ${projects.id} = ${projectId}` : sql``} ${clientId ? sql`and ${projects.clientId} = ${clientId}` : sql``})` : sql``;
     const missingFrom = sql`from ${members} cross join unnest(${`{${weeks.join(',')}}`}::date[]) as due_week(week_start_date)
       left join ${timesheets} on ${timesheets.companyId} = ${members.companyId} and ${timesheets.memberId} = ${members.id} and ${timesheets.weekStartDate} = due_week.week_start_date
+      left join ${authUser} on ${authUser.id} = ${members.userId}
       where ${memberFilters} and ${members.active} and (${timesheets.id} is null or ${timesheets.state} = 'draft') ${onProject}`;
     const missingTotal = weeks.length ? Number((await db.execute<{ total: number }>(sql`select count(*)::int as total ${missingFrom}`)).rows[0].total) : 0;
 

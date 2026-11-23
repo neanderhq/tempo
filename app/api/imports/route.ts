@@ -81,6 +81,13 @@ export async function POST(request: Request) {
 async function applyBatch(db: ReturnType<typeof import('../../db').getDatabase>['db'], companyId: string, actorMemberId: string, batchId: string, kind: Body['kind'], rows: Array<{ rowNumber: number; data: Record<string, string>; error: string | null; status?: string }>) {
   const rowResults: Array<{ row: number; error: string | null }> = [];
   for (const row of rows.filter((candidate) => candidate.status !== 'applied')) {
+    // Rows that failed validation are reported, never applied.
+    if (row.error || row.status === 'error') {
+      const message = row.error ?? 'row failed validation';
+      await db.update(importRows).set({ status: 'error', error: message }).where(and(eq(importRows.companyId, companyId), eq(importRows.batchId, batchId), eq(importRows.rowNumber, row.rowNumber)));
+      rowResults.push({ row: row.rowNumber, error: message });
+      continue;
+    }
     try {
       await db.transaction(async (tx) => {
         const [company] = await tx.select().from(companies).where(eq(companies.id, companyId)).limit(1);
@@ -104,8 +111,9 @@ async function applyBatch(db: ReturnType<typeof import('../../db').getDatabase>[
           await assertDailyTotals(tx, companyId, joined.member.id, [{ date: rowData.date, seconds: Number(rowData.seconds) }]);
           const conditions = [eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, joined.member.id), eq(timeEntries.projectId, project.id), eq(timeEntries.workDate, rowData.date), eq(timeEntries.seconds, Number(rowData.seconds)), eq(timeEntries.notes, rowData.notes || ''), isNull(timeEntries.deletedAt), task ? eq(timeEntries.taskId, task.id) : isNull(timeEntries.taskId)];
           const [duplicate] = await tx.select({ id: timeEntries.id }).from(timeEntries).where(and(...conditions)).limit(1);
-          if (!duplicate) await tx.insert(timeEntries).values({ companyId, memberId: joined.member.id, projectId: project.id, taskId: task?.id ?? null, workDate: rowData.date, seconds: Number(rowData.seconds), notes: rowData.notes || '', billable: rowData.billable !== 'false', source: 'import', createdBy: actorMemberId });
-          if (!duplicate) await invalidateSubmitted(tx, actorMemberId, locked);
+          if (duplicate) throw new Error('matching time entry already exists');
+          await tx.insert(timeEntries).values({ companyId, memberId: joined.member.id, projectId: project.id, taskId: task?.id ?? null, workDate: rowData.date, seconds: Number(rowData.seconds), notes: rowData.notes || '', billable: rowData.billable !== 'false', source: 'import', createdBy: actorMemberId });
+          await invalidateSubmitted(tx, actorMemberId, locked);
         }
       });
       await db.update(importRows).set({ status: 'applied', error: null }).where(and(eq(importRows.companyId, companyId), eq(importRows.batchId, batchId), eq(importRows.rowNumber, row.rowNumber)));

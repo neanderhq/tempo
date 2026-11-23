@@ -9,6 +9,8 @@ const testFiles = ['tests/auth-secret.test.mjs', 'tests/contract.integration.tes
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
 // Tests use a throwaway auth secret generated per run; production requires a real one (see app/lib/auth-secret.ts).
 env.BETTER_AUTH_SECRET ||= randomBytes(32).toString('hex');
+// Throwaway per-run setup key so /api/setup is exercised rather than disabled.
+env.COMPANY_SETUP_KEY ||= randomBytes(32).toString('hex');
 let dataDir;
 let started = false;
 const port = env.TEST_DATABASE_URL ? null : 5433;

@@ -252,6 +252,8 @@ test('concurrent timer starts create one timer, and a repeated or concurrent sto
   assert.ok(bodies.filter((result) => result.status !== 409).every((result) => result.body.id === running[0].id));
   assert.equal(await count('SELECT count(*)::int AS n FROM timers WHERE company_id=$1', [companyId]), 1);
 
+  // A stop milliseconds after start is a rejected zero-second interval, so give the timer a real duration.
+  await pool.query("UPDATE timers SET started_at = now() - interval '10 minutes' WHERE id=$1", [running[0].id]);
   const stopRequestId = randomUUID();
   const endedAt = new Date().toISOString();
   const stop = () => call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } });
@@ -493,8 +495,8 @@ test('every API route and method refuses another company: header switching is de
   const discovered = {};
   for (const file of readdirSync(apiRoot, { recursive: true }).filter((name) => name.endsWith(`${sep}route.ts`) || name === 'route.ts').sort()) {
     const route = `/api/${relative(apiRoot, join(apiRoot, file, '..')).split(sep).join('/')}`;
-    const module = await import(pathToFileURL(join(apiRoot, file)).href);
-    for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) if (typeof module[method] === 'function') discovered[`${method} ${route}`] = module[method];
+    const routeModule = await import(pathToFileURL(join(apiRoot, file)).href);
+    for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) if (typeof routeModule[method] === 'function') discovered[`${method} ${route}`] = routeModule[method];
   }
   assert.deepEqual(sorted(Object.keys(cases)), sorted(Object.keys(discovered)));
   assert.ok(Object.keys(discovered).length >= 40);

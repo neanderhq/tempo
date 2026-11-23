@@ -13,7 +13,7 @@ export async function GET(request: Request) {
     const { db } = getDatabase();
     const rows = await db.select({ id: authSession.id, createdAt: authSession.createdAt, updatedAt: authSession.updatedAt, expiresAt: authSession.expiresAt, ipAddress: authSession.ipAddress, userAgent: authSession.userAgent })
       .from(authSession).where(eq(authSession.userId, actor.userId)).orderBy(asc(authSession.createdAt), asc(authSession.id));
-    return jsonOk({ items: rows, currentSessionId: session?.session.id ?? null });
+    return jsonOk({ items: rows, currentSessionId: session?.session?.id ?? null });
   });
 }
 
