@@ -33,9 +33,9 @@ export function assertSameOrigin(request: Request) {
   if (origin !== expected) throw new Response('Invalid request origin', { status: 403 });
 }
 
-export async function readJson<T>(request: Request): Promise<T> {
+export async function readJson<T>(request: Request, maxBytes = 128_000): Promise<T> {
   const length = Number(request.headers.get('content-length') ?? 0);
-  if (length > 128_000) throw new Response('Request body too large', { status: 413 });
+  if (length > maxBytes) throw new Response('Request body too large', { status: 413 });
   return await request.json() as T;
 }
 

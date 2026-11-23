@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const root = process.cwd();
-const testFiles = ['tests/auth-secret.test.mjs', 'tests/client-api.test.mjs', 'tests/contract.integration.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/email.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/screens.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
+const testFiles = ['tests/auth-secret.test.mjs', 'tests/backup.integration.test.mjs', 'tests/client-api.test.mjs', 'tests/contract.integration.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/email.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/screens.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
 // The delivery runner processes every company's queue, so its tests run alone after the parallel batch.
 const serialFiles = ['tests/jobs.integration.test.mjs'];
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
