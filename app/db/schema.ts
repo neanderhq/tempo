@@ -6,7 +6,6 @@ export const memberRole = pgEnum('member_role', ['admin', 'manager', 'member']);
 export const entrySource = pgEnum('entry_source', ['manual', 'timer', 'import']);
 export const invitationStatus = pgEnum('invitation_status', ['pending', 'accepted', 'revoked']);
 export const timesheetState = pgEnum('timesheet_state', ['draft', 'submitted', 'changes_requested', 'approved']);
-export const jobStatus = pgEnum('job_status', ['pending', 'running', 'succeeded', 'failed']);
 export const importKind = pgEnum('import_kind', ['people', 'projects', 'time']);
 
 export const authUser = pgTable('user', {
@@ -263,35 +262,36 @@ export const auditEvents = pgTable('audit_events', {
   index('audit_events_company_created_index').on(table.companyId, table.createdAt),
 ]);
 
-export const jobs = pgTable('jobs', {
+// Durable email delivery. event_key dedupes repeats; payload is sealed because it carries private links.
+// company_id is empty only for a password reset requested by someone without a company membership.
+export const deliveryStatuses = ['pending', 'processing', 'retry', 'provider_accepted', 'failed', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled'] as const;
+
+export const deliveryJobs = pgTable('delivery_jobs', {
   id: uuid('id').defaultRandom().primaryKey(),
-  companyId: uuid('company_id').notNull().references(() => companies.id),
+  companyId: uuid('company_id').references(() => companies.id),
   kind: text('kind').notNull(),
-  payload: jsonb('payload').notNull(),
-  dedupeKey: text('dedupe_key').notNull(),
-  runAfter: timestamp('run_after', { withTimezone: true }).notNull().defaultNow(),
+  eventKey: text('event_key').notNull().unique(),
+  status: text('status').notNull().default('pending'),
+  payload: text('payload').notNull(),
   attempts: integer('attempts').notNull().default(0),
-  status: jobStatus('status').notNull().default('pending'),
+  nextAt: timestamp('next_at', { withTimezone: true }).notNull().defaultNow(),
   lastError: text('last_error'),
-  lockedAt: timestamp('locked_at', { withTimezone: true }),
-  completedAt: timestamp('completed_at', { withTimezone: true }),
+  providerId: text('provider_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
-  unique('jobs_company_dedupe_unique').on(table.companyId, table.dedupeKey),
-  index('jobs_due_index').on(table.companyId, table.status, table.runAfter),
+  check('delivery_jobs_status_check', sql`${table.status} in ('pending', 'processing', 'retry', 'provider_accepted', 'failed', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled')`),
+  index('delivery_jobs_due_index').on(table.status, table.nextAt),
+  index('delivery_jobs_company_created_index').on(table.companyId, table.createdAt),
 ]);
 
-export const emailDeliveries = pgTable('email_deliveries', {
+export const deliveryAttempts = pgTable('delivery_attempts', {
   id: uuid('id').defaultRandom().primaryKey(),
-  companyId: uuid('company_id').notNull().references(() => companies.id),
-  jobId: uuid('job_id'),
-  to: text('to').notNull(),
-  template: text('template').notNull(),
+  companyId: uuid('company_id').references(() => companies.id),
+  jobId: uuid('job_id').notNull().references(() => deliveryJobs.id),
   status: text('status').notNull(),
-  providerId: text('provider_id'),
-  error: text('error'),
+  detail: text('detail').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index('email_deliveries_company_created_index').on(table.companyId, table.createdAt), uniqueIndex('email_deliveries_job_unique').on(table.jobId).where(sql`${table.jobId} is not null`)]);
+}, (table) => [index('delivery_attempts_job_created_index').on(table.jobId, table.createdAt)]);
 
 export const importBatches = pgTable('import_batches', {
   id: uuid('id').defaultRandom().primaryKey(),

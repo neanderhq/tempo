@@ -59,7 +59,7 @@ export async function companyFor(db: Database, companyId: string) {
   return company;
 }
 
-export async function reviewerFor(db: Database, companyId: string, memberId: string) {
+export async function reviewerFor(db: Database | Tx, companyId: string, memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, companyId), eq(members.id, memberId)));
   if (!member) return null;
   if (member.managerId) {

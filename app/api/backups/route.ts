@@ -2,8 +2,8 @@
 import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import {
-  auditEvents, clients, companies, companyInvitations, emailDeliveries, importBatches, importRows,
-  jobs, members, projectMembers, projects, tasks, timers, timeEntries, timesheets, timesheetRevisions, teams,
+  auditEvents, clients, companies, companyInvitations, deliveryAttempts, deliveryJobs, importBatches, importRows,
+  members, projectMembers, projects, tasks, timers, timeEntries, timesheets, timesheetRevisions, teams,
 } from '../../db/schema';
 import { jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 
@@ -11,7 +11,7 @@ type AnyRow = Record<string, any>;
 type Backup = Record<string, any>;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const toDate = (value: unknown) => value ? new Date(String(value)) : null;
-const tables = { members, teams, clients, projects, tasks, projectMembers, timers, timeEntries, timesheets, revisions: timesheetRevisions, invitations: companyInvitations, jobs, emailDeliveries, importBatches, importRows, auditEvents };
+const tables = { members, teams, clients, projects, tasks, projectMembers, timers, timeEntries, timesheets, revisions: timesheetRevisions, invitations: companyInvitations, deliveryJobs, deliveryAttempts, importBatches, importRows, auditEvents };
 
 async function backupForCompany(db: any, companyId: string) {
   const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
@@ -113,12 +113,13 @@ export async function POST(request: Request) {
       for (const row of source.importRows ?? []) { const batchId = requiredId(row.batchId, batchMap, 'import row batch'); const [inserted] = await tx.insert(importRows).values({ companyId: company.id, batchId, rowNumber: row.rowNumber, data: row.data, rowHash: row.rowHash, error: row.error, status: row.status }).returning(); importRowMap.set(row.id, inserted.id); }
 
       const jobMap = new Map<string, string>();
-      for (const row of source.jobs ?? []) { const [job] = await tx.insert(jobs).values({ companyId: company.id, kind: row.kind, payload: row.payload, dedupeKey: `${row.dedupeKey}:restored:${company.id}`, runAfter: new Date(row.runAfter), attempts: row.attempts, status: row.status, lastError: row.lastError, lockedAt: toDate(row.lockedAt), completedAt: toDate(row.completedAt), createdAt: toDate(row.createdAt) ?? new Date() }).returning(); jobMap.set(row.id, job.id); }
+      // A restored copy must never send email: unfinished deliveries come back cancelled.
+      for (const row of source.deliveryJobs ?? []) { const [job] = await tx.insert(deliveryJobs).values({ companyId: company.id, kind: row.kind, eventKey: `${row.eventKey}:restored:${company.id}`, status: ['pending', 'retry', 'processing'].includes(row.status) ? 'cancelled' : row.status, payload: row.payload, attempts: row.attempts, nextAt: toDate(row.nextAt) ?? new Date(), lastError: ['pending', 'retry', 'processing'].includes(row.status) ? 'Restored from backup; not sent' : row.lastError, providerId: row.providerId, createdAt: toDate(row.createdAt) ?? new Date() }).returning(); jobMap.set(row.id, job.id); }
       const deliveryMap = new Map<string, string>();
-      for (const row of source.emailDeliveries ?? []) { const [delivery] = await tx.insert(emailDeliveries).values({ companyId: company.id, jobId: row.jobId == null ? null : requiredId(row.jobId, jobMap, 'email delivery job'), to: row.to, template: row.template, status: row.status, providerId: row.providerId, error: row.error, createdAt: toDate(row.createdAt) ?? new Date() }).returning(); deliveryMap.set(row.id, delivery.id); }
+      for (const row of source.deliveryAttempts ?? []) { const [attempt] = await tx.insert(deliveryAttempts).values({ companyId: company.id, jobId: requiredId(row.jobId, jobMap, 'delivery attempt job'), status: row.status, detail: row.detail, createdAt: toDate(row.createdAt) ?? new Date() }).returning(); deliveryMap.set(row.id, attempt.id); }
       const auditMap = new Map<string, string>();
       for (const row of source.auditEvents ?? []) { const [event] = await tx.insert(auditEvents).values({ companyId: company.id, actorId: row.actorId == null ? null : requiredId(row.actorId, memberMap, 'audit actor'), action: row.action, subject: row.subject, details: row.details, createdAt: toDate(row.createdAt) ?? new Date() }).returning(); auditMap.set(row.id, event.id); }
-      return { company, maps: { members: Object.fromEntries(memberMap), teams: Object.fromEntries(teamMap), clients: Object.fromEntries(clientMap), projects: Object.fromEntries(projectMap), tasks: Object.fromEntries(taskMap), projectMembers: Object.fromEntries(projectMemberMap), timers: Object.fromEntries(timerMap), timeEntries: Object.fromEntries(timeEntryMap), timesheets: Object.fromEntries(timesheetMap), revisions: Object.fromEntries(revisionMap), invitations: Object.fromEntries(invitationMap), importBatches: Object.fromEntries(batchMap), importRows: Object.fromEntries(importRowMap), jobs: Object.fromEntries(jobMap), emailDeliveries: Object.fromEntries(deliveryMap), auditEvents: Object.fromEntries(auditMap) } };
+      return { company, maps: { members: Object.fromEntries(memberMap), teams: Object.fromEntries(teamMap), clients: Object.fromEntries(clientMap), projects: Object.fromEntries(projectMap), tasks: Object.fromEntries(taskMap), projectMembers: Object.fromEntries(projectMemberMap), timers: Object.fromEntries(timerMap), timeEntries: Object.fromEntries(timeEntryMap), timesheets: Object.fromEntries(timesheetMap), revisions: Object.fromEntries(revisionMap), invitations: Object.fromEntries(invitationMap), importBatches: Object.fromEntries(batchMap), importRows: Object.fromEntries(importRowMap), deliveryJobs: Object.fromEntries(jobMap), deliveryAttempts: Object.fromEntries(deliveryMap), auditEvents: Object.fromEntries(auditMap) } };
     });
 
     const restoredData = await backupForCompany(db, restored.company.id);

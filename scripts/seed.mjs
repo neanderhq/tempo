@@ -45,7 +45,7 @@ export async function validateSeed(client, fixture = createSeedFixture()) {
   }
   const passwords = await client.query('SELECT password FROM account WHERE user_id = ANY($1::text[])', [userIds]);
   if (passwords.rows.some((row) => !/^[a-f0-9]+:[a-f0-9]+$/.test(row.password ?? ''))) throw new Error('Seed validation failed: local credential hash missing or invalid.');
-  for (const table of ['jobs', 'email_deliveries', 'company_invitations', 'timers', 'import_batches', 'import_rows', 'backups']) {
+  for (const table of ['delivery_jobs', 'delivery_attempts', 'company_invitations', 'timers', 'import_batches', 'import_rows', 'backups']) {
     const result = await client.query(`SELECT count(*)::int AS count FROM "${table}" WHERE company_id = ANY($1::uuid[])`, [companyIds]);
     if (result.rows[0].count !== 0) throw new Error(`Seed validation failed: unexpected ${table}; existing data was not reset.`);
   }

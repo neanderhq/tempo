@@ -23,6 +23,8 @@ x-neander:
     - COMPANY_SETUP_KEY
     - RESEND_API_KEY
     - EMAIL_FROM
+    - EMAIL_DISPATCH_ENABLED
+    - JOB_TICK_SECRET
   probes:
     - path: /api/health
       success_status_range: 2xx

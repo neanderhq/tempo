@@ -418,15 +418,16 @@ test('every API route and method refuses another company: header switching is de
   const bSheet = await submit(bWorker, '2026-11-02');
   const bTimer = await expectStatus(await call(timerRoute.POST, bWorker, '/api/timer', { body: { projectId: bProject.id, clientRequestId: randomUUID() } }), 201);
   const bInvite = await expectStatus(await call(invitationRoute.POST, bAdmin, '/api/invitations', { body: { email: `${randomUUID()}@tempo.test` } }), 201);
+  const bJob = (await pool.query('SELECT id FROM delivery_jobs WHERE event_key=$1', [`invitation:${bInvite.invitation.id}`])).rows[0].id;
   const bSession = { id: randomUUID(), token: randomUUID() };
   await pool.query("INSERT INTO session (id, token, user_id, expires_at) VALUES ($1,$2,$3, now() + interval '1 day')", [bSession.id, bSession.token, bAdmin.userId]);
   const { rows: [{ name: bCompanyName }] } = await pool.query('SELECT name FROM companies WHERE id=$1', [bCompany]);
   const { rows: [{ name: bClientName }] } = await pool.query('SELECT name FROM clients WHERE id=$1', [bProject.clientId]);
   const { rows: [{ name: bTeamName }] } = await pool.query('SELECT name FROM teams WHERE id=$1', [bTeam]);
   const secrets = [bCompany, bCompanyName, bAdmin.id, bAdmin.userId, bAdmin.email, bWorker.id, bWorker.userId, bWorker.email, bTeam, bTeamName, bProject.id, bProject.name,
-    bProject.clientId, bClientName, bTask, bTaskName, bEntry, bSheet.id, bTimer.id, bInvite.invitation.id, bInvite.invitation.email, bInvite.token, bSession.id, bSession.token];
+    bProject.clientId, bClientName, bTask, bTaskName, bEntry, bSheet.id, bTimer.id, bInvite.invitation.id, bInvite.invitation.email, bInvite.token, bJob, bSession.id, bSession.token];
 
-  const companyTables = ['audit_events', 'email_deliveries', 'jobs', 'company_invitations', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members', 'teams'];
+  const companyTables = ['audit_events', 'delivery_attempts', 'delivery_jobs', 'company_invitations', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members', 'teams'];
   const snapshotB = async () => {
     const parts = {};
     for (const table of companyTables) parts[table] = (await pool.query(`SELECT count(*)::int AS n, coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') AS h FROM ${table} t WHERE company_id=$1`, [bCompany])).rows[0];
@@ -473,7 +474,9 @@ test('every API route and method refuses another company: header switching is de
       { path: '/api/invitations', body: { action: 'accept', token: bInvite.token }, expect: [403] },
     ],
     'GET /api/jobs': [{ path: '/api/jobs' }],
-    'POST /api/jobs/tick': [{ path: '/api/jobs/tick' }],
+    'POST /api/jobs': [{ path: '/api/jobs', body: { id: bJob }, expect: [404] }],
+    // The scheduler tick takes only the Bearer JOB_TICK_SECRET; a signed-in admin is not enough.
+    'POST /api/jobs/tick': [{ path: '/api/jobs/tick', expect: [401] }],
     'GET /api/me': [{ path: '/api/me' }],
     'GET /api/members': [{ path: '/api/members' }],
     'PATCH /api/members': [
@@ -537,7 +540,7 @@ test('every API route and method refuses another company: header switching is de
     'DELETE /api/auth/[...all]': [{ path: '/api/auth/get-session', expect: anyHandled }],
   };
   // These routes do not select a company from the request, so a foreign x-company-id has nothing to switch.
-  const companyIndependent = new Set(['GET /api/health', 'GET /api/companies', 'POST /api/setup', 'GET /api/auth/[...all]', 'POST /api/auth/[...all]', 'PATCH /api/auth/[...all]', 'PUT /api/auth/[...all]', 'DELETE /api/auth/[...all]']);
+  const companyIndependent = new Set(['GET /api/health', 'POST /api/jobs/tick', 'GET /api/companies', 'POST /api/setup', 'GET /api/auth/[...all]', 'POST /api/auth/[...all]', 'PATCH /api/auth/[...all]', 'PUT /api/auth/[...all]', 'DELETE /api/auth/[...all]']);
 
   // Discover every route module and exported method so a new route without a case fails this test.
   const apiRoot = fileURLToPath(new URL('../app/api/', import.meta.url));

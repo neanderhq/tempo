@@ -31,7 +31,7 @@ after(async () => {
     await pool.query('UPDATE companies SET fallback_approver_id=NULL WHERE id=$1', [companyId]);
     await pool.query('UPDATE members SET manager_id=NULL, team_id=NULL WHERE company_id=$1', [companyId]);
     await pool.query('UPDATE teams SET manager_id=NULL WHERE company_id=$1', [companyId]);
-    for (const table of ['audit_events', 'email_deliveries', 'jobs', 'company_invitations', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members', 'teams']) {
+    for (const table of ['audit_events', 'delivery_attempts', 'delivery_jobs', 'company_invitations', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members', 'teams']) {
       await pool.query(`DELETE FROM ${table} WHERE company_id=$1`, [companyId]);
     }
     await pool.query('DELETE FROM companies WHERE id=$1', [companyId]);

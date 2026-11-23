@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 
 type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean };
 type Entry = { id: string; projectId: string; workDate: string; seconds: number; notes: string; billable: boolean };
@@ -147,7 +148,7 @@ export default function Home() {
 
   return (
     <div className="tempo-shell">
-      <aside className="sidebar"><div className="brand"><span className="brand-mark">T</span><span>Tempo</span></div><nav><a className="nav-link active" href="#workspace"><span>▦</span>Workspace</a><a className="nav-link" href="#entries"><span>◷</span>Time entries</a></nav><div className="sidebar-foot"><div><strong>{viewer?.session.user.name}</strong><small>{viewer?.member.role}</small></div><span className="avatar">{viewer?.session.user.name?.slice(0, 2).toUpperCase()}</span></div></aside>
+      <aside className="sidebar"><div className="brand"><span className="brand-mark">T</span><span>Tempo</span></div><nav><a className="nav-link active" href="#workspace"><span>▦</span>Workspace</a><a className="nav-link" href="#entries"><span>◷</span>Time entries</a>{viewer?.member.role === 'admin' && <Link className="nav-link" href="/jobs"><span>✉</span>Email &amp; jobs</Link>}</nav><div className="sidebar-foot"><div><strong>{viewer?.session.user.name}</strong><small>{viewer?.member.role}</small></div><span className="avatar">{viewer?.session.user.name?.slice(0, 2).toUpperCase()}</span></div></aside>
       <main className="workspace" id="workspace">
         <header className="topbar"><div><p className="eyebrow">{viewer?.company.name}</p><h1>Weekly workspace</h1><p className="muted">{viewer?.session.user.email}</p></div><div className="top-actions"><button className="quiet-button" onClick={() => void load()}>Refresh</button></div></header>
         {error && <p className="auth-message">{error}</p>}

@@ -1,12 +1,60 @@
-import { authUser, companies, jobs, members, timesheets } from '../db/schema';
-import type { Database } from '../db';
-import { and, eq } from 'drizzle-orm';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { authUser, companies, companyInvitations, deliveryAttempts, deliveryJobs, members, timesheets } from '../db/schema';
+import { getDatabase, type Database } from '../db';
+import { authSecret } from './auth-secret';
+import { providerSend, type SendResult } from './email';
+import { renderEmail } from './email-template';
 import { weekStartForDate } from './timesheet-calendar';
-import { reviewerFor } from './timesheet';
+import { audit, reviewerFor, type Tx } from './timesheet';
 
-export async function enqueueJob(db: Database, input: { companyId: string; kind: string; dedupeKey: string; payload: unknown; runAfter?: Date }) {
-  const [job] = await db.insert(jobs).values({ companyId: input.companyId, kind: input.kind, dedupeKey: input.dedupeKey, payload: input.payload, runAfter: input.runAfter ?? new Date() }).onConflictDoNothing({ target: [jobs.companyId, jobs.dedupeKey] }).returning();
-  return job ?? (await db.select().from(jobs).where(and(eq(jobs.companyId, input.companyId), eq(jobs.dedupeKey, input.dedupeKey))).limit(1))[0];
+export const maxDeliveryAttempts = 5;
+// Only these states may be queued again by an administrator; uncertain and qa_blocked never are.
+export const retryableStatuses = ['failed', 'not_configured'] as const;
+
+export type MailPayload = {
+  to: string;
+  subject: string;
+  text: string;
+  link?: string | null;
+  invitationId?: string;
+  memberId?: string;
+  weekStartDate?: string;
+  timesheetId?: string;
+  revision?: number;
+};
+
+// Payloads carry private links (invitation and reset tokens), so they are encrypted at rest.
+function sealKey() {
+  const secret = authSecret();
+  if (!secret) throw new Error('BETTER_AUTH_SECRET is required before Tempo can queue email.');
+  return createHash('sha256').update(secret).digest();
+}
+
+export function seal(value: unknown) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', sealKey(), iv);
+  const bytes = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+  return `v1.${Buffer.concat([iv, cipher.getAuthTag(), bytes]).toString('base64')}`;
+}
+
+export function unseal<T = MailPayload>(value: string): T {
+  if (!value.startsWith('v1.')) throw new Error('Unsupported queued payload format');
+  const bytes = Buffer.from(value.slice(3), 'base64');
+  const decipher = createDecipheriv('aes-256-gcm', sealKey(), bytes.subarray(0, 12));
+  decipher.setAuthTag(bytes.subarray(12, 28));
+  return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString()) as T;
+}
+
+export function appOrigin() {
+  return (process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+}
+
+// Call inside the transaction that makes the business change. Returns true only when a new job
+// was queued; the event key dedupes repeats.
+export async function queueMail(tx: Tx | Database, input: { companyId: string | null; kind: string; eventKey: string; payload: MailPayload }) {
+  const result = await tx.insert(deliveryJobs).values({ companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(input.payload) }).onConflictDoNothing({ target: deliveryJobs.eventKey });
+  return (result.rowCount ?? 0) > 0;
 }
 
 function localNow(now: Date, timeZone: string) {
@@ -36,39 +84,134 @@ export function reminderDueAt(weekStartDate: string, weekStart: number, weekday:
   return localDateTimeToUtc(addDays(weekStartDate, (weekday - weekStart + 7) % 7), hour, timeZone);
 }
 
-export async function enqueueDueReminderJobs(db: Database, now = new Date(), companyId?: string) {
-  const companyRows = await db.select().from(companies).where(companyId ? eq(companies.id, companyId) : undefined);
-  let enqueued = 0;
-  for (const company of companyRows) {
-    const local = localNow(now, company.timezone);
-    const week = weekStartForDate(local.date, company.weekStart);
+// Queues submission-due and review-due reminders that have reached their due time.
+export async function enqueueDueReminders(tx: Tx, now = new Date()) {
+  let queued = 0;
+  for (const company of await tx.select().from(companies)) {
+    const week = weekStartForDate(localNow(now, company.timezone).date, company.weekStart);
     const dueSubmitAt = reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, company.timezone);
-    const dueReviewAt = reminderDueAt(week, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone);
-    const submitDue = now >= dueSubmitAt;
-    if (!submitDue && now < dueReviewAt) {
-      const waiting = await db.select({ sheet: timesheets }).from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted'))).limit(1);
-      if (!waiting.length) continue;
-    }
-    const people = await db.select({ member: members, user: authUser }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, company.id), eq(members.active, true)));
-    if (submitDue && now >= dueSubmitAt) {
+    if (now >= dueSubmitAt) {
+      const people = await tx.select({ member: members, email: authUser.email }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, company.id), eq(members.active, true)));
       for (const person of people) {
-        const [sheet] = await db.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.memberId, person.member.id), eq(timesheets.weekStartDate, week))).limit(1);
-        if (sheet?.submittedAt && sheet.submittedAt <= dueSubmitAt) continue;
-        const job = await enqueueJob(db, { companyId: company.id, kind: 'email.timesheet_due', dedupeKey: `timesheet_due:${person.member.id}:${week}`, runAfter: now, payload: { to: person.user.email, template: 'timesheet_due', subject: 'Tempo timesheet due', html: `<p>Your Tempo timesheet for the week of ${week} is due.</p>` } });
-        if (job?.createdAt && job.createdAt.getTime() >= now.getTime() - 1000) enqueued += 1;
+        const [sheet] = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.memberId, person.member.id), eq(timesheets.weekStartDate, week))).limit(1);
+        if (sheet && (sheet.state === 'submitted' || sheet.state === 'approved' || (sheet.submittedAt && sheet.submittedAt <= dueSubmitAt))) continue;
+        if (await queueMail(tx, { companyId: company.id, kind: 'submission_due', eventKey: `reminder:member:${person.member.id}:submission_due:${week}`, payload: { to: person.email, subject: 'Your Tempo timesheet is due', text: `Your timesheet for the week of ${week} is due. Please review your time and submit it.`, link: `${appOrigin()}/`, memberId: person.member.id, weekStartDate: week } })) queued += 1;
       }
     }
-    {
-      const waiting = await db.select({ sheet: timesheets, member: members }).from(timesheets).innerJoin(members, and(eq(members.companyId, company.id), eq(members.id, timesheets.memberId))).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
-      for (const row of waiting) {
-        const rowDueAt = reminderDueAt(row.sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone);
-        if (now < rowDueAt) continue;
-        const reviewer = await reviewerFor(db, company.id, row.member.id); if (!reviewer) continue;
-        const [user] = await db.select().from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1); if (!user) continue;
-        await enqueueJob(db, { companyId: company.id, kind: 'email.review_due', dedupeKey: `review_due:${reviewer.id}:${row.sheet.id}:${week}`, runAfter: now, payload: { to: user.email, template: 'review_due', subject: 'Tempo review due', html: `<p>A Tempo timesheet for the week of ${week} is waiting for your review.</p>` } });
-        enqueued += 1;
-      }
+    const waiting = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
+    for (const sheet of waiting) {
+      if (now < reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone)) continue;
+      const reviewer = await reviewerFor(tx, company.id, sheet.memberId); if (!reviewer) continue;
+      const [user] = await tx.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1); if (!user) continue;
+      const revision = sheet.submittedRevision ?? sheet.revision;
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: user.email, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/`, timesheetId: sheet.id, revision } })) queued += 1;
     }
   }
-  return enqueued;
+  return queued;
+}
+
+// Checked right before sending, so a reminder or invitation that no longer applies is cancelled.
+async function stillWanted(db: Database, job: ClaimedJob, payload: MailPayload) {
+  if (job.kind === 'invitation' && payload.invitationId) {
+    const [invitation] = await db.select().from(companyInvitations).where(eq(companyInvitations.id, payload.invitationId)).limit(1);
+    return Boolean(invitation && invitation.status === 'pending' && invitation.expiresAt > new Date());
+  }
+  if (job.kind === 'submission_due' && job.companyId && payload.memberId && payload.weekStartDate) {
+    const [member] = await db.select({ active: members.active }).from(members).where(and(eq(members.companyId, job.companyId), eq(members.id, payload.memberId))).limit(1);
+    if (!member?.active) return false;
+    const [sheet] = await db.select({ state: timesheets.state }).from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.memberId, payload.memberId), eq(timesheets.weekStartDate, payload.weekStartDate))).limit(1);
+    return !sheet || (sheet.state !== 'submitted' && sheet.state !== 'approved');
+  }
+  if (job.kind === 'review_due' && job.companyId && payload.timesheetId) {
+    const [sheet] = await db.select().from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.id, payload.timesheetId))).limit(1);
+    return Boolean(sheet && sheet.state === 'submitted' && (sheet.submittedRevision ?? sheet.revision) === payload.revision);
+  }
+  return true;
+}
+
+type ClaimedJob = { id: string; companyId: string | null; kind: string; eventKey: string; payload: string; attempts: number };
+type Outcome = SendResult | { status: 'cancelled'; detail: string; providerId?: string };
+
+async function claimNext(db: Database): Promise<ClaimedJob | null> {
+  // The claim commits before the provider call, so a crash can never roll a sent email back to pending.
+  const { rows } = await db.execute<{ id: string; company_id: string | null; kind: string; event_key: string; payload: string; attempts: number }>(sql`
+    update delivery_jobs set status = 'processing', next_at = now() + interval '10 minutes'
+    where id = (select id from delivery_jobs where status in ('pending', 'retry') and next_at <= now() order by next_at limit 1 for update skip locked)
+    returning id, company_id, kind, event_key, payload, attempts`);
+  const row = rows[0];
+  return row ? { id: row.id, companyId: row.company_id, kind: row.kind, eventKey: row.event_key, payload: row.payload, attempts: Number(row.attempts) } : null;
+}
+
+async function finish(db: Database, job: ClaimedJob, outcome: Outcome) {
+  const counted = ['retry', 'failed', 'uncertain', 'provider_accepted'].includes(outcome.status) ? 1 : 0;
+  const attempts = job.attempts + counted;
+  const status = outcome.status === 'retry' && attempts >= maxDeliveryAttempts ? 'failed' : outcome.status;
+  const detail = status === 'failed' && outcome.status === 'retry' ? `${outcome.detail}; gave up after ${attempts} attempts` : outcome.detail;
+  await db.transaction(async (tx) => {
+    // Backoff: 2, 4, 8, 16 minutes, all inside Resend's 24-hour idempotency window.
+    const nextAt = status === 'retry' ? sql`now() + ${2 ** attempts} * interval '1 minute'` : sql`now()`;
+    await tx.update(deliveryJobs).set({ status, attempts, lastError: status === 'provider_accepted' ? null : detail, providerId: outcome.providerId ?? null, nextAt }).where(and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.status, 'processing')));
+    await tx.insert(deliveryAttempts).values({ companyId: job.companyId, jobId: job.id, status, detail });
+  });
+}
+
+async function deliver(db: Database, job: ClaimedJob, transport: typeof fetch): Promise<Outcome> {
+  let payload: MailPayload;
+  try { payload = unseal(job.payload); } catch { return { status: 'failed', detail: 'Queued payload could not be decrypted (BETTER_AUTH_SECRET changed?)' }; }
+  if (!await stillWanted(db, job, payload)) return { status: 'cancelled', detail: 'No longer needed' };
+  const [company] = job.companyId ? await db.select({ name: companies.name }).from(companies).where(eq(companies.id, job.companyId)).limit(1) : [];
+  const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name });
+  return providerSend({ to: payload.to, subject: payload.subject, text: message.text, html: message.html, key: job.eventKey }, transport);
+}
+
+export async function runJobs(options: { db?: Database; transport?: typeof fetch; now?: Date; limit?: number } = {}) {
+  const db = options.db ?? getDatabase().db;
+  const transport = options.transport ?? fetch;
+  // A job still processing past its lease may already have reached the provider: never resend it automatically.
+  const stale = await db.transaction(async (tx) => {
+    const rows = await tx.update(deliveryJobs).set({ status: 'uncertain', lastError: 'Worker interrupted; check Resend before any resend' }).where(and(eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} < now()`)).returning({ id: deliveryJobs.id, companyId: deliveryJobs.companyId });
+    if (rows.length) await tx.insert(deliveryAttempts).values(rows.map((row) => ({ companyId: row.companyId, jobId: row.id, status: 'uncertain', detail: 'Worker interrupted while sending' })));
+    return rows.length;
+  });
+  // Transaction-scoped lock, so only one runner schedules reminders and the lock is released at commit.
+  const reminders = await db.transaction(async (tx) => {
+    const { rows } = await tx.execute<{ locked: boolean }>(sql`select pg_try_advisory_xact_lock(hashtext('tempo-tick')) as locked`);
+    return rows[0]?.locked ? enqueueDueReminders(tx, options.now) : 0;
+  });
+  const results: { id: string; status: string }[] = [];
+  for (let index = 0; index < (options.limit ?? 20); index += 1) {
+    const job = await claimNext(db);
+    if (!job) break;
+    let outcome: Outcome;
+    try { outcome = await deliver(db, job, transport); } catch (error) { outcome = { status: 'uncertain', detail: `Worker error while sending: ${error instanceof Error ? error.message : 'unknown'}` }; }
+    try {
+      await finish(db, job, outcome);
+    } catch {
+      outcome = { status: 'uncertain', detail: 'Worker could not record the result; check Resend before any resend' };
+      await db.update(deliveryJobs).set({ status: 'uncertain', lastError: outcome.detail }).where(eq(deliveryJobs.id, job.id)).catch(() => undefined);
+    }
+    results.push({ id: job.id, status: outcome.status });
+  }
+  return { stale, reminders, processed: results.length, results };
+}
+
+// Retries a failed or unconfigured delivery for one company. Returns null when the job does not exist.
+export async function retryDelivery(db: Database, companyId: string, actorId: string, jobId: string) {
+  return db.transaction(async (tx) => {
+    const [job] = await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.id, jobId))).for('update');
+    if (!job) return null;
+    if (!(retryableStatuses as readonly string[]).includes(job.status)) return { job, retried: false as const };
+    const [updated] = await tx.update(deliveryJobs).set({ status: 'pending', attempts: 0, nextAt: sql`now()`, lastError: null }).where(and(eq(deliveryJobs.id, job.id), inArray(deliveryJobs.status, [...retryableStatuses]))).returning();
+    await tx.insert(deliveryAttempts).values({ companyId, jobId: job.id, status: 'pending', detail: `Retry requested by an administrator (was ${job.status})` });
+    await audit(tx, companyId, actorId, 'delivery_retried', job.id, { kind: job.kind, previousStatus: job.status });
+    return { job: updated, retried: true as const };
+  });
+}
+
+export function authenticateTick(request: Request) {
+  const secret = process.env.JOB_TICK_SECRET;
+  if (!secret || secret.length < 32) throw new Response('Scheduler is not configured: set JOB_TICK_SECRET (32+ characters).', { status: 401 });
+  const value = Buffer.from(request.headers.get('authorization') ?? '');
+  const expected = Buffer.from(`Bearer ${secret}`);
+  if (value.length !== expected.length || !timingSafeEqual(value, expected)) throw new Response('Scheduler authentication failed.', { status: 401 });
 }
