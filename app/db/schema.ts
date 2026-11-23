@@ -302,7 +302,10 @@ export const importBatches = pgTable('import_batches', {
   result: jsonb('result'),
   appliedAt: timestamp('applied_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [unique('import_batches_company_idempotency_unique').on(table.companyId, table.idempotencyKey)]);
+}, (table) => [
+  unique('import_batches_company_id_id_unique').on(table.companyId, table.id),
+  unique('import_batches_company_idempotency_unique').on(table.companyId, table.idempotencyKey),
+]);
 
 export const importRows = pgTable('import_rows', {
   id: uuid('id').defaultRandom().primaryKey(),

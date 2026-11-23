@@ -30,6 +30,7 @@ CREATE TABLE "import_batches" (
 	"result" jsonb,
 	"applied_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "import_batches_company_id_id_unique" UNIQUE("company_id","id"),
 	CONSTRAINT "import_batches_company_idempotency_unique" UNIQUE("company_id","idempotency_key")
 );
 --> statement-breakpoint

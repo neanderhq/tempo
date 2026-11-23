@@ -1086,6 +1086,14 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
+        "import_batches_company_id_id_unique": {
+          "name": "import_batches_company_id_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "company_id",
+            "id"
+          ]
+        },
         "import_batches_company_idempotency_unique": {
           "name": "import_batches_company_idempotency_unique",
           "nullsNotDistinct": false,
