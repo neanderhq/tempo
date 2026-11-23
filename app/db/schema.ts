@@ -244,7 +244,7 @@ export const timesheetRevisions = pgTable('timesheet_revisions', {
   comment: text('comment'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
-  unique('timesheet_revisions_unique').on(table.companyId, table.timesheetId, table.revision),
+  unique('timesheet_revisions_unique').on(table.companyId, table.timesheetId, table.revision, table.state),
   foreignKey({ name: 'timesheet_revisions_timesheet_company_fk', columns: [table.companyId, table.timesheetId], foreignColumns: [timesheets.companyId, timesheets.id] }),
   foreignKey({ name: 'timesheet_revisions_actor_company_fk', columns: [table.companyId, table.actorId], foreignColumns: [members.companyId, members.id] }),
 ]);

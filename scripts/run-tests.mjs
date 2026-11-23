@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const root = process.cwd();
-const testFiles = ['tests/database.integration.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
+const testFiles = ['tests/database.integration.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
 let dataDir;
 let started = false;

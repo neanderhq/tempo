@@ -38,7 +38,8 @@ export async function POST(request: Request) {
       if (body.expectedVersion !== undefined && body.expectedVersion !== current.version) return conflictResponse('Timesheet changed in another tab.', current, body.clientInput);
       if (body.action === 'submit' || body.action === 'resubmit') {
         if (current.state !== 'draft' && current.state !== 'changes_requested') return conflictResponse('Only draft timesheets can be submitted.', current, body.clientInput);
-        const [updated] = await tx.update(timesheets).set({ state: 'submitted', submittedAt: new Date(), submittedRevision: current.revision, version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
+        const revision = current.state === 'changes_requested' ? current.revision + 1 : current.revision;
+        const [updated] = await tx.update(timesheets).set({ state: 'submitted', revision, submittedAt: new Date(), submittedRevision: revision, version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
         if (!updated) return conflictResponse('Timesheet changed in another tab.', current, body.clientInput);
         await recordRevision(tx, updated, actor.memberId, body.action === 'resubmit' ? 'resubmitted' : 'submitted');
         await audit(tx, actor.companyId, actor.memberId, body.action, current.id, { weekStartDate: week, revision: updated.revision });
