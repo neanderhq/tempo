@@ -187,6 +187,55 @@ test('an approved week is frozen on every day, including empty days and timer st
   assert.equal(await count("SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND work_date='2026-10-19'", [companyId]), 0);
 });
 
+test('the cutoff lock refuses edits, deletes, moves and timer stops on or before the cutoff for everyone, and only an admin can change it', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: manager.id });
+  const target = await project(companyId, [admin.id, worker.id]);
+  const locked = 'The company cutoff locks this date.';
+  const early = await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-09-02', seconds: 1800, notes: 'early' }), 201);
+  const late = await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-09-10', seconds: 1200, notes: 'late' }), 201);
+  const setCutoff = (actor, cutoffLockDate) => call(companyRoute.PATCH, actor, '/api/company', { method: 'PATCH', body: { cutoffLockDate } });
+  const patch = (actor, id, body) => call(entryRoute.PATCH, actor, '/api/time-entries', { method: 'PATCH', body: { id, ...body } });
+
+  // Changing the cutoff is admin-only and audited.
+  await expectStatus(await setCutoff(manager, '2026-09-05'), 403);
+  await expectStatus(await setCutoff(worker, '2026-09-05'), 403);
+  assert.equal((await expectStatus(await setCutoff(admin, '2026-09-05'), 200)).cutoffLockDate, '2026-09-05');
+  const { rows: events } = await pool.query("SELECT actor_id, details FROM audit_events WHERE company_id=$1 AND action='cutoff_lock_changed'", [companyId]);
+  assert.deepEqual(events.map((event) => [event.actor_id, event.details.cutoffLockDate]), [[admin.id, '2026-09-05']]);
+
+  // Nobody, not even an admin, can change a date on or before the cutoff or move an entry into one.
+  assert.equal(await expectStatus(await patch(worker, early.id, { expectedVersion: early.version, notes: 'edited' }), 409), locked);
+  assert.equal(await expectStatus(await patch(admin, early.id, { expectedVersion: early.version, seconds: 600 }), 409), locked);
+  assert.equal(await expectStatus(await patch(worker, early.id, { expectedVersion: early.version, workDate: '2026-09-08' }), 409), locked);
+  assert.equal(await expectStatus(await call(entryRoute.DELETE, admin, '/api/time-entries', { method: 'DELETE', body: { id: early.id, expectedVersion: early.version } }), 409), locked);
+  assert.equal(await expectStatus(await patch(worker, late.id, { expectedVersion: late.version, workDate: '2026-09-05' }), 409), locked);
+  assert.equal((await expectStatus(await addEntry(admin, { projectId: target.id, workDate: '2026-09-05', seconds: 600 }), 409)).error, locked);
+  assert.equal((await expectStatus(await addEntry(manager, { memberId: worker.id, projectId: target.id, workDate: '2026-09-01', seconds: 600 }), 409)).error, locked);
+
+  // A timer started before the cutoff cannot be stopped into it and keeps running.
+  const timer = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId: target.id, clientRequestId: randomUUID() } }), 201);
+  await pool.query('UPDATE timers SET started_at=$2 WHERE id=$1', [timer.id, '2026-09-04T09:00:00Z']);
+  assert.equal(await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId: randomUUID(), endedAt: '2026-09-04T10:00:00Z' } }), 409), locked);
+  assert.deepEqual((await pool.query('SELECT stopped_at, stop_request_id FROM timers WHERE id=$1', [timer.id])).rows[0], { stopped_at: null, stop_request_id: null });
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 200);
+
+  // Nothing changed, and dates after the cutoff stay editable.
+  const { rows } = await pool.query("SELECT id, to_char(work_date, 'YYYY-MM-DD') AS work_date, seconds, notes, version, deleted_at FROM time_entries WHERE company_id=$1 ORDER BY work_date", [companyId]);
+  assert.deepEqual(rows, [
+    { id: early.id, work_date: '2026-09-02', seconds: 1800, notes: 'early', version: 1, deleted_at: null },
+    { id: late.id, work_date: '2026-09-10', seconds: 1200, notes: 'late', version: 1, deleted_at: null },
+  ]);
+  assert.equal((await expectStatus(await patch(worker, late.id, { expectedVersion: late.version, notes: 'still open' }), 200)).notes, 'still open');
+
+  // Clearing the cutoff unlocks the earlier date again.
+  await expectStatus(await setCutoff(admin, null), 200);
+  assert.equal((await expectStatus(await patch(worker, early.id, { expectedVersion: early.version, notes: 'edited' }), 200)).notes, 'edited');
+  assert.equal(await count("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='cutoff_lock_changed'", [companyId]), 2);
+});
+
 test('only an admin can reopen an approved week, and only with a reason', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
@@ -561,6 +610,43 @@ test('a revoked Better Auth session gets 401 on the next request', async () => {
   await expectStatus(await call(timesheetRoute.GET, second, '/api/timesheets', { method: 'GET' }), 401);
   await expectStatus(await call(meRoute.GET, first, '/api/me', { method: 'GET' }), 200);
   assert.equal(await count("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='session_revoked'", [companyId]), 1);
+});
+
+test('session revocation only reaches the caller\'s own sessions, and allOther signs out every other session but the current one', async () => {
+  const companyId = await company();
+  const email = `${randomUUID()}@tempo.test`;
+  const password = `Pw-${randomUUID()}`;
+  const sessionCookie = (headers) => headers.getSetCookie().find((value) => value.startsWith('tempo.session_token=')).split(';')[0];
+  const signUp = await auth.api.signUpEmail({ body: { email, password, name: 'Session owner' }, returnHeaders: true });
+  const userId = signUp.response.user.id;
+  trackUser(userId);
+  const current = { cookie: sessionCookie(signUp.headers), companyId };
+  const others = [];
+  for (let index = 0; index < 2; index += 1) others.push({ cookie: sessionCookie((await auth.api.signInEmail({ body: { email, password }, returnHeaders: true })).headers), companyId });
+  // The owner is an admin, yet a colleague's session in the same company is still out of reach.
+  await pool.query("INSERT INTO members (company_id, user_id, role) VALUES ($1, $2, 'admin')", [companyId, userId]);
+  const colleague = await person(companyId, 'member');
+  const colleagueSession = { id: randomUUID(), token: randomUUID() };
+  await pool.query("INSERT INTO session (id, token, user_id, expires_at) VALUES ($1,$2,$3, now() + interval '1 day')", [colleagueSession.id, colleagueSession.token, colleague.userId]);
+  const revoke = async (body, status = 200) => expectStatus(await call(sessionRoute.POST, current, '/api/sessions', { body }), status);
+  const ownSessions = async () => (await pool.query('SELECT id, token FROM session WHERE user_id=$1', [userId])).rows;
+
+  assert.equal((await ownSessions()).length, 3);
+  const listed = await expectStatus(await call(sessionRoute.GET, current, '/api/sessions', { method: 'GET' }), 200);
+  assert.ok(!JSON.stringify(listed).includes(colleagueSession.id));
+  assert.equal(listed.items.length, 3);
+  await revoke({}, 400);
+  assert.deepEqual(await revoke({ sessionId: colleagueSession.id }), { revoked: [], count: 0 });
+  assert.equal(await count('SELECT count(*)::int AS n FROM session WHERE id=$1', [colleagueSession.id]), 1);
+
+  const otherIds = (await ownSessions()).filter((row) => !current.cookie.includes(row.token)).map((row) => row.id);
+  const revoked = await revoke({ allOther: true });
+  assert.deepEqual([sorted(revoked.revoked), revoked.count], [sorted(otherIds), 2]);
+  for (const actor of others) await expectStatus(await call(meRoute.GET, actor, '/api/me', { method: 'GET' }), 401);
+  await expectStatus(await call(meRoute.GET, current, '/api/me', { method: 'GET' }), 200);
+  assert.equal((await ownSessions()).length, 1);
+  assert.equal(await count('SELECT count(*)::int AS n FROM session WHERE id=$1', [colleagueSession.id]), 1);
+  assert.equal(await count("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='sessions_revoked'", [companyId]), 1);
 });
 
 test('a refused timer stop can be retried with the same stopRequestId once the cause is fixed, and a later retry replays the result', async () => {

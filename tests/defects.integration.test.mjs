@@ -244,6 +244,28 @@ test('D10 the sole-admin guard holds under concurrent demotion and deactivation'
   await expectStatus(await call(memberRoute.PATCH, lastAdmin, '/api/members', { method: 'PATCH', body: { id: lastAdmin.id, active: false } }), 409);
 });
 
+test('D10 the last active admin cannot be demoted or deactivated; once another admin exists the change saves', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const former = await person(companyId, 'admin');
+  // A deactivated admin does not count towards keeping the company administered.
+  await pool.query('UPDATE members SET active=false WHERE id=$1', [former.id]);
+  const update = (actor, body) => call(memberRoute.PATCH, actor, '/api/members', { method: 'PATCH', body });
+  const state = async (id) => (await pool.query('SELECT role, active, deactivated_at FROM members WHERE id=$1', [id])).rows[0];
+  for (const body of [{ role: 'manager' }, { role: 'member' }, { active: false }, { role: 'member', active: false }]) {
+    assert.equal((await expectStatus(await update(admin, { id: admin.id, ...body }), 409)).error, 'The company must keep one active admin.', JSON.stringify(body));
+  }
+  assert.deepEqual(await state(admin.id), { role: 'admin', active: true, deactivated_at: null });
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='member_updated' AND subject=$2", [companyId, admin.id])).rows[0].n, 0);
+
+  await expectStatus(await update(admin, { id: manager.id, role: 'admin' }), 200);
+  assert.equal((await expectStatus(await update(admin, { id: admin.id, active: false }), 200)).active, false);
+  // The promoted admin is now the last one and is refused in turn.
+  await expectStatus(await update(manager, { id: manager.id, role: 'member' }), 409);
+  assert.deepEqual(await state(manager.id), { role: 'admin', active: true, deactivated_at: null });
+});
+
 test('D11 the entries export streams every row from one snapshot, appends exact totals and releases its connection', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
