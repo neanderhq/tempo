@@ -1,11 +1,14 @@
 import './style.css';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 
+// Every page title reads "<page> · Tempo".
 export const metadata: Metadata = {
-  title: 'Tempo',
+  title: { template: '%s · Tempo', default: 'Tempo' },
   description: 'Simple team time tracking and weekly timesheets.',
 };
+
+export const viewport: Viewport = { width: 'device-width', initialScale: 1 };
 
 export default function Layout({ children }: { children: ReactNode }) {
   return <html lang="en"><body>{children}</body></html>;

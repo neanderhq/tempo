@@ -20,7 +20,10 @@ export async function GET(request: Request) {
       const rows = await db.select({ project: projects, membership: projectMembers }).from(projectMembers).innerJoin(projects, and(eq(projects.id, projectMembers.projectId), eq(projects.companyId, actor.companyId))).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.memberId, actor.memberId), includeArchived ? eq(projects.companyId, actor.companyId) : isNull(projects.archivedAt)));
       return jsonOk(rows.map((row) => row.project));
     }
-    return jsonOk(await db.select().from(projects).where(includeArchived ? eq(projects.companyId, actor.companyId) : and(eq(projects.companyId, actor.companyId), isNull(projects.archivedAt))));
+    const rows = await db.select().from(projects).where(includeArchived ? eq(projects.companyId, actor.companyId) : and(eq(projects.companyId, actor.companyId), isNull(projects.archivedAt)));
+    // Managers and admins also see who is on each project so they can assign people.
+    const assigned = await db.select({ projectId: projectMembers.projectId, memberId: projectMembers.memberId }).from(projectMembers).where(eq(projectMembers.companyId, actor.companyId));
+    return jsonOk(rows.map((project) => ({ ...project, memberIds: assigned.filter((row) => row.projectId === project.id).map((row) => row.memberId) })));
   });
 }
 

@@ -1,5 +1,5 @@
-import { and, eq } from 'drizzle-orm';
-import { members, timesheets } from '../../db/schema';
+import { and, desc, eq } from 'drizzle-orm';
+import { members, timesheetRevisions, timesheets } from '../../db/schema';
 import type { Database } from '../../db';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 import { audit, companyFor, conflictResponse, lockTimesheet, recordRevision, reviewerFor, snapshotForWeek, weekStartForDate } from '../../lib/timesheet';
@@ -21,7 +21,11 @@ export async function GET(request: Request) {
     const week = weekStartForDate(url.searchParams.get('weekStartDate') ?? url.searchParams.get('workDate') ?? new Date().toISOString().slice(0, 10), company.weekStart);
     const timesheet = await db.transaction(async (tx) => lockTimesheet(tx, actor.companyId, member.id, week));
     const snapshot = await snapshotForWeek(db, actor.companyId, member.id, week);
-    return jsonOk({ timesheet, ...snapshot });
+    // A returned week shows the reviewer's comment so the person knows what to change.
+    const [returned] = timesheet.state === 'changes_requested' ? await db.select({ comment: timesheetRevisions.comment }).from(timesheetRevisions)
+      .where(and(eq(timesheetRevisions.companyId, actor.companyId), eq(timesheetRevisions.timesheetId, timesheet.id), eq(timesheetRevisions.state, 'changes_requested')))
+      .orderBy(desc(timesheetRevisions.createdAt)).limit(1) : [];
+    return jsonOk({ timesheet, ...snapshot, returnComment: returned?.comment ?? null });
   });
 }
 

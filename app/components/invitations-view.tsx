@@ -1,0 +1,60 @@
+'use client';
+
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { AppShell, ErrorNote, Role, Viewer } from './app-shell';
+import { apiRequest, errorMessage, sendJson } from '../lib/client-api';
+import { Person, loadPeople, personName } from './settings-view';
+
+type Invitation = { id: string; email: string; role: Role; status: string; expiresAt: string; createdAt: string };
+
+export default function InvitationsView() {
+  return <AppShell page="invitations" title="Invitations" subtitle="Invite people to this Tempo company. Links expire after 7 days.">{(viewer) => <Invitations viewer={viewer} />}</AppShell>;
+}
+
+function Invitations({ viewer }: { viewer: Viewer }) {
+  const admin = viewer.member.role === 'admin';
+  const [items, setItems] = useState<Invitation[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [draft, setDraft] = useState({ email: '', role: 'member' as Role, managerId: '' });
+  const [link, setLink] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [rows, peopleRows] = await Promise.all([apiRequest<Invitation[]>('/api/invitations'), admin ? loadPeople() : Promise.resolve([])]);
+      setItems([...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt))); setPeople(peopleRows);
+    } catch (caught) { setError(errorMessage(caught, 'Unable to load invitations.')); }
+  }, [admin]);
+
+  useEffect(() => { const handle = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(handle); }, [load]);
+
+  async function invite(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true); setError(''); setLink('');
+    try {
+      const result = await sendJson<{ acceptPath: string }>('/api/invitations', 'POST', { action: 'create', email: draft.email, role: admin ? draft.role : 'member', managerId: admin && draft.managerId ? draft.managerId : undefined });
+      setLink(`${window.location.origin}${result.acceptPath}`);
+      setDraft({ email: '', role: 'member', managerId: '' });
+      await load();
+    } catch (caught) { setError(errorMessage(caught, 'Could not create the invitation.')); }
+    finally { setBusy(false); }
+  }
+
+  return <>
+    <ErrorNote message={error} />
+    <section className="panel">
+      <form className="form-grid" onSubmit={invite} aria-label="Invite someone">
+        <label>Email<input required type="email" value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} placeholder="name@example.com" /></label>
+        {admin && <label>Role<select value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value as Role })}><option value="member">Member</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label>}
+        {admin && <label>Manager<select value={draft.managerId} onChange={(event) => setDraft({ ...draft, managerId: event.target.value })}><option value="">None</option>{people.filter((person) => person.active && person.role !== 'member').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}
+        <button className="outline-button" disabled={busy}>{busy ? 'Sending…' : 'Send invitation'}</button>
+      </form>
+      {link && <div className="auth-message" role="status"><p>Invitation created. An email is queued if email delivery is configured; you can also share this link directly:</p><input className="copy-field" readOnly value={link} aria-label="Invitation link" onFocus={(event) => event.target.select()} /></div>}
+    </section>
+    <section className="panel"><h2>Sent invitations</h2>
+      <div className="entry-list">{items.map((item) => <div className="entry-row" key={item.id}><div className="entry-main"><strong>{item.email}</strong><small>{item.role} · expires {new Date(item.expiresAt).toLocaleDateString()}</small></div><span className={`job-status ${item.status === 'accepted' ? 'good' : new Date(item.expiresAt) < new Date() ? 'quiet' : ''}`}>{item.status === 'pending' && new Date(item.expiresAt) < new Date() ? 'expired' : item.status}</span></div>)}</div>
+      {!items.length && <p className="muted">No invitations yet.</p>}
+    </section>
+  </>;
+}

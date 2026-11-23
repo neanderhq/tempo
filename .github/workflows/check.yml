@@ -55,6 +55,9 @@ jobs:
         env:
           DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
       - run: pnpm verify
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Walk every screen as admin, manager and member at desktop and 390 px
+        run: pnpm test:ui
       - run: pnpm audit --prod --audit-level high
   production:
     runs-on: ubuntu-24.04

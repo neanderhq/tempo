@@ -1,5 +1,5 @@
 import { and, asc, count, eq } from 'drizzle-orm';
-import { companies, members } from '../../db/schema';
+import { authUser, companies, members } from '../../db/schema';
 import { canManageMember, jsonError, jsonOk, pagination, readJson, requireActor, runRoute } from '../../lib/api';
 import { audit } from '../../lib/timesheet';
 
@@ -9,7 +9,9 @@ export async function GET(request: Request) {
     const { page, pageSize, offset } = pagination(request, { pageSize: 50, maxPageSize: 100 });
     const conditions = actor.role === 'admin' ? eq(members.companyId, actor.companyId) : actor.role === 'manager' ? and(eq(members.companyId, actor.companyId), eq(members.managerId, actor.memberId)) : and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId));
     const [{ total }] = await db.select({ total: count() }).from(members).where(conditions);
-    const rows = await db.select().from(members).where(conditions).orderBy(asc(members.id)).limit(pageSize).offset(offset); return jsonOk({ items: rows, page, pageSize, total });
+    // Name and email come from the sign-in account so screens can show people rather than ids.
+    const rows = await db.select({ member: members, name: authUser.name, email: authUser.email }).from(members).leftJoin(authUser, eq(authUser.id, members.userId)).where(conditions).orderBy(asc(members.id)).limit(pageSize).offset(offset);
+    return jsonOk({ items: rows.map(({ member, name, email }) => ({ ...member, name, email })), page, pageSize, total });
   });
 }
 

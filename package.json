@@ -21,6 +21,7 @@
     "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
     "test:production": "node scripts/verify-production.mjs",
+    "test:ui": "node scripts/ui-check.mjs",
     "perf": "node scripts/perf.mjs"
   },
   "dependencies": {
