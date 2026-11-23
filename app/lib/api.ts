@@ -102,6 +102,9 @@ export function handleRouteError(error: unknown) {
   while (cause && typeof cause === 'object' && !seen.has(cause)) {
     seen.add(cause);
     if ('code' in cause && cause.code === '23514') return jsonError('The supplied values do not meet the record constraints.');
+    // Company-scoped foreign keys refuse references to another company's records.
+    if ('code' in cause && cause.code === '23503') return jsonError('A referenced record does not exist in this company.');
+    if ('code' in cause && cause.code === '22P02') return jsonError('An id or value has an invalid format.');
     cause = 'cause' in cause ? cause.cause : null;
   }
   console.error(error);

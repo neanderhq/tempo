@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { after, mock, test } from 'node:test';
+import { test } from 'node:test';
+import { call, company, db, dbTotals, entry, entryCsv, expectStatus, exportText, person, pool, project } from './support/fixtures.mjs';
 
 // Route-level checks for review defects D2-D14, run against the real handlers and the isolated test database.
 // scripts/run-tests.mjs loads tests/support/resolve-app.mjs so the app's bundler-style imports resolve.
-if (!process.env.TEST_DATABASE_URL) throw new Error('TEST_DATABASE_URL is required; run pnpm test for an isolated database.');
-process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
-
-const { auth } = await import('../app/lib/auth.ts');
-const { getDatabase } = await import('../app/db/index.ts');
 const { timeEntries } = await import('../app/db/schema.ts');
 const { handleRouteError } = await import('../app/lib/api.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
@@ -20,88 +16,10 @@ const companyRoute = await import('../app/api/company/route.ts');
 const memberRoute = await import('../app/api/members/route.ts');
 const exportRoute = await import('../app/api/exports/route.ts');
 const reportRoute = await import('../app/api/reports/route.ts');
-const { db, pool } = getDatabase();
-
-// Session lookup is isolated; membership authorization and all route/database behavior remain real.
-const sessions = new Map();
-mock.method(auth.api, 'getSession', async ({ headers }) => {
-  const user = sessions.get(headers.get('cookie'));
-  return user ? { user } : null;
-});
-const createdCompanies = [];
-const createdUsers = [];
-after(async () => {
-  for (const companyId of createdCompanies) {
-    await pool.query('UPDATE companies SET fallback_approver_id=NULL WHERE id=$1', [companyId]);
-    await pool.query('UPDATE members SET manager_id=NULL WHERE company_id=$1', [companyId]);
-    for (const table of ['audit_events', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members']) {
-      await pool.query(`DELETE FROM ${table} WHERE company_id=$1`, [companyId]);
-    }
-    await pool.query('DELETE FROM companies WHERE id=$1', [companyId]);
-  }
-  if (createdUsers.length) await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [createdUsers]);
-  mock.restoreAll();
-  await pool.end();
-});
-
-const origin = 'http://localhost:3000';
-
-async function company({ weekStart = 1, timezone = 'UTC' } = {}) {
-  const id = (await pool.query("INSERT INTO companies (name, timezone, week_start) VALUES ('Defect checks', $1, $2) RETURNING id", [timezone, weekStart])).rows[0].id;
-  createdCompanies.push(id);
-  return id;
-}
-
-async function person(companyId, role, { managerId = null, timezone = null } = {}) {
-  const user = { id: randomUUID(), name: `${role} person`, email: `${randomUUID()}@tempo.test` };
-  await pool.query('INSERT INTO "user" (id, name, email) VALUES ($1,$2,$3)', [user.id, user.name, user.email]);
-  createdUsers.push(user.id);
-  const cookie = `defects-session=${user.id}`;
-  sessions.set(cookie, user);
-  const id = (await pool.query('INSERT INTO members (company_id, user_id, role, manager_id, timezone) VALUES ($1,$2,$3,$4,$5) RETURNING id', [companyId, user.id, role, managerId, timezone])).rows[0].id;
-  return { id, userId: user.id, email: user.email, cookie, companyId };
-}
-
-async function project(companyId, memberIds = []) {
-  const name = `Project ${randomUUID().slice(0, 8)}`;
-  const clientId = (await pool.query("INSERT INTO clients (company_id, name) VALUES ($1, 'Client') RETURNING id", [companyId])).rows[0].id;
-  const id = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,$3,'P',true) RETURNING id", [companyId, clientId, name])).rows[0].id;
-  for (const memberId of memberIds) await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, id, memberId]);
-  return { id, name };
-}
-
-async function entry(actor, projectId, workDate, seconds, { billable = true, memberId = actor.id } = {}) {
-  return (await pool.query("INSERT INTO time_entries (company_id, member_id, project_id, work_date, seconds, billable, notes, created_by, source) VALUES ($1,$2,$3,$4,$5,$6,'seeded',$2,'manual') RETURNING id", [actor.companyId, memberId, projectId, workDate, seconds, billable])).rows[0].id;
-}
-
-function call(handler, actor, path, { method = 'POST', body } = {}) {
-  return handler(new Request(origin + path, {
-    method,
-    headers: { cookie: actor.cookie, 'x-company-id': actor.companyId, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }));
-}
-
-async function expectStatus(response, status) {
-  const text = await response.text();
-  assert.equal(response.status, status, text);
-  // Access failures raised as plain Responses carry text, not JSON.
-  try { return text ? JSON.parse(text) : null; } catch { return text; }
-}
 
 const getSheet = (viewer, memberId, week) => call(timesheetRoute.GET, viewer, `/api/timesheets?memberId=${memberId}&weekStartDate=${week}`, { method: 'GET' });
 const transition = (actor, body) => call(timesheetRoute.POST, actor, '/api/timesheets', { body });
 const queue = async (actor, query = 'state=submitted') => expectStatus(await call(reviewRoute.GET, actor, `/api/review?${query}`, { method: 'GET' }), 200);
-const exportText = async (response) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(await response.arrayBuffer());
-// Entry exports carry no embedded JSON, so every field is a plain quoted CSV value.
-function entryCsv(text) {
-  assert.ok(text.startsWith('\uFEFF'), 'export starts with a UTF-8 BOM');
-  return text.slice(1).split('\r\n').filter(Boolean).map((line) => line.slice(1, -1).split('","').map((value) => value.replaceAll('""', '"')));
-}
-async function dbTotals(companyId, from, to, memberIds) {
-  const { rows: [row] } = await pool.query('SELECT count(*)::int AS rows, coalesce(sum(seconds),0)::int AS seconds, coalesce(sum(CASE WHEN billable THEN seconds ELSE 0 END),0)::int AS billable FROM time_entries WHERE company_id=$1 AND work_date BETWEEN $2 AND $3 AND deleted_at IS NULL AND ($4::uuid[] IS NULL OR member_id=ANY($4::uuid[]))', [companyId, from, to, memberIds ?? null]);
-  return row;
-}
 
 test('D2 the fallback approver opens, queues and approves timesheets once the assigned manager is inactive', async () => {
   const companyId = await company();

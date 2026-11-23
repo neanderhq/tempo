@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const root = process.cwd();
-const testFiles = ['tests/auth-secret.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
+const testFiles = ['tests/auth-secret.test.mjs', 'tests/contract.integration.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
 // Tests use a throwaway auth secret generated per run; production requires a real one (see app/lib/auth-secret.ts).
 env.BETTER_AUTH_SECRET ||= randomBytes(32).toString('hex');
