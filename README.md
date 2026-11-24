@@ -1,111 +1,65 @@
 # Tempo
 
-Private Tempo repository initialized from Neander App Starter.
-The starting source is a minimal Next.js/React/TypeScript shell and health route.
+Tempo is a private team time-tracking and weekly timesheet-approval app. This handover describes the local source at `e6654cb`; it does not claim a published or client-accepted release.
 
-## Development
+## Set up locally
 
-Use Node **24.22.3** and pnpm **11.18.0** (`mise.toml`).
+The pinned runtime is Node **24.22.3** and pnpm **11.18.0** (`mise.toml`). Install dependencies and start PostgreSQL and the app:
 
 ```sh
 pnpm install --frozen-lockfile
+docker compose -f .neander/compose.local.yaml up -d postgres
+cp .env.example .env.local
+pnpm db:migrate
 pnpm dev
 ```
 
-Open http://localhost:3000. Application source is in `app/`; the display name is in
-`project.json`. No credentials or external services are needed for the shell.
-Put real local environment values in ignored `.env.local`.
+Open http://localhost:3000. Put local secrets in ignored `.env.local`. `DATABASE_URL` must point to the local PostgreSQL database. Tests create an isolated temporary PostgreSQL cluster if `TEST_DATABASE_URL` is not set. Run `pnpm verify` for the project checks. Do not point seed or test commands at production data.
 
-Tempo now includes the phase 1 company, membership, project, task, time-entry and
-server-timer APIs. Auth is Better Auth email/password with CLI-generated Drizzle
-schema (`drizzle/better-auth.generated.ts`) and migrations. The Better Auth route
-handles sign-in, sign-out, password reset, session listing/revocation and password
-changes; password changes can revoke other sessions using Better Auth's
-`revokeOtherSessions` option. Password reset and invitation emails use Resend when
-`RESEND_API_KEY` is configured; `.test` recipients are never sent.
+The first signed-in user creates the company through setup; this requires the configured `COMPANY_SETUP_KEY`. An optional synthetic dataset can be loaded with `pnpm db:seed` after setup. It accepts only loopback PostgreSQL; use a separate empty database for a fresh dataset. `pnpm db:seed:check` validates existing seed data without inserting.
 
-For local development, start PostgreSQL with `docker compose -f
-.neander/compose.local.yaml up -d postgres`, copy `.env.example` to ignored
-`.env.local`, then run `pnpm db:migrate`. The test command creates an isolated
-temporary PostgreSQL cluster automatically when `TEST_DATABASE_URL` is unset, or
-uses the URL you provide. It does not skip database tests.
+## Runtime environment
 
-The first signed-in user can create a company through `POST /api/setup` with the
-`COMPANY_SETUP_KEY`. Every resource route checks the authenticated company,
-member role, record ownership and project membership server-side. Production
-requires `DATABASE_URL`, `BETTER_AUTH_SECRET`, `COMPANY_SETUP_KEY`, and the email
-settings shown in `.env.example`.
+`.neander/compose.yaml` names these application variables. Set their real values in Neander's `neander_environment` secret (mounted from `/run/neander/secrets/neander_environment`), not in source control.
 
-## Synthetic local dataset
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string. Required for application data. |
+| `BETTER_AUTH_SECRET` | Secret used by Better Auth and to protect queued email payloads. Keep stable; changing it can make queued payloads unreadable. |
+| `BETTER_AUTH_URL` | Public base URL used by authentication links and callbacks. |
+| `APP_ORIGIN` | Canonical application origin used for origin checks and generated links. |
+| `COMPANY_SETUP_KEY` | Secret required to initialize the first company. |
+| `RESEND_API_KEY` | Resend provider credential. Without it, messages are not delivered. |
+| `EMAIL_FROM` | Verified sender address for Tempo email. |
+| `EMAIL_DISPATCH_ENABLED` | Set to `1` to enable provider delivery; otherwise jobs are not sent. |
+| `JOB_TICK_SECRET` | Random bearer secret of at least 32 characters for the scheduler endpoint. |
 
-After migrating an isolated local PostgreSQL database, put `DATABASE_URL` and a
-new `TEMPO_SEED_PASSWORD` (16–128 characters) in ignored `.env.seed.local`, then run:
+The compose recipe also starts a curl scheduler that POSTs to `http://web:8080/api/jobs/tick` with `Authorization: Bearer $JOB_TICK_SECRET` every 60 seconds while the service is awake. Configure an external timer to call the public `POST /api/jobs/tick` endpoint as well (for example every 30 minutes): a service that scales to zero cannot run its in-container loop while stopped. Keep the secret available to both schedulers. The endpoint processes a bounded batch each tick; monitor the admin Email & jobs page for outcomes and uncertain jobs.
 
-```sh
-pnpm db:seed
-pnpm db:seed:check
-```
+Email jobs are stored durably in PostgreSQL, deduplicated, claimed with row locking, and logged with attempts. Retry backoff is 2, 4, 8, and 16 minutes, up to five attempts. A worker lease that expires during sending is marked `uncertain` and is not automatically resent, because the provider may already have accepted it; check Resend before manually retrying. Provider delivery is not guaranteed by local queue tests. `.test` recipients are never sent.
 
-The command accepts only loopback PostgreSQL databases and refuses production.
-It inserts both companies in one transaction, prints counts and exact totals in
-seconds, and never prints the password. Repeating it validates the existing seed;
-it never resets, overwrites or adopts existing data. A name, identity or email
-collision, or changed seed data, fails without replacing records. Use a separate
-empty database for a fresh run. `db:seed:check` validates without inserting data.
+## Roles and timesheets
 
-Northwind Studio has 200 people (1 admin, 12 managers, 187 members), 8 teams,
-25 clients, 60 projects, 180 tasks, 600 project memberships, 40,000 time entries
-and 1,600 timesheets. Harbor Labs has 4 separate people, 3 projects and 800 entries
-for isolation checks. Both cover the eight Monday-based weeks from 28 September
-through 22 November 2026 in Europe/Rome. Each person has 40 hours per week,
-25 billable hours; Northwind totals are 230,400,000 seconds and 144,000,000 billable
-seconds. Timesheets include draft, submitted, changes requested and approved;
-one Northwind approved week is reopened by its admin with a recorded reason.
-These are direct synthetic database fixtures, not proof that API workflows pass.
-Historical seed events use distinct revision numbers, satisfying both the current
-revision key and the planned `(company_id, timesheet_id, revision, state)` key.
+- **Admin** manages the whole company, people, configuration, audit records, email jobs, and backups/restores. An admin can reopen an approved week with a reason. The sole active admin cannot demote or deactivate themselves.
+- **Manager** reviews their assigned people and their work; company fallback approver/admin rules cover missing or inactive managers.
+- **Member** records and manages their own time in permitted projects and submits their own weeks.
 
-Sign in using the local seed password and `admin@northwind.test`,
-`manager-001@northwind.test`, `member-001@northwind.test` or `admin@harbor.test`.
-All 204 accounts have `.test` emails and locally hashed passwords. No invitations,
-email jobs, timers or external-service calls are created.
+Server-side checks scope records to the selected active company and role. When a user belongs to multiple companies, requests require an explicit `x-company-id`; the app does not silently choose one.
 
-## Checks
+Timesheet states are `draft`, `submitted`, `changes_requested` (shown as returned), and `approved`. Members submit drafts or returned weeks. Returning a week requires a reviewer comment. Material edits to a submitted week invalidate that submission and return it to draft. Approval stores a revision snapshot. Approved weeks are frozen until an admin reopens them; reopening creates a new draft revision that must be submitted and approved again. A company cutoff date also locks older work.
 
-```sh
-pnpm verify
-pnpm audit --prod --audit-level high
-pnpm exec playwright install chromium
-docker build -f .neander/Dockerfile -t neander-app-starter:ci .
-python3 scripts/test_entrypoint.py
-pnpm test:production
-```
+## Time calculations and calendar rules
 
-CI runs `policy`, `app` and `production` on pull requests and main pushes. These
-cover types, lint, the health contract, repository policy, production build,
-container entrypoint and browser smoke tests. See [coverage](docs/testing.md).
-Add tests for application behavior as it is implemented. Phase 1 includes tests for
-cross-company constraints, role isolation, one running timer, request idempotency,
-midnight splitting and DST elapsed-time handling.
+Durations are stored as whole seconds. Manual input accepts `h:mm` or decimal hours only when it resolves exactly to whole seconds; storage does not round. The display uses hours and minutes. CSV decimal-hour values and minute summaries are rounded to two decimal places; totals are calculated from seconds before display/export rounding, so displayed rows can differ by a small rounding amount from a displayed total.
 
-## Deployment and contributions
+Interval and timer durations use real elapsed UTC time. Entries are assigned to local dates using the member's timezone, or the company timezone when no member override exists. Crossing local midnight splits a captured interval into one entry per local date. DST changes do not add or remove elapsed work: a local calendar day may contain 23 or 25 hours. Captured intervals cannot exceed 24 elapsed hours; each entry is 1 second through 24 hours, and a person's total for one local date cannot exceed 24 hours. Company weeks start on the configured local weekday.
 
-`.neander/compose.yaml` and `.neander/Dockerfile` define normal Neander Publish.
-Work in feature branches and submit PRs; `main` requires passing CI and maintainer
-review. Neander's current Publish flow can push to `main`, so verify it works from
-an approved main revision without bypassing branch protection.
+## Backup and recovery
 
-This repository remains private. Public release is a maintainer action after
-acceptance; see [release procedure](docs/acceptance.md).
+An admin can download JSON from `GET /api/backups`. The export includes a manifest with row counts and SHA-256 hashes, plus company-owned records and relationships, including time, timesheets/revisions, imports, jobs/attempts, and audit events. Store downloaded backups outside the app and protect them as sensitive company data.
 
-## Layout
+To recover, submit the original JSON backup in the `{ "backup": ... }` request body to `POST /api/backups` as an admin. Restore verifies the manifest and hashes before writing, then transactionally creates a separate company with remapped IDs and internal relationships. It never overwrites the source company. The response reports restored counts, totals, ID maps, and integrity checks. Delivery jobs that could send from the copy are cancelled; invitation and other operational identifiers are namespaced. Test recovery in an isolated database/company before relying on it operationally. A backup is not an automated off-site retention service.
 
-- `app/`: framework shell and `/api/health`.
-- `.github/`: CI, CODEOWNERS and PR checklist.
-- `.neander/`: deployment recipe, Dockerfile and entrypoint.
-- `scripts/`, `tests/`: verification and repository setup tools.
-- `docs/`: technical setup, verification and source provenance.
+## Limitations and release evidence
 
-Third-party packages retain their licenses. No open-source license is supplied
-for this private repository; review licensing before public release. Source
-provenance is recorded in [starter-provenance.json](docs/starter-provenance.json).
+The source includes local implementation and automated test coverage, but the published app, real email delivery, and real phone checks are **Not run**. Production credentials, external timer operation, populated production recovery, client acceptance, and maintainer release approval remain outside local evidence. A provider may accept an email before a worker interruption is recorded; such jobs are marked uncertain for manual review. The repository is private and release requires owner authorization. See [delivery matrix](docs/delivery-matrix.md), [bug sheet](docs/bug-sheet.md), [backup and recovery detail](docs/backup-recovery.md), and [testing notes](docs/testing.md).

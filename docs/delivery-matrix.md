@@ -1,14 +1,15 @@
 # Tempo delivery matrix
 
-| Contract area | Status | Implemented evidence | Unverified / remaining proof |
+| Contract area | Status | Local evidence | Remaining proof |
 | --- | --- | --- | --- |
-| Company scoped roles and second-company selection | Implemented locally | requireActor requires x-company-id when a user has multiple active memberships; /api/me uses the same rule; every scoped query carries company filters | Real two-company role-account walkthrough |
-| Session revocation and sole-admin recovery | Implemented locally | /api/sessions lists and revokes owned sessions or all other sessions, with audit events; Better Auth reset flow revokes sessions on reset; member updates retain the sole-admin guard | Real reset email, revoked-cookie, and recovery walkthrough |
-| Time, timezone, DST, cutoff and approval locks | Implemented locally | Existing time/timesheet guards and transactional row locks | Race and DST proof on populated fixtures |
-| Review queues and reports | Partially implemented locally | Scoped filtering and deterministic ordering; grouped report pages use SQL limits | Review/export query-plan and 200-person timing proof remain unverified |
-| CSV exports | Implemented locally | Repeatable-read transaction, formula-safe CSV, deterministic pages | Full export reconciliation and bounded-work proof remain unverified |
-| CSV preview/apply/retry | Implemented locally | Stored import batches/rows, idempotency keys, row errors, locked-period checks, retry-safe duplicate detection | Quoted/multiline fixture and locked retry proof |
-| Durable email jobs | Implemented locally | PostgreSQL transaction claim with FOR UPDATE SKIP LOCKED, stale-running reclamation, attempt increment, dedupe key, unique delivery job index; authenticated admin ticks are company-scoped and scheduler-secret ticks are global | Provider crash after send and before delivery recording can still duplicate a provider send; production credentials not tested |
-| Backup and isolated restore | Implemented locally | Full captured entity/relationship restore, ID maps, SHA/count/total/digest verification | Populated isolated database recovery evidence |
-| 200-person benchmark | Not run | Pagination is bounded to 100/1,000 depending on endpoint and ordering is deterministic | Synthetic 200-person fixture and timings |
-| Published/device/client evidence | Not run | Deferred by instruction | Preview/published, phone, walkthrough, and client acceptance |
+| Company-scoped roles and multi-company selection | Implemented (local) | Authenticated routes enforce company, role, ownership, and project membership; multi-company users must select `x-company-id`. | Real role-account walkthrough. |
+| Session revocation and sole-admin recovery guard | Implemented (local) | Session ownership checks and audit events; password reset flow; sole active admin protection. | Real reset email and browser session walkthrough. |
+| Time, timezone, DST, cutoff and approval locks | Implemented (local) | Whole-second duration parsing, local-date interval splitting, elapsed UTC timers, locks and timesheet guards. | Real phone/device and populated-fixture walkthrough. |
+| Review queues and reports | Implemented (local) | Role-scoped filters, ordering, pagination and grouped report queries. | Client acceptance and production workload observation. |
+| CSV exports | Implemented (local) | Repeatable-read export path, deterministic paging and formula-safe output. | Client reconciliation of exported records. |
+| CSV preview, apply and retry | Implemented (local) | Durable batches/rows, idempotency, validation errors, locked-period checks and duplicate handling. | Client import workflow acceptance. |
+| Durable email jobs | Implemented (local) | PostgreSQL-backed dedupe and claims, delivery attempts, bounded tick processing and `uncertain` lease handling. | Real Resend delivery, credentials and external timer operation: Not run. Provider acceptance before a worker failure can require manual review. |
+| Backup and isolated restore | Implemented (local) | `tests/backup.integration.test.mjs` checks table/reference coverage, hash/count rejection, isolated restoration, row totals and source preservation. | Production backup retention and recovery exercise. |
+| 200-person benchmark | Implemented (local) | Synthetic dataset and benchmark evidence are recorded in `docs/performance.md`. | Production dataset behavior remains unverified. |
+| Published app | Not run | No published-app evidence. | Publish and client acceptance. |
+| Real phone checks | Not run | No physical-device evidence. | Test on a real phone. |
