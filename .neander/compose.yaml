@@ -15,7 +15,22 @@ x-neander:
     service: web
     port: 8080
     root_probe: /
-  environment: []
+  environment:
+    - DATABASE_URL
+    - BETTER_AUTH_SECRET
+    - BETTER_AUTH_URL
+    - APP_ORIGIN
+    - COMPANY_SETUP_KEY
+    - RESEND_API_KEY
+    - EMAIL_FROM
+    - EMAIL_DISPATCH_ENABLED
+    - JOB_TICK_SECRET
   probes:
     - path: /api/health
       success_status_range: 2xx
+  scheduler:
+    image: curlimages/curl:8.10.1
+    command: ["sh", "-c", "while true; do curl -fsS -X POST http://web:8080/api/jobs/tick -H \"Authorization: Bearer $JOB_TICK_SECRET\" || true; sleep 60; done"]
+    environment:
+      JOB_TICK_SECRET: ${JOB_TICK_SECRET}
+    depends_on: [web]

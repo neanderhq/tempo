@@ -1,4 +1,9 @@
-import project from '../project.json';
-export default function Home() {
-  return <main><p>{project.name}</p><h1>Ready to build.</h1></main>;
+import type { Metadata } from 'next';
+import TimesheetView from './components/timesheet-view';
+
+// The root page shares the layout's segment, so the title template does not apply and the suffix is written out.
+export const metadata: Metadata = { title: { absolute: 'Timesheet · Tempo' } };
+
+export default function Page() {
+  return <TimesheetView />;
 }

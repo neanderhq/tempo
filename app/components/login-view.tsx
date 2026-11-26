@@ -1,0 +1,43 @@
+'use client';
+
+import { FormEvent, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { AuthCard, ErrorNote } from './app-shell';
+import { ApiError, apiRequest, errorMessage } from '../lib/client-api';
+
+// Only same-site paths are followed after sign-in, never another origin.
+function nextPath() {
+  const next = new URLSearchParams(window.location.search).get('next') ?? '/';
+  return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') ? next : '/';
+}
+
+export default function LoginView() {
+  const [mode, setMode] = useState<'sign-in' | 'reset'>('sign-in');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const router = useRouter();
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setMessage(''); setError(''); setBusy(true);
+    try {
+      if (mode === 'sign-in') {
+        await apiRequest('/api/auth/sign-in/email', { method: 'POST', body: JSON.stringify({ email, password, callbackURL: '/' }) });
+        setMessage('Signed in. Taking you to Tempo…');
+        router.push(nextPath());
+      } else {
+        await apiRequest('/api/auth/forget-password', { method: 'POST', body: JSON.stringify({ email, redirectTo: '/login' }) });
+        setMessage('If the address exists, a reset link is on its way.');
+      }
+    } catch (caught) { setError(caught instanceof ApiError && caught.status === 401 ? 'That email and password do not match an account. Check them and try again.' : errorMessage(caught, 'That request could not be completed.')); }
+    finally { setBusy(false); }
+  }
+
+  return <AuthCard><p className="eyebrow">Your team&apos;s time, in rhythm</p><h1>{mode === 'sign-in' ? 'Welcome back' : 'Reset your password'}</h1><p className="muted">{mode === 'sign-in' ? 'Sign in to continue to your workspace.' : 'Enter your email and we’ll send a secure reset link.'}</p>
+    <form onSubmit={submit}><label>Email<input required type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>{mode === 'sign-in' && <label>Password<input required type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>}<button className="start-button" type="submit" disabled={busy}>{mode === 'sign-in' ? 'Sign in' : 'Send reset link'}</button></form>
+    <ErrorNote message={error} />{message && <p className="auth-message" role="status">{message}</p>}
+    <button className="text-button" onClick={() => { setMode(mode === 'sign-in' ? 'reset' : 'sign-in'); setError(''); setMessage(''); }}>{mode === 'sign-in' ? 'Forgot your password?' : 'Back to sign in'}</button></AuthCard>;
+}

@@ -1,0 +1,2 @@
+ALTER TABLE "timesheet_revisions" DROP CONSTRAINT "timesheet_revisions_unique";--> statement-breakpoint
+ALTER TABLE "timesheet_revisions" ADD CONSTRAINT "timesheet_revisions_unique" UNIQUE("company_id","timesheet_id","revision","state");

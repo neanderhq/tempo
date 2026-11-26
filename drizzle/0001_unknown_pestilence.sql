@@ -1,0 +1,1 @@
+ALTER TABLE "members" ADD CONSTRAINT "members_team_company_fk" FOREIGN KEY ("company_id","team_id") REFERENCES "public"."teams"("company_id","id") ON DELETE no action ON UPDATE no action;

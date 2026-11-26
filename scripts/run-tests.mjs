@@ -1,0 +1,51 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const root = process.cwd();
+const testFiles = ['tests/auth-secret.test.mjs', 'tests/backup.integration.test.mjs', 'tests/client-api.test.mjs', 'tests/contract.integration.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/email.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/screens.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
+// The delivery runner processes every company's queue, so its tests run alone after the parallel batch.
+const serialFiles = ['tests/jobs.integration.test.mjs'];
+const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
+// Tests use a throwaway auth secret generated per run; production requires a real one (see app/lib/auth-secret.ts).
+env.BETTER_AUTH_SECRET ||= randomBytes(32).toString('hex');
+// Throwaway per-run setup key so /api/setup is exercised rather than disabled.
+env.COMPANY_SETUP_KEY ||= randomBytes(32).toString('hex');
+// Throwaway per-run scheduler secret so POST /api/jobs/tick is exercised.
+env.JOB_TICK_SECRET ||= randomBytes(32).toString('hex');
+let dataDir;
+let started = false;
+const port = env.TEST_DATABASE_URL ? null : 5433;
+
+function run(command, args, options = {}) {
+  return execFileSync(command, args, { cwd: root, env, stdio: 'inherit', ...options });
+}
+
+try {
+  if (!env.TEST_DATABASE_URL) {
+    const postgres = spawnSync('sh', ['-lc', 'command -v postgres'], { encoding: 'utf8' }).stdout.trim();
+    if (!postgres) throw new Error('TEST_DATABASE_URL is not set and a local postgres executable was not found. Start .neander/compose.local.yaml or set TEST_DATABASE_URL.');
+    dataDir = mkdtempSync(join(tmpdir(), 'tempo-postgres-'));
+    run('initdb', ['-D', dataDir, '--no-locale', '--encoding=UTF8', '-A', 'trust', '-U', 'tempo'], { stdio: 'ignore' });
+    const startupLog = join(dataDir, 'postgres-startup.log');
+    const startup = spawnSync('pg_ctl', ['-D', dataDir, '-o', `-p ${port} -h 127.0.0.1`, '-l', startupLog, '-w', 'start'], { cwd: root, env, encoding: 'utf8' });
+    if (startup.error || startup.status !== 0) {
+      const log = existsSync(startupLog) ? readFileSync(startupLog, 'utf8') : '(PostgreSQL did not create a startup log.)';
+      throw new Error(`PostgreSQL test server failed to start.\npg_ctl stderr:\n${startup.stderr ?? ''}\npg_ctl stdout:\n${startup.stdout ?? ''}\nPostgreSQL startup log:\n${log}`);
+    }
+    started = true;
+    run('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', 'tempo', 'tempo_test'], { stdio: 'ignore' });
+    env.TEST_DATABASE_URL = `postgres://tempo@127.0.0.1:${port}/tempo_test`;
+  }
+  env.DATABASE_URL = env.TEST_DATABASE_URL;
+  run(process.execPath, ['scripts/migrate.mjs']);
+  const result = spawnSync(process.execPath, ['--import', './tests/support/resolve-app.mjs', '--test', ...testFiles], { cwd: root, env, stdio: 'inherit' });
+  if (result.status !== 0) process.exitCode = result.status ?? 1;
+  const serial = spawnSync(process.execPath, ['--import', './tests/support/resolve-app.mjs', '--test', '--test-concurrency=1', ...serialFiles], { cwd: root, env, stdio: 'inherit' });
+  if (serial.status !== 0) process.exitCode = serial.status ?? 1;
+} finally {
+  if (started) spawnSync('pg_ctl', ['-D', dataDir, '-m', 'immediate', 'stop'], { cwd: root, stdio: 'ignore' });
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+}

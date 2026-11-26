@@ -1,0 +1,1 @@
+ALTER TABLE "timers" ADD COLUMN "discarded_at" timestamp with time zone;

@@ -1,0 +1,2 @@
+ALTER TABLE "timers" ADD COLUMN "stop_request_id" text;--> statement-breakpoint
+ALTER TABLE "timers" ADD CONSTRAINT "timers_member_stop_request_unique" UNIQUE("company_id","member_id","stop_request_id");

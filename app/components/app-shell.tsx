@@ -1,0 +1,116 @@
+'use client';
+
+import { ReactNode, useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { ApiError, apiRequest, companyStorageKey, errorMessage } from '../lib/client-api';
+
+export type Role = 'admin' | 'manager' | 'member';
+export type Company = { id: string; name: string; timezone: string; weekStart: number; cutoffLockDate: string | null; fallbackApproverId: string | null };
+export type Viewer = { session: { user: { name: string; email: string } }; member: { id: string; role: Role; timezone: string | null }; company: Company };
+type Membership = { company: { id: string; name: string }; membership: { role: Role } };
+type Page = 'timesheet' | 'review' | 'reports' | 'settings' | 'invitations' | 'jobs' | 'audit';
+
+export const canReview = (viewer: Viewer) => viewer.member.role !== 'member' || viewer.company.fallbackApproverId === viewer.member.id;
+
+function Brand() {
+  return <div className="brand"><span className="brand-mark">T</span><span>Tempo</span></div>;
+}
+
+export function AuthCard({ children }: { children: ReactNode }) {
+  return <main className="auth-shell"><section className="auth-card"><Brand />{children}</section></main>;
+}
+
+export function ErrorNote({ message }: { message: string }) {
+  return message ? <p className="error-message" role="alert">{message}</p> : null;
+}
+
+const pages: { id: Page; href: string; icon: string; label: string; show: (viewer: Viewer) => boolean }[] = [
+  { id: 'timesheet', href: '/', icon: '▦', label: 'Timesheet', show: () => true },
+  { id: 'review', href: '/review', icon: '✓', label: 'Review', show: canReview },
+  { id: 'reports', href: '/reports', icon: '▤', label: 'Reports', show: () => true },
+  { id: 'invitations', href: '/invitations', icon: '+', label: 'Invitations', show: (viewer) => viewer.member.role !== 'member' },
+  { id: 'settings', href: '/settings', icon: '⚙', label: 'Settings', show: () => true },
+  { id: 'jobs', href: '/jobs', icon: '✉', label: 'Email & jobs', show: (viewer) => viewer.member.role === 'admin' },
+  { id: 'audit', href: '/audit', icon: '≡', label: 'Audit log', show: (viewer) => viewer.member.role === 'admin' },
+];
+
+// Every signed-in screen loads the viewer once, then renders the navigation and its own content.
+export function AppShell({ page, eyebrow, title, subtitle, actions, children }: { page: Page; eyebrow?: string; title: string; subtitle?: string; actions?: ReactNode; children: (viewer: Viewer) => ReactNode }) {
+  const [viewer, setViewer] = useState<Viewer | null>(null);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'login' | 'setup' | 'choose' | 'error'>('loading');
+  const [error, setError] = useState('');
+  const [memberships, setMemberships] = useState<Membership[]>([]);
+  const router = useRouter();
+
+  const load = useCallback(async () => {
+    setStatus('loading');
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        setViewer(await apiRequest<Viewer>('/api/me'));
+        setStatus('ready');
+        apiRequest<Membership[]>('/api/companies').then(setMemberships, () => undefined);
+        return;
+      } catch (caught) {
+        const code = caught instanceof ApiError ? caught.status : 0;
+        // A remembered company the person no longer belongs to: forget it and ask again without it.
+        if (code === 403 && attempt === 0 && localStorage.getItem(companyStorageKey)) { localStorage.removeItem(companyStorageKey); continue; }
+        if (code === 401) setStatus('login');
+        else if (code === 403) setStatus('setup');
+        else if (code === 400 && /multiple active company/i.test(caught instanceof Error ? caught.message : '')) {
+          try { setMemberships(await apiRequest<Membership[]>('/api/companies')); setStatus('choose'); }
+          catch (inner) { setError(errorMessage(inner, 'Unable to load your companies.')); setStatus('error'); }
+        } else { setError(errorMessage(caught, 'Unable to load Tempo.')); setStatus('error'); }
+        return;
+      }
+    }
+  }, []);
+
+  useEffect(() => { const handle = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(handle); }, [load]);
+
+  function chooseCompany(id: string) { localStorage.setItem(companyStorageKey, id); window.location.reload(); }
+  function switchCompany() { localStorage.removeItem(companyStorageKey); setStatus('choose'); }
+  async function signOut() {
+    await fetch('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null);
+    localStorage.removeItem(companyStorageKey);
+    router.push('/login');
+  }
+
+  if (status === 'loading') return <AuthCard><p className="muted">Loading your workspace…</p></AuthCard>;
+  if (status === 'login') return <AuthCard><h1>Sign in to Tempo</h1><p className="muted">Your session is not active.</p><a className="start-button" href="/login">Open sign in</a></AuthCard>;
+  if (status === 'setup') return <AuthCard><h1>Company setup required</h1><p className="muted">Your account needs an active company membership before the workspace can load. If you received an invitation, open its link.</p><a className="start-button" href="/login">Return to sign in</a></AuthCard>;
+  if (status === 'choose') return <AuthCard><h1>Choose a company</h1><p className="muted">You belong to more than one Tempo company.</p><div className="choice-list">{memberships.map((row) => <button key={row.company.id} className="outline-button" onClick={() => chooseCompany(row.company.id)}>{row.company.name} <small>({row.membership.role})</small></button>)}</div></AuthCard>;
+  if (status === 'error' || !viewer) return <AuthCard><h1>Tempo could not load</h1><ErrorNote message={error} /><button className="start-button" onClick={() => void load()}>Retry</button></AuthCard>;
+
+  return (
+    <div className="tempo-shell">
+      <aside className="sidebar">
+        <Brand />
+        <nav aria-label="Main">{pages.filter((item) => item.show(viewer)).map((item) => <Link key={item.id} className={`nav-link${item.id === page ? ' active' : ''}`} href={item.href} aria-current={item.id === page ? 'page' : undefined} title={item.label}><span aria-hidden="true">{item.icon}</span>{item.label}</Link>)}</nav>
+        <div className="sidebar-foot"><div><strong>{viewer.session.user.name}</strong><small>{viewer.member.role} · {viewer.company.name}</small>{memberships.length > 1 && <button className="text-button" onClick={switchCompany}>Switch company</button>}</div><button className="avatar" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>{viewer.session.user.name?.slice(0, 2).toUpperCase()}</button></div>
+      </aside>
+      <main className="workspace">
+        <header className="topbar"><div><p className="eyebrow">{eyebrow ?? viewer.company.name}</p><h1>{title}</h1>{subtitle && <p className="muted">{subtitle}</p>}</div>{actions && <div className="top-actions">{actions}</div>}</header>
+        {children(viewer)}
+      </main>
+    </div>
+  );
+}
+
+export function formatHours(seconds: number) {
+  if (seconds > 0 && seconds < 60) return '< 1m';
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60).toString().padStart(2, '0')}m`;
+}
+
+// Calendar dates are plain YYYY-MM-DD values; arithmetic happens in UTC so the browser's timezone cannot shift them.
+export function addDays(date: string, days: number) {
+  const value = new Date(`${date}T00:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10);
+}
+
+export function localDate(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+export function dayLabel(date: string) {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+}

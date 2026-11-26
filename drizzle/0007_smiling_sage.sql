@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "email_deliveries_job_unique" ON "email_deliveries" USING btree ("job_id") WHERE "email_deliveries"."job_id" is not null;

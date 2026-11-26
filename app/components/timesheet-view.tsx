@@ -1,0 +1,145 @@
+'use client';
+
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppShell, ErrorNote, Viewer, addDays, dayLabel, formatHours, localDate } from './app-shell';
+import { ApiError, apiRequest, errorMessage, sendJson } from '../lib/client-api';
+
+type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean };
+type Entry = { id: string; projectId: string; workDate: string; seconds: number; notes: string; billable: boolean; version: number };
+type Timer = { id: string; projectId: string; startedAt: string; notes: string } | null;
+type Timesheet = { id: string; weekStartDate: string; state: 'draft' | 'submitted' | 'changes_requested' | 'approved'; revision: number; version: number };
+
+const stateLabel: Record<Timesheet['state'], string> = { draft: 'Draft', submitted: 'Submitted', changes_requested: 'Returned for changes', approved: 'Approved' };
+
+export default function TimesheetView() {
+  return <AppShell page="timesheet" title="Weekly timesheet">{(viewer) => <Week viewer={viewer} />}</AppShell>;
+}
+
+function Week({ viewer }: { viewer: Viewer }) {
+  const [anchor, setAnchor] = useState(localDate());
+  const [timesheet, setTimesheet] = useState<Timesheet | null>(null);
+  const [returnComment, setReturnComment] = useState<string | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [timer, setTimer] = useState<Timer>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [overdueTimer, setOverdueTimer] = useState<{ startedAt: string } | null>(null);
+  // Form values stay in state until a save succeeds, so a refused save never loses what was typed.
+  const [timerProject, setTimerProject] = useState('');
+  const [form, setForm] = useState({ projectId: '', workDate: localDate(), duration: '', notes: '' });
+  // A retried stop reuses its request id so the server returns the original result instead of stopping twice.
+  const stopRequestId = useRef<string | null>(null);
+
+  const load = useCallback(async (date: string) => {
+    try {
+      const sheet = await apiRequest<{ timesheet: Timesheet; returnComment?: string | null }>(`/api/timesheets?workDate=${date}`);
+      const start = sheet.timesheet.weekStartDate;
+      const [projectRows, entryRows, running] = await Promise.all([
+        apiRequest<Project[]>('/api/projects'),
+        apiRequest<Entry[]>(`/api/time-entries?from=${start}&to=${addDays(start, 6)}`),
+        apiRequest<Timer>('/api/timer'),
+      ]);
+      setTimesheet(sheet.timesheet); setReturnComment(sheet.returnComment ?? null);
+      setProjects(projectRows); setEntries([...entryRows].sort((a, b) => a.workDate.localeCompare(b.workDate))); setTimer(running);
+      setTimerProject((current) => current || projectRows[0]?.id || '');
+      setForm((current) => ({ ...current, projectId: current.projectId || projectRows[0]?.id || '', workDate: current.workDate >= start && current.workDate <= addDays(start, 6) ? current.workDate : (localDate() >= start && localDate() <= addDays(start, 6) ? localDate() : start) }));
+    } catch (caught) { setError(errorMessage(caught, 'Unable to load this week.')); }
+  }, []);
+
+  useEffect(() => { const handle = window.setTimeout(() => { void load(anchor); }, 0); return () => window.clearTimeout(handle); }, [anchor, load]);
+
+  const weekStart = timesheet?.weekStartDate ?? anchor;
+  const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart]);
+  const projectById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
+  const totalSeconds = entries.reduce((sum, entry) => sum + entry.seconds, 0);
+  const daySeconds = (date: string) => entries.filter((entry) => entry.workDate === date).reduce((sum, entry) => sum + entry.seconds, 0);
+  const canSubmit = timesheet?.state === 'draft' || timesheet?.state === 'changes_requested';
+
+  async function run(action: () => Promise<unknown>, fallback: string) {
+    if (busy) return false;
+    setBusy(true); setError('');
+    try { await action(); return true; }
+    catch (caught) {
+      setError(errorMessage(caught, fallback));
+      // A conflict means the week changed elsewhere; show the latest state while keeping the typed values.
+      if (caught instanceof ApiError && caught.status === 409) await load(anchor);
+      return false;
+    }
+    finally { setBusy(false); }
+  }
+
+  async function toggleTimer() {
+    await run(async () => {
+      if (timer) {
+        stopRequestId.current ??= crypto.randomUUID();
+        try { await sendJson('/api/timer', 'POST', { action: 'stop', stopRequestId: stopRequestId.current }); }
+        catch (caught) {
+          const body = caught instanceof ApiError ? caught.body as { startedAt?: string } | undefined : undefined;
+          if (caught instanceof ApiError && caught.status === 409 && body?.startedAt) { setOverdueTimer({ startedAt: body.startedAt }); return; }
+          throw caught;
+        }
+        stopRequestId.current = null;
+      } else {
+        if (!timerProject) throw new Error('Choose a project before starting the timer.');
+        await sendJson('/api/timer', 'POST', { projectId: timerProject, clientRequestId: crypto.randomUUID() });
+      }
+      await load(anchor);
+    }, 'The timer request failed.');
+  }
+
+  async function resolveOverdueTimer(choice: 'stop' | 'discard') {
+    if (!overdueTimer) return;
+    await run(async () => {
+      stopRequestId.current ??= crypto.randomUUID();
+      const endedAt = new Date(new Date(overdueTimer.startedAt).getTime() + 86_400_000).toISOString();
+      await sendJson('/api/timer', 'POST', choice === 'stop' ? { action: 'stop', stopRequestId: stopRequestId.current, endedAt } : { action: 'discard', stopRequestId: stopRequestId.current });
+      stopRequestId.current = null; setOverdueTimer(null); await load(anchor);
+    }, 'The timer request failed.');
+  }
+
+  async function addEntry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const saved = await run(async () => {
+      if (!form.projectId) throw new Error('Choose a project for this entry.');
+      if (!form.duration.trim()) throw new Error('Enter a duration, for example 1:30 or 1.5h.');
+      await sendJson('/api/time-entries', 'POST', { projectId: form.projectId, workDate: form.workDate, duration: form.duration.trim(), notes: form.notes });
+    }, 'Could not save the time entry.');
+    if (saved) { setForm((current) => ({ ...current, duration: '', notes: '' })); await load(anchor); }
+  }
+
+  async function deleteEntry(entry: Entry) {
+    if (!window.confirm(`Delete ${formatHours(entry.seconds)} on ${dayLabel(entry.workDate)}?`)) return;
+    if (await run(() => sendJson('/api/time-entries', 'PATCH', { id: entry.id, deleted: true, expectedVersion: entry.version }), 'Could not delete the time entry.')) await load(anchor);
+  }
+
+  async function submitWeek() {
+    if (!timesheet || !canSubmit) return;
+    const action = timesheet.state === 'changes_requested' ? 'resubmit' : 'submit';
+    if (await run(() => sendJson('/api/timesheets', 'POST', { action, weekStartDate: timesheet.weekStartDate, expectedVersion: timesheet.version }), 'Could not submit the timesheet.')) await load(anchor);
+  }
+
+  const projectOptions = projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>);
+  return <>
+    <ErrorNote message={error} />
+    {overdueTimer && <div className="error-message" role="alert"><p>This timer has run for more than 24 hours since {new Date(overdueTimer.startedAt).toLocaleString()}. Save the first 24 hours or discard it.</p><div className="button-row"><button className="outline-button" disabled={busy} onClick={() => void resolveOverdueTimer('stop')}>Save first 24 hours</button><button className="quiet-button" disabled={busy} onClick={() => void resolveOverdueTimer('discard')}>Discard timer</button></div></div>}
+    <section className="content-grid">
+      <article className="hero-card"><div><p className="eyebrow">Timer</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? `${projectById.get(timer.projectId)?.name ?? 'Project'} · since ${new Date(timer.startedAt).toLocaleTimeString()}` : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Timer project" value={timerProject} onChange={(event) => setTimerProject(event.target.value)} disabled={!projects.length || Boolean(timer)}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projectOptions}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || (!timer && !timerProject)}>{busy ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button></div></article>
+      <div className="metric-row"><div><span className="metric-label">This week</span><strong>{formatHours(totalSeconds)}</strong><small>{entries.length} entries</small></div><div><span className="metric-label">Today</span><strong>{formatHours(daySeconds(localDate()))}</strong><small>{viewer.member.timezone ?? viewer.company.timezone}</small></div><div><span className="metric-label">Status</span><strong className="state-text">{timesheet ? stateLabel[timesheet.state] : '…'}</strong><small>Revision {timesheet?.revision ?? 1}</small></div></div>
+      <section className="panel week-panel" id="entries">
+        <div className="panel-heading wrap"><div><p className="eyebrow">Week of {dayLabel(weekStart)}</p><h2>Time entries</h2></div><div className="button-row"><button className="quiet-button" aria-label="Previous week" onClick={() => setAnchor(addDays(weekStart, -7))}>←</button><button className="quiet-button" onClick={() => setAnchor(localDate())}>This week</button><button className="quiet-button" aria-label="Next week" onClick={() => setAnchor(addDays(weekStart, 7))}>→</button><button className="outline-button" onClick={() => void submitWeek()} disabled={busy || !canSubmit}>{timesheet?.state === 'changes_requested' ? 'Resubmit week' : 'Submit week'}</button></div></div>
+        {timesheet?.state === 'changes_requested' && <p className="error-message" role="status">Your reviewer returned this week{returnComment ? `: “${returnComment}”` : '.'} Make the changes, then resubmit.</p>}
+        {timesheet?.state === 'approved' && <p className="auth-message">This week is approved. Ask an admin to reopen it if something needs to change.</p>}
+        <div className="scroll-x"><div className="week-grid">{days.map((date) => <div key={date} className={`day-column${date === localDate() ? ' today' : ''}`}><span className="day-label">{dayLabel(date)}</span><strong>{formatHours(daySeconds(date))}</strong></div>)}</div></div>
+        {entries.length ? <div className="entry-list">{entries.map((entry) => <div className="entry-row" key={entry.id}><i className="project-dot" style={{ background: entry.billable ? 'var(--green)' : 'var(--muted)' }} /><div className="entry-main"><strong>{projectById.get(entry.projectId)?.name ?? 'Project'}</strong><small>{dayLabel(entry.workDate)}{entry.notes ? ` · ${entry.notes}` : ''}{entry.billable ? '' : ' · non-billable'}</small></div><span className="entry-time">{formatHours(entry.seconds)}</span><button className="icon-button" aria-label={`Delete entry on ${entry.workDate}`} title="Delete entry" disabled={busy} onClick={() => void deleteEntry(entry)}>✕</button></div>)}</div> : <p className="muted">No time entries for this week yet.</p>}
+        <form className="manual-entry" onSubmit={addEntry} aria-label="Add time entry">
+          <select aria-label="Entry project" value={form.projectId} onChange={(event) => setForm({ ...form, projectId: event.target.value })} disabled={!projects.length}><option value="">Select a project</option>{projectOptions}</select>
+          <input aria-label="Work date" type="date" value={form.workDate} min={days[0]} max={days[6]} onChange={(event) => setForm({ ...form, workDate: event.target.value })} />
+          <input aria-label="Duration" value={form.duration} onChange={(event) => setForm({ ...form, duration: event.target.value })} placeholder="Duration, e.g. 1:30" />
+          <input aria-label="Notes" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Notes (optional)" />
+          <button className="outline-button" disabled={busy || !projects.length}>Add entry</button>
+        </form>
+      </section>
+    </section>
+  </>;
+}

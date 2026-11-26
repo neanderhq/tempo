@@ -23,6 +23,22 @@ jobs:
   app:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tempo
+          POSTGRES_PASSWORD: tempo
+          POSTGRES_DB: tempo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tempo -d tempo_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgres://tempo:tempo@127.0.0.1:5432/tempo_test
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,7 +48,16 @@ jobs:
           node-version: 24.22.3
       - uses: pnpm/action-setup@v6
       - run: pnpm install --frozen-lockfile
+      - name: Install migrations on the fresh database and rerun safely
+        run: |
+          pnpm db:migrate
+          pnpm db:migrate
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
       - run: pnpm verify
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Walk every screen as admin, manager and member at desktop and 390 px
+        run: pnpm test:ui
       - run: pnpm audit --prod --audit-level high
   production:
     runs-on: ubuntu-24.04

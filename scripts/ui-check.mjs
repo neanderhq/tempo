@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from '@playwright/test';
+import pg from 'pg';
+import { freePort, waitReady } from './test-server.mjs';
+
+// Real-browser walk through every screen as an admin, a manager and a member, on desktop and at 390 px:
+// the built app (pnpm build) against a throwaway database. It checks "... · Tempo" titles, that no page
+// overflows sideways or hides a control, and that 400/403/409 refusals show a message and keep typed input.
+if (!existsSync('.next/standalone/server.js')) throw new Error('Run pnpm build first.');
+const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
+let dataDir; let server; let browser; let pool;
+const desktop = { width: 1280, height: 800 }; const phone = { width: 390, height: 844 };
+
+function startDatabase() {
+  if (env.TEST_DATABASE_URL) return;
+  const port = 5434;
+  dataDir = mkdtempSync(join(tmpdir(), 'tempo-ui-postgres-'));
+  execFileSync('initdb', ['-D', dataDir, '--no-locale', '--encoding=UTF8', '-A', 'trust', '-U', 'tempo'], { env, stdio: 'ignore' });
+  execFileSync('pg_ctl', ['-D', dataDir, '-o', `-p ${port} -h 127.0.0.1`, '-l', join(dataDir, 'log'), '-w', 'start'], { env, stdio: 'ignore' });
+  execFileSync('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', 'tempo', 'tempo_ui'], { env, stdio: 'ignore' });
+  env.TEST_DATABASE_URL = `postgres://tempo@127.0.0.1:${port}/tempo_ui`;
+}
+
+const today = new Date().toISOString().slice(0, 10);
+const password = `ui-${randomBytes(9).toString('hex')}`;
+const people = Object.fromEntries(['admin', 'manager', 'member'].map((role) => [role, { role, name: `UI ${role[0].toUpperCase()}${role.slice(1)}`, email: `ui-${role}-${randomUUID().slice(0, 8)}@tempo.test` }]));
+
+// The page never scrolls sideways, and every visible control outside a horizontal scroller is on screen.
+async function assertFits(page, label) {
+  const problems = await page.evaluate(() => {
+    const out = [];
+    if (document.documentElement.scrollWidth > innerWidth) {
+      const wide = [...document.querySelectorAll('body *')].filter((node) => node.getBoundingClientRect().right > innerWidth + 1);
+      out.push(`page is ${document.documentElement.scrollWidth}px wide: ${wide.slice(0, 10).map((node) => `${node.tagName.toLowerCase()}.${node.className}`).join(', ')}`);
+    }
+    for (const element of document.querySelectorAll('button, input, select, textarea, a')) {
+      const box = element.getBoundingClientRect();
+      if (!box.width || !box.height || element.closest('.scroll-x, nav')) continue;
+      if (box.left < -1 || box.right > innerWidth + 1) out.push(`${element.tagName.toLowerCase()} "${(element.textContent || element.getAttribute('aria-label') || '').trim().slice(0, 30)}" spans ${Math.round(box.left)}-${Math.round(box.right)}`);
+    }
+    return out;
+  });
+  assert.deepEqual(problems, [], label);
+}
+
+async function visit(page, path, heading) {
+  await page.goto(origin + path);
+  await page.locator('.topbar h1, .auth-card h1').filter({ hasText: heading }).waitFor();
+  await page.waitForLoadState('networkidle');
+}
+
+async function signIn(context, person, { wrongFirst = false } = {}) {
+  const page = await context.newPage();
+  page.on('pageerror', (error) => pageErrors.push(`${person.role}: ${error.message}`));
+  await page.goto(`${origin}/login`);
+  assert.equal(await page.title(), 'Sign in · Tempo');
+  await page.getByLabel('Email').fill(person.email);
+  if (wrongFirst) {
+    await page.getByLabel('Password').fill(`${password}-wrong`);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('alert').filter({ hasText: 'do not match an account' }).waitFor();
+  }
+  await page.getByLabel('Password').fill(password);
+  // Sign-in allows three attempts per 10 seconds; when the limit is reached the page says so and a later retry works.
+  for (let attempt = 0; ; attempt += 1) {
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    const workspace = page.locator('.topbar h1', { hasText: 'Weekly timesheet' });
+    const limited = page.getByRole('alert').filter({ hasText: 'Too many requests' });
+    await workspace.or(limited).first().waitFor();
+    if (await workspace.isVisible()) return page;
+    assert.ok(attempt < 2, 'sign-in stayed rate limited');
+    assert.equal(await page.getByLabel('Password').inputValue(), password);
+    await page.waitForTimeout(11_000);
+  }
+}
+
+const pageErrors = [];
+let origin;
+const screens = {
+  member: [['/', 'Weekly timesheet', 'Timesheet · Tempo'], ['/reports', 'Reports', 'Reports · Tempo'], ['/settings', 'Settings', 'Settings · Tempo']],
+  manager: [['/review', 'Review queues', 'Review queues · Tempo'], ['/invitations', 'Invitations', 'Invitations · Tempo']],
+  admin: [['/jobs', 'Email & jobs', 'Email & jobs · Tempo'], ['/audit', 'Audit log', 'Audit log · Tempo']],
+};
+
+try {
+  startDatabase();
+  execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: { ...env, DATABASE_URL: env.TEST_DATABASE_URL }, stdio: 'inherit' });
+  const port = await freePort(); origin = `http://127.0.0.1:${port}`;
+  let exited = false;
+  server = spawn(process.execPath, ['.next/standalone/server.js'], { env: { ...env, NODE_ENV: 'production', PORT: String(port), HOSTNAME: '127.0.0.1', DATABASE_URL: env.TEST_DATABASE_URL, APP_ORIGIN: origin, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex') }, stdio: ['ignore', 'ignore', 'inherit'] });
+  server.on('exit', () => { exited = true; });
+  await waitReady(origin, () => exited);
+
+  // Accounts go through real sign-up; the company and its roles are arranged directly in the database.
+  pool = new pg.Pool({ connectionString: env.TEST_DATABASE_URL });
+  for (const person of Object.values(people)) {
+    const response = await fetch(`${origin}/api/auth/sign-up/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ name: person.name, email: person.email, password }) });
+    assert.equal(response.status, 200, await response.clone().text());
+    person.userId = (await response.json()).user.id;
+  }
+  const companyId = (await pool.query("INSERT INTO companies (name, timezone, week_start) VALUES ('Tempo UI Check', 'UTC', 1) RETURNING id")).rows[0].id;
+  const member = async (person, managerId = null) => (person.id = (await pool.query('INSERT INTO members (company_id, user_id, role, manager_id) VALUES ($1,$2,$3,$4) RETURNING id', [companyId, person.userId, person.role, managerId])).rows[0].id);
+  await member(people.admin); await member(people.manager); await member(people.member, people.manager.id);
+  const clientId = (await pool.query("INSERT INTO clients (company_id, name) VALUES ($1, 'Acme') RETURNING id", [companyId])).rows[0].id;
+  const projectId = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Website rebuild','WEB',true) RETURNING id", [companyId, clientId])).rows[0].id;
+  for (const person of Object.values(people)) await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, projectId, person.id]);
+
+  browser = await chromium.launch({ headless: true });
+  const contexts = {};
+  const pages = {};
+  for (const role of ['member', 'manager', 'admin']) {
+    contexts[role] = await browser.newContext({ viewport: phone, timezoneId: 'UTC', acceptDownloads: true });
+    pages[role] = await signIn(contexts[role], people[role], { wrongFirst: role === 'member' });
+  }
+
+  // Every screen each role can open: title, no sideways overflow and reachable controls, at both widths.
+  for (const role of ['member', 'manager', 'admin']) {
+    const visible = role === 'member' ? screens.member : role === 'manager' ? [...screens.member, ...screens.manager] : [...screens.member, ...screens.manager, ...screens.admin];
+    for (const size of [desktop, phone]) {
+      await pages[role].setViewportSize(size);
+      for (const [path, heading, title] of visible) {
+        await visit(pages[role], path, heading);
+        assert.equal(await pages[role].title(), title, `${role} ${path}`);
+        await assertFits(pages[role], `${role} ${path} at ${size.width}px`);
+      }
+    }
+  }
+  const memberNav = await pages.member.locator('nav[aria-label="Main"] a').allTextContents();
+  assert.ok(!memberNav.some((label) => /Review|Invitations|Audit/.test(label)), `member sees only their screens: ${memberNav}`);
+
+  // Member at 390 px: a bad duration (400) and a locked date (409) both keep what was typed.
+  const m = pages.member;
+  await visit(m, '/', 'Weekly timesheet');
+  await m.getByLabel('Duration').fill('abc');
+  await m.getByLabel('Notes').fill('Design review');
+  await m.getByRole('button', { name: 'Add entry' }).click();
+  await m.getByRole('alert').filter({ hasText: 'Please check your input' }).waitFor();
+  assert.equal(await m.getByLabel('Duration').inputValue(), 'abc');
+  assert.equal(await m.getByLabel('Notes').inputValue(), 'Design review');
+  await pool.query('UPDATE companies SET cutoff_lock_date=$2 WHERE id=$1', [companyId, today]);
+  await m.getByLabel('Duration').fill('1:30');
+  await m.getByRole('button', { name: 'Add entry' }).click();
+  await m.getByRole('alert').filter({ hasText: 'conflicts with the latest data' }).filter({ hasText: 'Your unsent input is still here' }).waitFor();
+  assert.equal(await m.getByLabel('Duration').inputValue(), '1:30');
+  assert.equal(await m.getByLabel('Notes').inputValue(), 'Design review');
+  await assertFits(m, 'member error at 390px');
+  await pool.query('UPDATE companies SET cutoff_lock_date=NULL WHERE id=$1', [companyId]);
+  await m.getByRole('button', { name: 'Add entry' }).click();
+  await m.locator('.entry-row', { hasText: 'Design review' }).filter({ hasText: '1h 30m' }).waitFor();
+  assert.equal(await m.getByLabel('Duration').inputValue(), '');
+  await m.getByRole('button', { name: 'Start timer' }).click();
+  await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+  await assertFits(m, 'member timer at 390px');
+  await m.waitForTimeout(1500);
+  await m.getByRole('button', { name: 'Stop timer' }).click();
+  await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  await m.getByRole('button', { name: 'Submit week' }).click();
+  await m.locator('.state-text', { hasText: 'Submitted' }).waitFor();
+
+  // Manager at 390 px: a lost permission (403) and a changed week (409) keep the return comment.
+  const g = pages.manager;
+  await visit(g, '/review', 'Review queues');
+  const row = g.locator('.review-row', { hasText: people.member.name });
+  await row.getByRole('button', { name: 'Return…' }).click();
+  await row.getByLabel('What needs to change?').fill('Split Tuesday by project');
+  await pool.query("UPDATE members SET role='member' WHERE id=$1", [people.manager.id]);
+  await row.getByRole('button', { name: 'Send back' }).click();
+  await g.getByRole('alert').filter({ hasText: "You don't have permission to do that" }).waitFor();
+  assert.equal(await row.getByLabel('What needs to change?').inputValue(), 'Split Tuesday by project');
+  await pool.query("UPDATE members SET role='manager' WHERE id=$1", [people.manager.id]);
+  await pool.query('UPDATE timesheets SET version=version+1 WHERE member_id=$1', [people.member.id]);
+  await row.getByRole('button', { name: 'Send back' }).click();
+  await g.getByRole('alert').filter({ hasText: 'conflicts with the latest data' }).waitFor();
+  assert.equal(await row.getByLabel('What needs to change?').inputValue(), 'Split Tuesday by project');
+  await assertFits(g, 'manager review error at 390px');
+  // The queue reloaded the new version, so sending again succeeds without retyping.
+  await row.getByRole('button', { name: 'Send back' }).click();
+  await row.waitFor({ state: 'detached' });
+
+  await visit(m, '/', 'Weekly timesheet');
+  await m.getByText('Your reviewer returned this week: “Split Tuesday by project”').waitFor();
+  await m.getByRole('button', { name: 'Resubmit week' }).click();
+  await m.locator('.state-text', { hasText: 'Submitted' }).waitFor();
+  await visit(g, '/review', 'Review queues');
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await row.waitFor({ state: 'detached' });
+  await g.getByRole('tab', { name: /Approved/ }).click();
+  await g.locator('.review-row', { hasText: people.member.name }).waitFor();
+
+  await visit(g, '/reports', 'Reports');
+  await g.locator('table', { hasText: people.member.name }).first().waitFor();
+  for (const [button, filename] of [['Export entries (CSV)', 'tempo-entries.csv'], ['Export approved timesheets (CSV)', 'tempo-approved-timesheets.csv']]) {
+    const [download] = await Promise.all([g.waitForEvent('download'), g.getByRole('button', { name: button }).click()]);
+    assert.equal(download.suggestedFilename(), filename);
+  }
+
+  const invitee = { name: 'UI Invitee', email: `ui-invitee-${randomUUID().slice(0, 8)}@tempo.test` };
+  await visit(g, '/invitations', 'Invitations');
+  await g.getByLabel('Email').fill(invitee.email);
+  await g.getByRole('button', { name: 'Send invitation' }).click();
+  const link = await g.getByLabel('Invitation link').inputValue();
+  assert.match(link, new RegExp(`^${origin}/invite/`));
+  await g.locator('.entry-row', { hasText: invitee.email }).waitFor();
+  await assertFits(g, 'manager invitation at 390px');
+
+  const guest = await browser.newContext({ viewport: phone, timezoneId: 'UTC' });
+  const join = await guest.newPage();
+  join.on('pageerror', (error) => pageErrors.push(`invitee: ${error.message}`));
+  await join.goto(link);
+  assert.equal(await join.title(), 'Accept invitation · Tempo');
+  await join.getByLabel('Your name').fill(invitee.name);
+  await join.getByLabel('Email').fill(invitee.email);
+  await join.getByLabel('Password').fill(password);
+  await assertFits(join, 'invitation acceptance at 390px');
+  await join.getByRole('button', { name: 'Create account and join' }).click();
+  await join.locator('.topbar h1', { hasText: 'Weekly timesheet' }).waitFor();
+  await guest.close();
+
+  // Admin at 390 px: demoting the only admin is refused (409) and the unsaved choice stays selected.
+  const a = pages.admin;
+  await visit(a, '/settings', 'Settings');
+  await a.getByLabel(`Role for ${people.admin.name}`).selectOption('member');
+  await a.locator('tr', { hasText: people.admin.email }).getByRole('button', { name: 'Save' }).click();
+  await a.getByRole('alert').filter({ hasText: 'keep one active admin' }).waitFor();
+  assert.equal(await a.getByLabel(`Role for ${people.admin.name}`).inputValue(), 'member');
+  await assertFits(a, 'admin people error at 390px');
+  await a.getByLabel('Name', { exact: true }).fill('Tempo UI Check Ltd');
+  await a.getByRole('button', { name: 'Save company settings' }).click();
+  await a.getByRole('status').filter({ hasText: /saved/i }).first().waitFor();
+  assert.equal((await pool.query('SELECT name FROM companies WHERE id=$1', [companyId])).rows[0].name, 'Tempo UI Check Ltd');
+  await visit(a, '/review', 'Review queues');
+  await a.getByRole('tab', { name: /Approved/ }).click();
+  const approved = a.locator('.review-row', { hasText: people.member.name });
+  await approved.getByRole('button', { name: 'Reopen…' }).click();
+  await approved.getByLabel('Reason for reopening').fill('Client asked for a correction');
+  await approved.getByRole('button', { name: 'Confirm reopen' }).click();
+  await approved.waitFor({ state: 'detached' });
+
+  mkdirSync('test-results', { recursive: true });
+  await m.screenshot({ path: 'test-results/ui-member-390.png', fullPage: true });
+  await g.screenshot({ path: 'test-results/ui-manager-390.png', fullPage: true });
+  assert.deepEqual(pageErrors, []);
+  console.log('PASS: admin, manager and member screens at 1280 px and 390 px; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
+} finally {
+  await browser?.close();
+  await pool?.end();
+  server?.kill();
+  if (dataDir) { spawnSync('pg_ctl', ['-D', dataDir, '-m', 'immediate', 'stop'], { stdio: 'ignore' }); rmSync(dataDir, { recursive: true, force: true }); }
+}

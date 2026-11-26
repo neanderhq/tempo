@@ -1,0 +1,99 @@
+import { and, eq, isNull } from 'drizzle-orm';
+import { companies, members, projects, tasks, timeEntries, timers } from '../../db/schema';
+import { splitByLocalDate, validateCapturedInterval } from '../../lib/time';
+import { audit, assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
+import { jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
+
+type TimerBody = { action?: 'start' | 'stop' | 'discard'; projectId?: string; taskId?: string | null; notes?: string; clientRequestId?: string; stopRequestId?: string; endedAt?: string };
+
+export async function GET(request: Request) {
+  return runRoute(async () => {
+    const { db, actor } = await requireActor(request);
+    const [timer] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
+    return jsonOk(timer ?? null);
+  });
+}
+
+export async function POST(request: Request) {
+  return runRoute(async () => {
+    const { db, actor } = await requireActor(request);
+    const body = await readJson<TimerBody>(request);
+    if (body.action === 'discard') return discardTimer(db, actor, body);
+    if (body.action === 'stop' || body.stopRequestId || body.endedAt) return stopTimer(db, actor, body);
+    if (!body.projectId || !body.clientRequestId) return jsonError('Project and clientRequestId are required.');
+    if (body.clientRequestId.length > 128) return jsonError('clientRequestId is too long.');
+    const [existingRequest] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), eq(timers.clientRequestId, body.clientRequestId))).limit(1);
+    if (existingRequest) return jsonOk(existingRequest);
+    const project = await requireProjectAccess(db, actor, body.projectId, true);
+    if (project.archivedAt) return jsonError('Archived projects cannot receive new time.', 409);
+    if (body.taskId) {
+      const [task] = await db.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, body.taskId), eq(tasks.projectId, body.projectId))).limit(1);
+      if (!task) return jsonError('Task does not belong to the project.', 400);
+      if (task.archivedAt) return jsonError('Archived tasks cannot receive new time.', 409);
+    }
+    const [running] = await db.select({ id: timers.id }).from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
+    if (running) return jsonError('A timer is already running for this member.', 409);
+    try {
+      const [timer] = await db.insert(timers).values({ companyId: actor.companyId, memberId: actor.memberId, projectId: body.projectId, taskId: body.taskId ?? null, notes: body.notes?.trim() ?? '', startedAt: new Date(), clientRequestId: body.clientRequestId }).returning();
+      return jsonOk(timer, 201);
+    } catch (error) {
+      const [runningAfterRace] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
+      if (runningAfterRace) return jsonOk(runningAfterRace);
+      throw error;
+    }
+  });
+}
+
+async function stopTimer(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
+  const stopRequestId = body.stopRequestId;
+  if (!stopRequestId || stopRequestId.length > 128) return jsonError('stopRequestId is required.');
+  const previousStop = async () => {
+    const [stopped] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), eq(timers.stopRequestId, stopRequestId))).limit(1);
+    if (!stopped) return null;
+    const entries = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.timerId, stopped.id), isNull(timeEntries.deletedAt)));
+    return jsonOk({ timer: stopped, entries });
+  };
+  const retried = await previousStop();
+  if (retried) return retried;
+  const [timer] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
+  if (!timer) return jsonError('No running timer.', 404);
+  const endedAt = body.endedAt ? new Date(body.endedAt) : new Date();
+  if (!Number.isFinite(endedAt.getTime()) || endedAt.getTime() > Date.now() + 60_000 || endedAt <= timer.startedAt) return jsonError('End time must be after start time and no more than 60 seconds in the future.');
+  // A forgotten timer is never silently capped: the client chooses an end time within 24 hours or discards it.
+  if (!body.endedAt && endedAt.getTime() - timer.startedAt.getTime() > 86_400_000) return Response.json({ error: 'This timer has run for more than 24 hours. Choose an end time within 24 hours of the start, or discard the timer.', startedAt: timer.startedAt }, { status: 409 });
+  validateCapturedInterval(timer.startedAt, endedAt);
+  const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId))).limit(1);
+  const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
+  const segments = splitByLocalDate(timer.startedAt, endedAt, member?.timezone ?? company?.timezone ?? 'UTC');
+  const result = await db.transaction(async (tx) => {
+    const locked = await lockMutationWeeks(tx, actor.companyId, actor.memberId, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+    const [running] = await tx.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id), isNull(timers.stoppedAt))).for('update');
+    if (!running) return null;
+    await assertNoOverlap(tx, actor.companyId, actor.memberId, timer.startedAt, endedAt);
+    await assertDailyTotals(tx, actor.companyId, actor.memberId, segments.map((segment) => ({ date: segment.workDate, seconds: segment.seconds })));
+    const [stopped] = await tx.update(timers).set({ stoppedAt: endedAt, stopRequestId }).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id))).returning();
+    const [project] = await tx.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, timer.projectId))).limit(1);
+    const [task] = timer.taskId ? await tx.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, timer.taskId))).limit(1) : [];
+    const entries = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: actor.memberId, projectId: timer.projectId, taskId: timer.taskId, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes: timer.notes, billable: task?.billable ?? project?.billableDefault ?? false, source: 'timer' as const, timerId: timer.id, createdBy: actor.memberId }))).returning();
+    await invalidateSubmitted(tx, actor.memberId, locked);
+    return { timer: stopped, entries };
+  });
+  if (result) return jsonOk(result);
+  // Another request stopped the timer first; a retry of that request returns its result.
+  return (await previousStop()) ?? jsonError('The timer was already stopped by another request.', 409);
+}
+
+async function discardTimer(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
+  const stopRequestId = body.stopRequestId;
+  if (!stopRequestId || stopRequestId.length > 128) return jsonError('stopRequestId is required.');
+  return db.transaction(async (tx) => {
+    const [previous] = await tx.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), eq(timers.stopRequestId, stopRequestId))).limit(1);
+    if (previous) return jsonOk({ timer: previous, entries: [] });
+    const [timer] = await tx.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).for('update');
+    if (!timer) return jsonError('No running timer.', 404);
+    const now = new Date();
+    const [discarded] = await tx.update(timers).set({ stoppedAt: now, discardedAt: now, stopRequestId }).where(eq(timers.id, timer.id)).returning();
+    await audit(tx, actor.companyId, actor.memberId, 'timer_discarded', timer.id, { startedAt: timer.startedAt });
+    return jsonOk({ timer: discarded, entries: [] });
+  });
+}
