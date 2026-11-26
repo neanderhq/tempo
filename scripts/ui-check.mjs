@@ -13,6 +13,7 @@ import { freePort, waitReady } from './test-server.mjs';
 // overflows sideways or hides a control, and that 400/403/409 refusals show a message and keep typed input.
 if (!existsSync('.next/standalone/server.js')) throw new Error('Run pnpm build first.');
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
+env.COMPANY_SETUP_KEY ||= randomBytes(32).toString('hex');
 let dataDir; let server; let browser; let pool;
 const desktop = { width: 1280, height: 800 }; const phone = { width: 390, height: 844 };
 
@@ -81,6 +82,7 @@ async function signIn(context, person, { wrongFirst = false } = {}) {
 
 const pageErrors = [];
 let origin;
+let setupEmail;
 const screens = {
   member: [['/', 'Weekly timesheet', 'Timesheet · Tempo'], ['/reports', 'Reports', 'Reports · Tempo'], ['/settings', 'Settings', 'Settings · Tempo']],
   manager: [['/review', 'Review queues', 'Review queues · Tempo'], ['/invitations', 'Invitations', 'Invitations · Tempo']],
@@ -96,9 +98,38 @@ try {
   server.on('exit', () => { exited = true; });
   await waitReady(origin, () => exited);
 
+  browser = await chromium.launch({ headless: true });
+  const setupPage = await browser.newPage({ viewport: phone, timezoneId: 'Europe/Rome' });
+  setupPage.on('pageerror', (error) => pageErrors.push(`setup: ${error.message}`));
+  await setupPage.goto(`${origin}/setup`);
+  await setupPage.getByRole('heading', { name: 'Set up Tempo' }).waitFor();
+  for (const label of ['Full name', 'Email', 'Confirm password', 'Company name', 'Timezone (IANA)', 'Week starts on', 'Company setup key']) await setupPage.getByLabel(label).waitFor();
+  assert.equal(await setupPage.locator('input[autocomplete="new-password"]').count(), 2);
+  assert.equal(await setupPage.getByLabel('Timezone (IANA)').inputValue(), 'Europe/Rome');
+  assert.equal(await setupPage.getByLabel('Week starts on').inputValue(), '1');
+  await setupPage.getByLabel('Full name').fill('UI Admin');
+  setupEmail = `ui-setup-${randomUUID().slice(0, 8)}@tempo.test`;
+  await setupPage.getByLabel('Email').fill(setupEmail);
+  await setupPage.locator('input[autocomplete="new-password"]').nth(0).fill(password);
+  await setupPage.getByLabel('Confirm password').fill(password);
+  await setupPage.getByLabel('Company name').fill('UI Setup Company');
+  await setupPage.getByLabel('Company setup key').fill('incorrect-key');
+  await setupPage.getByRole('button', { name: 'Create company' }).click();
+  await setupPage.waitForTimeout(1000);
+  const setupError = await setupPage.locator('.error-message').textContent();
+  assert.match(setupError ?? '', /company setup key is not correct/i, `setup form error: ${setupError ?? '(none)'}; page errors: ${pageErrors.join('; ')}`);
+  assert.equal(await setupPage.getByLabel('Full name').inputValue(), 'UI Admin');
+  assert.equal(await setupPage.getByLabel('Company name').inputValue(), 'UI Setup Company');
+  assert.equal(await setupPage.getByLabel('Company setup key').inputValue(), 'incorrect-key');
+  assert.deepEqual(await setupPage.locator('input[autocomplete="new-password"]').evaluateAll((fields) => fields.map((field) => field.value)), ['', '']);
+  await assertFits(setupPage, '/setup at 390px');
+  await setupPage.close();
+
   // Accounts go through real sign-up; the company and its roles are arranged directly in the database.
   pool = new pg.Pool({ connectionString: env.TEST_DATABASE_URL });
-  for (const person of Object.values(people)) {
+  people.admin.email = setupEmail;
+  people.admin.userId = (await pool.query('SELECT id FROM "user" WHERE email=$1', [setupEmail])).rows[0].id;
+  for (const person of Object.values(people).filter((person) => person.role !== 'admin')) {
     const response = await fetch(`${origin}/api/auth/sign-up/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ name: person.name, email: person.email, password }) });
     assert.equal(response.status, 200, await response.clone().text());
     person.userId = (await response.json()).user.id;
@@ -110,7 +141,6 @@ try {
   const projectId = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Website rebuild','WEB',true) RETURNING id", [companyId, clientId])).rows[0].id;
   for (const person of Object.values(people)) await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, projectId, person.id]);
 
-  browser = await chromium.launch({ headless: true });
   const contexts = {};
   const pages = {};
   for (const role of ['member', 'manager', 'admin']) {
@@ -245,7 +275,7 @@ try {
   await m.screenshot({ path: 'test-results/ui-member-390.png', fullPage: true });
   await g.screenshot({ path: 'test-results/ui-manager-390.png', fullPage: true });
   assert.deepEqual(pageErrors, []);
-  console.log('PASS: admin, manager and member screens at 1280 px and 390 px; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
+  console.log('PASS: /setup at 390 px including rejected-key handling and retained fields; admin, manager and member screens at 1280 px and 390 px; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
 } finally {
   await browser?.close();
   await pool?.end();

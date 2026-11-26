@@ -14,7 +14,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-Open http://localhost:3000. Put local secrets in ignored `.env.local`. `DATABASE_URL` must point to the local PostgreSQL database. Tests create an isolated temporary PostgreSQL cluster if `TEST_DATABASE_URL` is not set. Run `pnpm verify` for the project checks. Do not point seed or test commands at production data.
+Open http://localhost:3000. For a fresh workspace, open `/setup` to create the first account and company. Put local secrets in ignored `.env.local`. `DATABASE_URL` must point to the local PostgreSQL database. Tests create an isolated temporary PostgreSQL cluster if `TEST_DATABASE_URL` is not set. Run `pnpm verify` for the project checks. Do not point seed or test commands at production data.
 
 The first signed-in user creates the company through setup; this requires the configured `COMPANY_SETUP_KEY`. An optional synthetic dataset can be loaded with `pnpm db:seed` after setup. It accepts only loopback PostgreSQL; use a separate empty database for a fresh dataset. `pnpm db:seed:check` validates existing seed data without inserting.
 
@@ -34,7 +34,7 @@ The first signed-in user creates the company through setup; this requires the co
 | `EMAIL_DISPATCH_ENABLED` | Set to `1` to enable provider delivery; otherwise jobs are not sent. |
 | `JOB_TICK_SECRET` | Random bearer secret of at least 32 characters for the scheduler endpoint. |
 
-The compose recipe also starts a curl scheduler that POSTs to `http://web:8080/api/jobs/tick` with `Authorization: Bearer $JOB_TICK_SECRET` every 60 seconds while the service is awake. Configure an external timer to call the public `POST /api/jobs/tick` endpoint as well (for example every 30 minutes): a service that scales to zero cannot run its in-container loop while stopped. Keep the secret available to both schedulers. The endpoint processes a bounded batch each tick; monitor the admin Email & jobs page for outcomes and uncertain jobs.
+The in-app scheduler in `instrumentation.ts` runs jobs every 60 seconds while the app is running. For scale-to-zero hosting, configure an external timer to call the public `POST /api/jobs/tick` endpoint (for example every 30 minutes), because an app that is stopped cannot run its in-app scheduler. Keep `JOB_TICK_SECRET` available to the external timer. The endpoint processes a bounded batch each tick; monitor the admin Email & jobs page for outcomes and uncertain jobs.
 
 Email jobs are stored durably in PostgreSQL, deduplicated, claimed with row locking, and logged with attempts. Retry backoff is 2, 4, 8, and 16 minutes, up to five attempts. A worker lease that expires during sending is marked `uncertain` and is not automatically resent, because the provider may already have accepted it; check Resend before manually retrying. Provider delivery is not guaranteed by local queue tests. `.test` recipients are never sent.
 
