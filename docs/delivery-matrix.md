@@ -4,6 +4,7 @@ Evidence references are from the checked repository test names and successful Gi
 
 | Requirement / check | Status | Evidence | Remaining proof |
 | --- | --- | --- | --- |
+| First run: create the first account and company through `/setup`; only one company can be initialized | Partial | `tests/setup.integration.test.mjs` exercises status open/closed, real Better Auth sign-up, admin membership creation, wrong-key `403`, and second setup `409` against PostgreSQL; `timeout 900 pnpm verify` passed with zero skipped tests. `pnpm test:ui` passed the open setup form and wrong-key retention check at 390 px. | Exercise the published app; no CI or published-app evidence is claimed here. |
 | Line 1: product is named Tempo consistently across requested surfaces | Partial | `tests/email.test.mjs` — `every queued email names Tempo in its subject and body`; CI run `45371651617`. | This test proves queued email branding only; verify UI/browser titles, reports and exports in published app. |
 | Line 1: Tempo name is used in UI/browser titles | Partial | CI run `45371651617`; no named test proving all UI/browser titles. | Published-app visual check. |
 | Line 1: Tempo name is used in sender display names/templates | Partial | `tests/email.test.mjs` — `every queued email names Tempo in its subject and body`; CI run `45371651617`. | Verify real sender display name and delivery. |

@@ -503,6 +503,7 @@ test('every API route and method refuses another company: header switching is de
     'GET /api/sessions': [{ path: '/api/sessions' }],
     'POST /api/sessions': [{ path: '/api/sessions', body: { sessionId: bSession.id }, check: (json) => assert.equal(json.count, 0) }],
     'POST /api/setup': [{ path: '/api/setup', body: { name: bCompanyName, timezone: 'UTC', weekStart: 1, setupKey: 'guess' }, expect: [400, 401, 403, 503] }],
+    'GET /api/setup/status': [{ path: '/api/setup/status', expect: [200] }],
     'GET /api/tasks': [{ path: `/api/tasks?projectId=${bProject.id}`, expect: [404] }],
     'POST /api/tasks': [{ path: '/api/tasks', body: { projectId: bProject.id, name: 'Taken over', billable: true }, expect: [404] }],
     'PATCH /api/tasks': [{ path: '/api/tasks', body: { id: bTask, name: 'Taken over' }, expect: [404] }],
@@ -540,7 +541,7 @@ test('every API route and method refuses another company: header switching is de
     'DELETE /api/auth/[...all]': [{ path: '/api/auth/get-session', expect: anyHandled }],
   };
   // These routes do not select a company from the request, so a foreign x-company-id has nothing to switch.
-  const companyIndependent = new Set(['GET /api/health', 'POST /api/jobs/tick', 'GET /api/companies', 'POST /api/setup', 'GET /api/auth/[...all]', 'POST /api/auth/[...all]', 'PATCH /api/auth/[...all]', 'PUT /api/auth/[...all]', 'DELETE /api/auth/[...all]']);
+  const companyIndependent = new Set(['GET /api/health', 'POST /api/jobs/tick', 'GET /api/companies', 'POST /api/setup', 'GET /api/setup/status', 'GET /api/auth/[...all]', 'POST /api/auth/[...all]', 'PATCH /api/auth/[...all]', 'PUT /api/auth/[...all]', 'DELETE /api/auth/[...all]']);
 
   // Discover every route module and exported method so a new route without a case fails this test.
   const apiRoot = fileURLToPath(new URL('../app/api/', import.meta.url));
