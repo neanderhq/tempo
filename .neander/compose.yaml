@@ -14,23 +14,58 @@ x-neander:
   ingress:
     service: web
     port: 8080
-    root_probe: /
+    root_probe: /api/health
   environment:
-    - DATABASE_URL
-    - BETTER_AUTH_SECRET
-    - BETTER_AUTH_URL
-    - APP_ORIGIN
-    - COMPANY_SETUP_KEY
-    - RESEND_API_KEY
-    - EMAIL_FROM
-    - EMAIL_DISPATCH_ENABLED
-    - JOB_TICK_SECRET
+    - service: web
+      name: DATABASE_URL
+      required: true
+      source: provisioned
+      provider: Neon
+    - service: web
+      name: BETTER_AUTH_URL
+      required: true
+      source: provisioned
+      provider: Neander
+      binding: public_origin
+    - service: web
+      name: APP_ORIGIN
+      required: true
+      source: provisioned
+      provider: Neander
+      binding: public_origin
+    - service: web
+      name: BETTER_AUTH_SECRET
+      required: true
+      source: generated
+      provider: null
+      generator: opaque-random
+    - service: web
+      name: JOB_TICK_SECRET
+      required: true
+      source: generated
+      provider: null
+      generator: opaque-random
+    - service: web
+      name: COMPANY_SETUP_KEY
+      required: true
+      source: user
+      provider: null
+    - service: web
+      name: RESEND_API_KEY
+      required: false
+      source: user
+      provider: null
+    - service: web
+      name: EMAIL_FROM
+      required: false
+      source: user
+      provider: null
+    - service: web
+      name: EMAIL_DISPATCH_ENABLED
+      required: false
+      source: user
+      provider: null
   probes:
     - path: /api/health
       success_status_range: 2xx
-  scheduler:
-    image: curlimages/curl:8.10.1
-    command: ["sh", "-c", "while true; do curl -fsS -X POST http://web:8080/api/jobs/tick -H \"Authorization: Bearer $JOB_TICK_SECRET\" || true; sleep 60; done"]
-    environment:
-      JOB_TICK_SECRET: ${JOB_TICK_SECRET}
-    depends_on: [web]
+  migration: nextjs-drizzle

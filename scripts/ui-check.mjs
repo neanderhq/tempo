@@ -89,7 +89,7 @@ const screens = {
 
 try {
   startDatabase();
-  execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: { ...env, DATABASE_URL: env.TEST_DATABASE_URL }, stdio: 'inherit' });
+  execFileSync(process.execPath, ['.neander/migrate.mjs'], { env: { ...env, DATABASE_URL: env.TEST_DATABASE_URL }, stdio: 'inherit' });
   const port = await freePort(); origin = `http://127.0.0.1:${port}`;
   let exited = false;
   server = spawn(process.execPath, ['.next/standalone/server.js'], { env: { ...env, NODE_ENV: 'production', PORT: String(port), HOSTNAME: '127.0.0.1', DATABASE_URL: env.TEST_DATABASE_URL, APP_ORIGIN: origin, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex') }, stdio: ['ignore', 'ignore', 'inherit'] });

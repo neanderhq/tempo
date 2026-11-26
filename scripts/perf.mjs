@@ -52,7 +52,7 @@ try {
   env.DATABASE_URL = env.TEST_DATABASE_URL;
   env.BETTER_AUTH_SECRET ||= randomBytes(32).toString('hex');
   env.TEMPO_SEED_PASSWORD = randomBytes(24).toString('hex');
-  run(process.execPath, ['scripts/migrate.mjs']);
+  run(process.execPath, ['.neander/migrate.mjs']);
   run(process.execPath, ['scripts/seed.mjs'], { stdio: ['ignore', 'ignore', 'inherit'] });
 
   // The app modules read these at import time, and resolve-app.mjs must be registered before they load.
