@@ -32,7 +32,7 @@ export default function LoginView() {
         setMessage('Signed in. Taking you to Tempo…');
         router.push(nextPath());
       } else {
-        await apiRequest('/api/auth/forget-password', { method: 'POST', body: JSON.stringify({ email, redirectTo: '/login' }) });
+        await apiRequest('/api/auth/forget-password', { method: 'POST', body: JSON.stringify({ email, redirectTo: '/reset-password' }) });
         setMessage('If the address exists, a reset link is on its way.');
       }
     } catch (caught) { setError(caught instanceof ApiError && caught.status === 401 ? 'That email and password do not match an account. Check them and try again.' : errorMessage(caught, 'That request could not be completed.')); }

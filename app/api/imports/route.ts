@@ -48,6 +48,8 @@ export async function POST(request: Request) {
       if (body.kind === 'time' && (!row.email || !row.date || !row.seconds || !row.project)) errors.push({ row: index + 2, error: 'email, date, project and seconds are required' });
       if (body.kind === 'time' && row.seconds && (!Number.isInteger(Number(row.seconds)) || Number(row.seconds) < 1 || Number(row.seconds) > 86400)) errors.push({ row: index + 2, error: 'seconds must be 1..86400' });
       if (body.kind === 'people') {
+        const [user] = await db.select({ id: authUser.id }).from(authUser).where(eq(authUser.email, row.email.toLowerCase())).limit(1);
+        if (!user) errors.push({ row: index + 2, error: 'user account does not exist' });
         const [duplicate] = await db.select({ id: members.id }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, actor.companyId), eq(authUser.email, row.email.toLowerCase()))).limit(1);
         if (duplicate) errors.push({ row: index + 2, error: 'email already belongs to this company' });
       }

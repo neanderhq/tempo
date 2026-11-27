@@ -405,6 +405,19 @@ test('imports are idempotent per key and file, and a re-sent file cannot create 
   assert.equal(await count('SELECT count(*)::int AS n FROM import_batches WHERE company_id=$1', [companyId]), 3);
 });
 
+test('people import dry-run rejects addresses without a Tempo account before apply', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const missing = `missing-${randomUUID()}@tempo.test`;
+  const key = randomUUID();
+  const csv = `email,role\n${missing},member`;
+  const preview = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'people', dryRun: true, idempotencyKey: key, csv } }), 200);
+  assert.deepEqual(preview.errors, [{ row: 2, error: 'user account does not exist' }]);
+  const applied = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'people', dryRun: false, idempotencyKey: key, csv } }), 200);
+  assert.deepEqual(applied.errors, [{ row: 2, error: 'user account does not exist' }]);
+  assert.equal(await count('SELECT count(*)::int AS n FROM members WHERE company_id=$1', [companyId]), 1);
+});
+
 test('every API route and method refuses another company: header switching is denied and foreign ids are never reachable', async () => {
   // Company B holds the records an attacker from company A tries to reach.
   const bCompany = await company({ name: `Bravo ${randomUUID()}` });
@@ -614,6 +627,28 @@ test('a revoked Better Auth session gets 401 on the next request', async () => {
   await expectStatus(await call(timesheetRoute.GET, second, '/api/timesheets', { method: 'GET' }), 401);
   await expectStatus(await call(meRoute.GET, first, '/api/me', { method: 'GET' }), 200);
   assert.equal(await count("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='session_revoked'", [companyId]), 1);
+});
+
+test('password reset accepts a live token once, rejects expired and reused tokens, and revokes old sessions', async () => {
+  const companyId = await company();
+  const email = `${randomUUID()}@tempo.test`;
+  const password = `Pw-${randomUUID()}`;
+  const signUp = await auth.api.signUpEmail({ body: { email, password, name: 'Reset owner' }, returnHeaders: true });
+  const userId = signUp.response.user.id;
+  trackUser(userId);
+  const cookie = signUp.headers.getSetCookie().find((value) => value.startsWith('tempo.session_token=')).split(';')[0];
+  const actor = { cookie, companyId };
+  await pool.query("INSERT INTO members (company_id, user_id, role) VALUES ($1, $2, 'member')", [companyId, userId]);
+  const validToken = randomUUID();
+  await pool.query('INSERT INTO verification (id, identifier, value, expires_at) VALUES ($1,$2,$3,now() + interval \'1 hour\')', [randomUUID(), `reset-password:${validToken}`, userId]);
+  const newPassword = `New-${randomUUID()}-password`;
+  await auth.api.resetPassword({ body: { token: validToken, newPassword } });
+  await assert.rejects(auth.api.resetPassword({ body: { token: validToken, newPassword: `Again-${randomUUID()}-password` } }));
+  const expiredToken = randomUUID();
+  await pool.query('INSERT INTO verification (id, identifier, value, expires_at) VALUES ($1,$2,$3,$4)', [randomUUID(), `reset-password:${expiredToken}`, userId, new Date(0)]);
+  await assert.rejects(auth.api.resetPassword({ body: { token: expiredToken, newPassword } }));
+  await expectStatus(await call(meRoute.GET, actor, '/api/me', { method: 'GET' }), 401);
+  await auth.api.signInEmail({ body: { email, password: newPassword } });
 });
 
 test('session revocation only reaches the caller\'s own sessions, and allOther signs out every other session but the current one', async () => {
