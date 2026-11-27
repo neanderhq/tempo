@@ -1,5 +1,21 @@
 # Tempo bug sheet
 
+## Live-test defects T1–T8
+
+Fixing commit for each item: `13b88b02c873ba71756e99369f502016abd99a0f` (`fix/live-test-27nov`). Retested locally on 27 Nov 2026 with `timeout 900 pnpm verify` (74 passed, 0 skipped), `pnpm test:ui` (390 px and 1280 px including Backup & restore), and a production build without `DATABASE_URL`. The published app was not retested.
+
+| ID | Reproduction | Expected | Actual after fix | Fix / evidence | Status |
+| --- | --- | --- | --- | --- | --- |
+| T1 | Export entries or approved timesheets. | Person name and email immediately after it. | Both CSVs now export those columns instead of the internal user ID. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/timesheet.integration.test.mjs`, `tests/defects.integration.test.mjs` | Pass locally |
+| T2 | Open Clients and projects, Add entry, timer, and Reports. | Manage project tasks, select a project task, and report time by task. | Task creation/archive, filtered task selects, task labels and By task report are present. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/screens.integration.test.mjs`; `pnpm test:ui` | Pass locally |
+| T3 | Open `/backups` as admin and as non-admin; download or restore a backup. | Admin-only page; download manifest and show counts, totals and SHA-256 verification; clear 400/403/409 errors. | Admin navigation and page are added; restore displays verification data and API errors. 390 px layout and existing API backup/restore tests pass. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/backup.integration.test.mjs`; `scripts/ui-check.mjs` | Pass locally |
+| T4 | Open Review and filter a queue. | Filter by person, team, project and client on the server, preserving pagination. | Four filter controls submit the corresponding API parameters; the SQL filters remain server-side. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/contract.integration.test.mjs` | Pass locally |
+| T5 | Edit a submitted week. | Entry controls and delete buttons are disabled until explicit confirmed withdrawal; withdrawal is audited. | `Withdraw to edit` confirmation advances a draft revision and records the event. Approved weeks remain locked. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/screens.integration.test.mjs` | Pass locally |
+| T6 | Start a timer. | A live elapsed `h:mm:ss` counter. | Counter updates every second. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/timer.test.mjs` | Pass locally |
+| T7 | View entry, people and project counts. | Singular at one; plural otherwise. | Counts use `entry/entries`, `person/people`, and `project/projects`. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/timer.test.mjs` | Pass locally |
+| T8 | Open Audit log. | Actor name, entity type and readable event summary. | Audit rows show all three; week events include week date and revision. | `13b88b02c873ba71756e99369f502016abd99a0f`; `tests/screens.integration.test.mjs` | Pass locally |
+
+
 Records below retain the known app and Neander/platform issues. Local app work was on a MacBook (Apple silicon, macOS) with the Neander desktop app, Node 24 via mise and PostgreSQL 16. Automated CI was GitHub Actions `ubuntu-latest`, run `45357630080`. Unrecorded screenshot, reproduction and retest details are marked not available. Status uses only Pass / Fail / Partial / Not run / Blocked.
 
 | ID | Reproduction | Expected | Actual | Environment / version / device | Screenshots | Fix / workaround | Status | Retest |

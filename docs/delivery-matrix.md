@@ -1,5 +1,21 @@
 # Tempo delivery matrix
 
+## Live-test fixes (27 Nov 2026)
+
+All T1–T8 fixes are in commit `13b88b02c873ba71756e99369f502016abd99a0f` on `fix/live-test-27nov`. Local verification: `timeout 900 pnpm verify` passed with 74 tests, 0 skipped; `pnpm test:ui` passed at 1280 px and 390 px, including the admin Backup & restore page. The build ran with `DATABASE_URL` unset. These are local checks; the published app and a pull request were not checked or created.
+
+| Defect | Delivered change | Evidence | Status |
+| --- | --- | --- | --- |
+| T1 | Export person name and email in both CSV formats. | `tests/timesheet.integration.test.mjs`; `tests/defects.integration.test.mjs`; `tests/contract.integration.test.mjs` | Fixed locally |
+| T2 | Add per-project task creation/archive, task selection for entries and timers, task labels, and a by-task report. | `tests/screens.integration.test.mjs`; `tests/defects.integration.test.mjs` | Fixed locally |
+| T3 | Add admin-only Backup & restore page with download and restore verification report. | `tests/backup.integration.test.mjs`; `scripts/ui-check.mjs` at 390 px | Fixed locally |
+| T4 | Add person, team, project and client review filters, applied server-side with pagination. | `tests/contract.integration.test.mjs` | Fixed locally |
+| T5 | Lock entry editing on submitted weeks until confirmed withdrawal; record withdrawal revision and audit event. | `tests/screens.integration.test.mjs`; existing timesheet and locked-week integration coverage | Fixed locally |
+| T6 | Show a live `h:mm:ss` elapsed timer. | `tests/timer.test.mjs` | Fixed locally |
+| T7 | Use singular/plural forms for entry, person and project counts. | `tests/timer.test.mjs` | Fixed locally |
+| T8 | Show audit actor, entity type and readable summary. | `tests/screens.integration.test.mjs` | Fixed locally |
+
+
 Evidence references are from the checked repository test names and successful GitHub Actions Project checks run `45371651617` for the updated head. `Pass` is used only where a named automated test directly proves the row. `Partial` indicates local implementation evidence without the required external/restart proof.
 
 | Requirement / check | Status | Evidence | Remaining proof |
