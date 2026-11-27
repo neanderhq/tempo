@@ -15,11 +15,15 @@ export async function PATCH(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
     requireRole(actor, ['admin']);
-    const body = await readJson<{ name?: string; timezone?: string; weekStart?: number; cutoffLockDate?: string | null; fallbackApproverId?: string | null }>(request);
+    const body = await readJson<{ name?: string; timezone?: string; weekStart?: number; cutoffLockDate?: string | null; fallbackApproverId?: string | null; reminderSubmitWeekday?: number; reminderSubmitHour?: number; reminderSubmitMinute?: number; reminderReviewWeekday?: number; reminderReviewHour?: number; reminderReviewMinute?: number }>(request);
     const values: Partial<typeof companies.$inferInsert> = {};
     if (body.name !== undefined) values.name = body.name.trim();
     if (body.timezone !== undefined) { try { new Intl.DateTimeFormat('en-US', { timeZone: body.timezone }); } catch { return new Response('Invalid timezone', { status: 400 }); } values.timezone = body.timezone; }
     if (body.weekStart !== undefined) { if (!Number.isInteger(body.weekStart) || body.weekStart < 0 || body.weekStart > 6) return new Response('Invalid week start', { status: 400 }); values.weekStart = body.weekStart; }
+    for (const [key, max] of [['reminderSubmitWeekday', 6], ['reminderReviewWeekday', 6], ['reminderSubmitHour', 23], ['reminderReviewHour', 23], ['reminderSubmitMinute', 59], ['reminderReviewMinute', 59]] as const) {
+      const value = body[key];
+      if (value !== undefined) { if (!Number.isInteger(value) || value < 0 || value > max) return new Response(`Invalid ${key}`, { status: 400 }); (values as Record<string, unknown>)[key] = value; }
+    }
     if (body.cutoffLockDate !== undefined) values.cutoffLockDate = body.cutoffLockDate;
     if (body.fallbackApproverId !== undefined) {
       if (body.fallbackApproverId) {

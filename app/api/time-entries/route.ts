@@ -3,13 +3,10 @@ import { companies, members, projectMembers, projects, tasks, timeEntries } from
 import { parseDuration, splitByLocalDate, validateCapturedInterval } from '../../lib/time';
 import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
+import { validateEntryTarget } from '../../lib/time-entry-validation';
 import type { Database } from '../../db';
 
 type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown };
-
-function localToday(timezone: string) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-}
 
 async function targetMember(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true))).limit(1);
@@ -50,12 +47,9 @@ export async function POST(request: Request) {
     const [project] = await db.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, body.projectId))).limit(1);
     if (!project) return jsonError('Project not found.', 404);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
-    if (project.archivedAt) return jsonError('Archived projects cannot receive new time.', 409);
     const memberTimezone = member.timezone ?? company?.timezone ?? 'UTC';
-    if (body.workDate > localToday(memberTimezone)) {
-      const tomorrow = new Date(`${localToday(memberTimezone)}T00:00:00Z`); tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-      if (body.workDate > tomorrow.toISOString().slice(0, 10)) return jsonError('Work date cannot be more than one day in the future.', 400);
-    }
+    const targetError = await validateEntryTarget(db, actor.companyId, member, project, body.workDate, memberTimezone, company?.cutoffLockDate ?? null, member.id !== actor.memberId);
+    if (targetError) return jsonError(targetError.message, targetError.status);
     let taskBillable: boolean | undefined;
     if (body.taskId) {
       const [task] = await db.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, body.taskId), eq(tasks.projectId, body.projectId))).limit(1);
@@ -63,7 +57,6 @@ export async function POST(request: Request) {
       if (task.archivedAt) return jsonError('Archived tasks cannot receive new time.', 409);
       taskBillable = task.billable;
     }
-    if (company?.cutoffLockDate && body.workDate <= company.cutoffLockDate) return jsonError('The company cutoff locks this date.', 409);
     const notes = body.notes?.trim() ?? '';
     const billable = body.billable ?? taskBillable ?? project.billableDefault;
     if (body.startedAt || body.endedAt) {

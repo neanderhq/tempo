@@ -62,8 +62,10 @@ export const companies = pgTable('companies', {
   cutoffLockDate: date('cutoff_lock_date'),
   reminderSubmitWeekday: integer('reminder_submit_weekday').notNull().default(1),
   reminderSubmitHour: integer('reminder_submit_hour').notNull().default(17),
+  reminderSubmitMinute: integer('reminder_submit_minute').notNull().default(0),
   reminderReviewWeekday: integer('reminder_review_weekday').notNull().default(1),
   reminderReviewHour: integer('reminder_review_hour').notNull().default(9),
+  reminderReviewMinute: integer('reminder_review_minute').notNull().default(0),
   fallbackApproverId: uuid('fallback_approver_id'),
 }, (table): PgTableExtraConfigValue[] => [
   check('companies_week_start_check', sql`${table.weekStart} between 0 and 6`),
@@ -71,6 +73,8 @@ export const companies = pgTable('companies', {
   check('companies_reminder_review_weekday_check', sql`${table.reminderReviewWeekday} between 0 and 6`),
   check('companies_reminder_submit_hour_check', sql`${table.reminderSubmitHour} between 0 and 23`),
   check('companies_reminder_review_hour_check', sql`${table.reminderReviewHour} between 0 and 23`),
+  check('companies_reminder_submit_minute_check', sql`${table.reminderSubmitMinute} between 0 and 59`),
+  check('companies_reminder_review_minute_check', sql`${table.reminderReviewMinute} between 0 and 59`),
   foreignKey({ name: 'companies_fallback_approver_company_fk', columns: [table.id, table.fallbackApproverId], foreignColumns: [members.companyId, members.id] }),
 ]);
 
