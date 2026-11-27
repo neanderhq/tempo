@@ -86,7 +86,7 @@ let setupEmail;
 const screens = {
   member: [['/', 'Weekly timesheet', 'Timesheet · Tempo'], ['/reports', 'Reports', 'Reports · Tempo'], ['/settings', 'Settings', 'Settings · Tempo']],
   manager: [['/review', 'Review queues', 'Review queues · Tempo'], ['/invitations', 'Invitations', 'Invitations · Tempo']],
-  admin: [['/jobs', 'Email & jobs', 'Email & jobs · Tempo'], ['/audit', 'Audit log', 'Audit log · Tempo']],
+  admin: [['/jobs', 'Email & jobs', 'Email & jobs · Tempo'], ['/audit', 'Audit log', 'Audit log · Tempo'], ['/backups', 'Backup & restore', 'Backup & restore · Tempo']],
 };
 
 try {
@@ -161,7 +161,7 @@ try {
     }
   }
   const memberNav = await pages.member.locator('nav[aria-label="Main"] a').allTextContents();
-  assert.ok(!memberNav.some((label) => /Review|Invitations|Audit/.test(label)), `member sees only their screens: ${memberNav}`);
+  assert.ok(!memberNav.some((label) => /Review|Invitations|Audit|Backup/.test(label)), `member sees only their screens: ${memberNav}`);
 
   // Member at 390 px: a bad duration (400) and a locked date (409) both keep what was typed.
   const m = pages.member;
@@ -275,7 +275,7 @@ try {
   await m.screenshot({ path: 'test-results/ui-member-390.png', fullPage: true });
   await g.screenshot({ path: 'test-results/ui-manager-390.png', fullPage: true });
   assert.deepEqual(pageErrors, []);
-  console.log('PASS: /setup at 390 px including rejected-key handling and retained fields; admin, manager and member screens at 1280 px and 390 px; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
+  console.log('PASS: /setup at 390 px including rejected-key handling and retained fields; admin, manager and member screens at 1280 px and 390 px including admin Backup & restore; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
 } finally {
   await browser?.close();
   await pool?.end();

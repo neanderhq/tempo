@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppShell, ErrorNote, Viewer, addDays, formatHours, localDate } from './app-shell';
 import { apiDownload, apiRequest, errorMessage } from '../lib/client-api';
+import { pluralCount } from '../lib/display';
 
 type Row = { seconds: number | string; billableSeconds: number | string; name: string };
-type Report = { totals: { seconds: number; billableSeconds: number }; byPerson: (Row & { memberId: string })[]; byProject: (Row & { projectId: string })[]; byClient: (Row & { clientId: string })[]; totalsByGroup: { people: number; projects: number; clients: number } };
+type Report = { totals: { seconds: number; billableSeconds: number }; byPerson: (Row & { memberId: string })[]; byProject: (Row & { projectId: string })[]; byClient: (Row & { clientId: string })[]; byTask: (Row & { taskId: string })[]; totalsByGroup: { people: number; projects: number; clients: number } };
 
 export default function ReportsView() {
   return <AppShell page="reports" title="Reports" subtitle="Tracked time for the people you can see.">{(viewer) => <Reports viewer={viewer} />}</AppShell>;
@@ -57,8 +58,8 @@ function Reports({ viewer }: { viewer: Viewer }) {
       {canExport && <div className="button-row"><button className="outline-button" disabled={Boolean(busy)} onClick={() => void download('entries')}>{busy === 'entries' ? 'Preparing…' : 'Export entries (CSV)'}</button><button className="outline-button" disabled={Boolean(busy)} onClick={() => void download('approved')}>{busy === 'approved' ? 'Preparing…' : 'Export approved timesheets (CSV)'}</button></div>}
     </section>
     {report && <>
-      <div className="metric-row report-metrics"><div><span className="metric-label">Total</span><strong>{formatHours(report.totals.seconds)}</strong><small>{report.totalsByGroup.people} people</small></div><div><span className="metric-label">Billable</span><strong>{formatHours(report.totals.billableSeconds)}</strong><small>{report.totalsByGroup.projects} projects</small></div><div><span className="metric-label">Clients</span><strong>{report.totalsByGroup.clients}</strong><small>with time</small></div></div>
-      <div className="report-grid"><Table title="By person" rows={report.byPerson} /><Table title="By project" rows={report.byProject} /><Table title="By client" rows={report.byClient} /></div>
+      <div className="metric-row report-metrics"><div><span className="metric-label">Total</span><strong>{formatHours(report.totals.seconds)}</strong><small>{pluralCount(report.totalsByGroup.people, 'person', 'people')}</small></div><div><span className="metric-label">Billable</span><strong>{formatHours(report.totals.billableSeconds)}</strong><small>{pluralCount(report.totalsByGroup.projects, 'project', 'projects')}</small></div><div><span className="metric-label">Clients</span><strong>{report.totalsByGroup.clients}</strong><small>with time</small></div></div>
+      <div className="report-grid"><Table title="By person" rows={report.byPerson} /><Table title="By project" rows={report.byProject} /><Table title="By client" rows={report.byClient} /><Table title="By task" rows={report.byTask} /></div>
     </>}
   </>;
 }

@@ -360,7 +360,7 @@ test('both CSV exports reconcile exactly with the database across people and app
   }
 
   const approvedRows = parseCsv(await exportText(await call(exportRoute.GET, admin, '/api/exports?kind=approved', { method: 'GET' })));
-  assert.deepEqual(approvedRows[0], ['timesheet_id', 'person', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds']);
+  assert.deepEqual(approvedRows[0], ['timesheet_id', 'person', 'email', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds']);
   const body = approvedRows.slice(1, -1);
   assert.equal(body.length, plan.length);
   let approvedSeconds = 0; let approvedBillable = 0;
@@ -368,17 +368,17 @@ test('both CSV exports reconcile exactly with the database across people and app
     const { rows: [sheet] } = await pool.query('SELECT member_id, to_char(week_start_date, \'YYYY-MM-DD\') AS week FROM timesheets WHERE id=$1', [row[0]]);
     const end = new Date(`${sheet.week}T00:00:00Z`); end.setUTCDate(end.getUTCDate() + 6);
     const totals = await dbTotals(companyId, sheet.week, end.toISOString().slice(0, 10), [sheet.member_id]);
-    assert.deepEqual([Number(row[6]), Number(row[7])], [totals.seconds, totals.billable]);
-    assert.deepEqual(JSON.parse(row[5]).totals, { totalSeconds: totals.seconds, billableSeconds: totals.billable });
+    assert.deepEqual([Number(row[7]), Number(row[8])], [totals.seconds, totals.billable]);
+    assert.deepEqual(JSON.parse(row[6]).totals, { totalSeconds: totals.seconds, billableSeconds: totals.billable });
     approvedSeconds += totals.seconds; approvedBillable += totals.billable;
   }
-  assert.deepEqual(approvedRows.at(-1), ['TOTAL', '', '', '', '', '', String(approvedSeconds), String(approvedBillable)]);
+  assert.deepEqual(approvedRows.at(-1), ['TOTAL', '', '', '', '', '', '', String(approvedSeconds), String(approvedBillable)]);
 
   const entryRows = entryCsv(await exportText(await call(exportRoute.GET, admin, '/api/exports?kind=entries&from=2026-06-01&to=2026-06-21', { method: 'GET' })));
   const totals = await dbTotals(companyId, '2026-06-01', '2026-06-21');
   assert.equal(entryRows.length - 2, totals.rows);
-  assert.equal(entryRows.slice(1, -1).reduce((sum, row) => sum + Number(row[7]), 0), totals.seconds);
-  assert.deepEqual([entryRows.at(-1)[0], Number(entryRows.at(-1)[7]), Number(entryRows.at(-1)[12])], ['TOTAL', totals.seconds, totals.billable]);
+  assert.equal(entryRows.slice(1, -1).reduce((sum, row) => sum + Number(row[8]), 0), totals.seconds);
+  assert.deepEqual([entryRows.at(-1)[0], Number(entryRows.at(-1)[8]), Number(entryRows.at(-1)[13])], ['TOTAL', totals.seconds, totals.billable]);
   assert.equal(totals.rows, 27);
 });
 

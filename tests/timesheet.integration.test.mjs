@@ -91,8 +91,8 @@ for (const resubmitAction of ['submit', 'resubmit']) {
       assert.equal(beforeApproval.headers.get('x-tempo-total'), '0');
       // The export streams from an open read-only snapshot; reading it to the end releases the connection.
       assert.equal(new TextDecoder('utf-8', { ignoreBOM: true }).decode(await beforeApproval.arrayBuffer()), expectedCsv([
-        ['timesheet_id', 'person', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds'],
-        ['TOTAL', '', '', '', '', '', 0, 0],
+        ['timesheet_id', 'person', 'email', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds'],
+        ['TOTAL', '', '', '', '', '', '', 0, 0],
       ]));
       await transition('return', reviewer, 'changes_requested', 1, { comment: 'Please confirm allocation.' });
       await transition(resubmitAction, person, 'submitted', 2);
@@ -121,9 +121,9 @@ for (const resubmitAction of ['submit', 'resubmit']) {
       // Decode without stripping the BOM and compare every CSV field, including escaped JSON.
       const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await exported.arrayBuffer());
       assert.equal(text, expectedCsv([
-        ['timesheet_id', 'person', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds'],
-        [approved.id, person.user.id, '2026-11-16', 2, sha256, JSON.stringify(history[3].snapshot), 5400, 3601],
-        ['TOTAL', '', '', '', '', '', 5400, 3601],
+        ['timesheet_id', 'person', 'email', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds'],
+        [approved.id, person.user.name, person.user.email, '2026-11-16', 2, sha256, JSON.stringify(history[3].snapshot), 5400, 3601],
+        ['TOTAL', '', '', '', '', '', '', 5400, 3601],
       ]));
     } finally {
       if (companyId) {

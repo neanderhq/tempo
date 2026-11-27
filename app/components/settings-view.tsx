@@ -153,6 +153,7 @@ function Projects({ viewer, clients, projects, people, reload }: { viewer: Viewe
     <div className="entry-list">{projects.map((project) => <div className="entry-row wrap" key={project.id}>
       <div className="entry-main"><strong>{project.name} <small className="muted">({project.code})</small></strong><small>{clientById.get(project.clientId) ?? 'Client'} · {project.billableDefault ? 'billable' : 'non-billable'} · {project.memberIds?.length ?? 0} people</small></div>
       <div className="button-row"><button className="quiet-button" onClick={() => setEditing(editing?.id === project.id ? null : { id: project.id, memberIds: (project.memberIds ?? []).filter((id) => assignable.some((person) => person.id === id)) })}>People</button><button className="quiet-button" disabled={action.busy} onClick={() => void archive(project)}>Archive</button></div>
+      <ProjectTasks project={project} />
       {editing?.id === project.id && <fieldset className="people-picker"><legend>People who can log time</legend>{assignable.map((person) => <label key={person.id}><input type="checkbox" checked={editing.memberIds.includes(person.id)} onChange={() => setEditing({ ...editing, memberIds: toggle(editing.memberIds, person.id) })} />{personName(person)}</label>)}<button className="outline-button" disabled={action.busy} onClick={() => void savePeople(project)}>Save people</button></fieldset>}
     </div>)}</div>
     {!projects.length && <p className="muted">No projects yet.</p>}
@@ -207,4 +208,14 @@ function Teams({ teams, people, reload }: { teams: Team[]; people: Person[]; rel
     <div className="entry-list">{teams.map((team) => <div className="entry-row" key={team.id}><div className="entry-main"><strong>{team.name}</strong><small>Manager: {personName(team.managerId ? byId.get(team.managerId) : null)}</small></div></div>)}</div>
     <form className="form-grid" onSubmit={add}><label>Team name<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label><label>Manager<select value={draft.managerId} onChange={(event) => setDraft({ ...draft, managerId: event.target.value })}><option value="">None</option>{people.filter((person) => person.active && person.role !== 'member').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label><button className="outline-button" disabled={action.busy || !draft.name.trim()}>Add team</button></form>
   </section>;
+}
+
+function ProjectTasks({ project }: { project: Project }) {
+  const [tasks, setTasks] = useState<{ id: string; name: string; archivedAt: string | null }[]>([]);
+  const [name, setName] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
+  const reload = useCallback(async () => setTasks(await apiRequest<{ id: string; name: string; archivedAt: string | null }[]>(`/api/tasks?projectId=${project.id}`)), [project.id]);
+  useEffect(() => { const handle = window.setTimeout(() => { void reload().catch((caught) => setError(errorMessage(caught, 'Unable to load project tasks.'))); }, 0); return () => window.clearTimeout(handle); }, [reload]);
+  async function add(event: FormEvent) { event.preventDefault(); setBusy(true); setError(''); try { await sendJson('/api/tasks', 'POST', { projectId: project.id, name }); setName(''); await reload(); } catch (caught) { setError(errorMessage(caught, 'Could not add the task.')); } finally { setBusy(false); } }
+  async function archive(task: { id: string; name: string }) { setBusy(true); setError(''); try { await sendJson('/api/tasks', 'PATCH', { id: task.id, archived: true }); await reload(); } catch (caught) { setError(errorMessage(caught, 'Could not archive the task.')); } finally { setBusy(false); } }
+  return <div className="task-list"><strong>Tasks</strong>{tasks.filter((task) => !task.archivedAt).map((task) => <div key={task.id} className="entry-row"><span>{task.name}</span><button className="quiet-button" disabled={busy} onClick={() => void archive(task)}>Archive</button></div>)}<form className="form-grid" onSubmit={add}><label>New task<input aria-label={`New task for ${project.name}`} value={name} onChange={(event) => setName(event.target.value)} /></label><button className="quiet-button" disabled={busy || !name.trim()}>Add task</button></form>{error && <ErrorNote message={error} />}</div>;
 }
