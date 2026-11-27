@@ -64,13 +64,13 @@ function localNow(now: Date, timeZone: string) {
   return { date: `${values.year}-${values.month}-${values.day}`, weekday, hour: Number(values.hour) };
 }
 
-function localDateTimeToUtc(date: string, hour: number, timeZone: string) {
-  const target = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)), hour);
+function localDateTimeToUtc(date: string, hour: number, minute: number, timeZone: string) {
+  const target = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)), hour, minute);
   let guess = new Date(target);
   for (let i = 0; i < 2; i += 1) {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' }).formatToParts(guess);
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(guess);
     const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-    const represented = Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day), Number(values.hour));
+    const represented = Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day), Number(values.hour), Number(values.minute));
     guess = new Date(target + (target - represented));
   }
   return guess;
@@ -80,8 +80,8 @@ function addDays(date: string, days: number) {
   const value = new Date(`${date}T00:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10);
 }
 
-export function reminderDueAt(weekStartDate: string, weekStart: number, weekday: number, hour: number, timeZone: string) {
-  return localDateTimeToUtc(addDays(weekStartDate, (weekday - weekStart + 7) % 7), hour, timeZone);
+export function reminderDueAt(weekStartDate: string, weekStart: number, weekday: number, hour: number, timeZone: string, minute = 0) {
+  return localDateTimeToUtc(addDays(weekStartDate, (weekday - weekStart + 7) % 7), hour, minute, timeZone);
 }
 
 // Queues submission-due and review-due reminders that have reached their due time.
@@ -89,7 +89,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
   let queued = 0;
   for (const company of await tx.select().from(companies)) {
     const week = weekStartForDate(localNow(now, company.timezone).date, company.weekStart);
-    const dueSubmitAt = reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, company.timezone);
+    const dueSubmitAt = reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, company.timezone, company.reminderSubmitMinute);
     if (now >= dueSubmitAt) {
       const people = await tx.select({ member: members, email: authUser.email }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, company.id), eq(members.active, true)));
       for (const person of people) {
@@ -100,7 +100,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
     }
     const waiting = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
     for (const sheet of waiting) {
-      if (now < reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone)) continue;
+      if (now < reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone, company.reminderReviewMinute)) continue;
       const reviewer = await reviewerFor(tx, company.id, sheet.memberId); if (!reviewer) continue;
       const [user] = await tx.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1); if (!user) continue;
       const revision = sheet.submittedRevision ?? sheet.revision;

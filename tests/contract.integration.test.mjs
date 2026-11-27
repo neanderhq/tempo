@@ -15,6 +15,7 @@ const timerRoute = await import('../app/api/timer/route.ts');
 const entryRoute = await import('../app/api/time-entries/route.ts');
 const importRoute = await import('../app/api/imports/route.ts');
 const companyRoute = await import('../app/api/company/route.ts');
+const clientRoute = await import('../app/api/clients/route.ts');
 const exportRoute = await import('../app/api/exports/route.ts');
 const sessionRoute = await import('../app/api/sessions/route.ts');
 const meRoute = await import('../app/api/me/route.ts');
@@ -181,7 +182,7 @@ test('an approved week is frozen on every day, including empty days and timer st
   await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { cutoffLockDate: '2026-10-20' } }), 200);
   assert.equal((await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-20', seconds: 600 }), 409)).error, 'The company cutoff locks this date.');
   await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-21', seconds: 600 }), 201);
-  const imported = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: false, idempotencyKey: randomUUID(), csv: `email,date,project,seconds,notes\n${worker.email},2026-10-19,${target.name},1800,Locked` } }), 200);
+  const imported = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: false, idempotencyKey: randomUUID(), csv: `email,date,client,project,seconds,notes\n${worker.email},2026-10-19,Client,${target.name},1800,Locked` } }), 200);
   assert.equal(imported.applied, 0);
   assert.deepEqual(imported.errors, [{ row: 2, error: 'The company cutoff locks this date.' }]);
   assert.equal(await count("SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND work_date='2026-10-19'", [companyId]), 0);
@@ -387,7 +388,7 @@ test('imports are idempotent per key and file, and a re-sent file cannot create 
   const admin = await person(companyId, 'admin');
   const worker = await person(companyId, 'member');
   const target = await project(companyId, [worker.id]);
-  const csv = `email,date,project,seconds,notes\n${worker.email},2026-07-06,${target.name},1800,One\n${worker.email},2026-07-07,${target.name},2400,Two\n`;
+  const csv = `email,date,client,project,seconds,notes\n${worker.email},2026-07-06,Client,${target.name},1800,One\n${worker.email},2026-07-07,Client,${target.name},2400,Two\n`;
   const send = (idempotencyKey, file, dryRun = false) => call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun, idempotencyKey, csv: file } });
   const key = randomUUID();
   const first = await expectStatus(await send(key, csv), 200);
@@ -416,6 +417,46 @@ test('people import dry-run rejects addresses without a Tempo account before app
   const applied = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'people', dryRun: false, idempotencyKey: key, csv } }), 200);
   assert.deepEqual(applied.errors, [{ row: 2, error: 'user account does not exist' }]);
   assert.equal(await count('SELECT count(*)::int AS n FROM members WHERE company_id=$1', [companyId]), 1);
+});
+
+test('project imports preserve task billability and time imports validate assignment, archive, future and locked weeks', async () => {
+  const companyId = await company(); const admin = await person(companyId, 'admin'); const worker = await person(companyId, 'member');
+  const label = `Imported ${randomUUID()}`; const code = `IMP-${randomUUID().slice(0, 8)}`;
+  const created = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'projects', dryRun: false, idempotencyKey: randomUUID(), csv: `client,project,code,task,taskBillable\n${label},Migration work,${code},Research,false` } }), 200);
+  assert.equal(created.applied, 1);
+  const task = (await pool.query('SELECT billable FROM tasks WHERE company_id=$1 AND name=$2', [companyId, 'Research'])).rows[0]; assert.equal(task.billable, false);
+  const projectRow = (await pool.query('SELECT id FROM projects WHERE company_id=$1 AND code=$2', [companyId, code])).rows[0];
+  await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, projectRow.id, worker.id]);
+  const codeMatch = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: true, idempotencyKey: randomUUID(), csv: `email,date,code,seconds\n${worker.email},2026-07-06,${code},120` } }), 200);
+  assert.equal(codeMatch.errors.length, 0);
+  const other = await person(companyId, 'member'); const otherEmail = other.email;
+  const validation = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: true, idempotencyKey: randomUUID(), csv: `email,date,code,seconds\n${otherEmail},2026-07-06,${code},120\n${worker.email},2099-01-01,${code},120` } }), 200);
+  assert.deepEqual(validation.errors.map((item) => item.error), ['The target member requires project membership.', 'Work date cannot be more than one day in the future.']);
+  await pool.query('UPDATE projects SET archived_at=now() WHERE id=$1', [projectRow.id]);
+  const archived = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: true, idempotencyKey: randomUUID(), csv: `email,date,code,seconds\n${worker.email},2026-07-06,${code},120` } }), 200);
+  assert.equal(archived.errors[0].error, 'Archived projects cannot receive new time.');
+});
+
+test('company reminder weekdays and minute-precision times are saved and reminder scheduling uses them', async () => {
+  const companyId = await company(); const admin = await person(companyId, 'admin');
+  const saved = await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { body: { reminderSubmitWeekday: 5, reminderSubmitHour: 16, reminderSubmitMinute: 35, reminderReviewWeekday: 2, reminderReviewHour: 8, reminderReviewMinute: 10 } }), 200);
+  assert.deepEqual([saved.reminderSubmitWeekday, saved.reminderSubmitHour, saved.reminderSubmitMinute, saved.reminderReviewWeekday, saved.reminderReviewHour, saved.reminderReviewMinute], [5, 16, 35, 2, 8, 10]);
+  const { reminderDueAt } = await import('../app/lib/jobs.ts');
+  assert.equal(reminderDueAt('2026-11-23', 1, 5, 16, 'UTC', 35).toISOString(), '2026-11-27T16:35:00.000Z');
+  const invalid = await call(companyRoute.PATCH, admin, '/api/company', { body: { reminderSubmitMinute: 60 } }); assert.equal(invalid.status, 400);
+});
+
+test('clients and projects can be restored after archiving while their existing time history remains', async () => {
+  const companyId = await company(); const admin = await person(companyId, 'admin'); const worker = await person(companyId, 'member'); const target = await project(companyId, [worker.id]);
+  await entry(worker, target.id, '2026-11-03', 900);
+  await expectStatus(await call(clientRoute.PATCH, admin, '/api/clients', { body: { id: target.clientId, archived: true } }), 200);
+  const clientRestored = await expectStatus(await call(clientRoute.PATCH, admin, '/api/clients', { body: { id: target.clientId, archived: false } }), 200);
+  assert.equal(clientRestored.archivedAt, null);
+  const archived = await expectStatus(await call((await import('../app/api/projects/route.ts')).PATCH, admin, '/api/projects', { body: { id: target.id, archived: true } }), 200);
+  assert.ok(archived.archivedAt);
+  const restored = await expectStatus(await call((await import('../app/api/projects/route.ts')).PATCH, admin, '/api/projects', { body: { id: target.id, restore: true } }), 200);
+  assert.equal(restored.archivedAt, null);
+  assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND project_id=$2 AND deleted_at IS NULL', [companyId, target.id]), 1);
 });
 
 test('every API route and method refuses another company: header switching is denied and foreign ids are never reachable', async () => {

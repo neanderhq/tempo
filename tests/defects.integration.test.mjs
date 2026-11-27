@@ -110,7 +110,7 @@ test('D5 imported time invalidates a submitted week, and an approved week refuse
   const target = await project(companyId, [worker.id]);
   await entry(worker, target.id, '2026-11-03', 3600);
   const submitted = await expectStatus(await transition(worker, { action: 'submit', weekStartDate: '2026-11-02' }), 200);
-  const importTime = async (date) => expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: false, idempotencyKey: randomUUID(), csv: `email,date,project,seconds,notes\n${worker.email},${date},${target.name},1800,Imported` } }), 200);
+  const importTime = async (date) => expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: false, idempotencyKey: randomUUID(), csv: `email,date,client,project,seconds,notes\n${worker.email},${date},Client,${target.name},1800,Imported` } }), 200);
   const applied = await importTime('2026-11-04');
   assert.equal(applied.applied, 1);
   assert.deepEqual(applied.errors, []);

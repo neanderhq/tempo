@@ -5,8 +5,8 @@ import { AppShell, Company, ErrorNote, Role, Viewer } from './app-shell';
 import { ApiError, apiRequest, errorMessage, sendJson } from '../lib/client-api';
 
 export type Person = { id: string; userId: string; role: Role; managerId: string | null; teamId: string | null; timezone: string | null; active: boolean; name: string | null; email: string | null };
-type Client = { id: string; name: string };
-type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean; memberIds?: string[] };
+type Client = { id: string; name: string; archivedAt: string | null };
+type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean; archivedAt?: string | null; memberIds?: string[] };
 type Team = { id: string; name: string; managerId: string | null };
 
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -62,7 +62,7 @@ function Settings({ viewer }: { viewer: Viewer }) {
     try {
       const [companyRow, peopleRows, teamRows] = await Promise.all([apiRequest<Company>('/api/company'), loadPeople(), apiRequest<Team[]>('/api/teams')]);
       setCompany(companyRow); setPeople(peopleRows); setTeams(teamRows);
-      if (staff) { const [clientRows, projectRows] = await Promise.all([apiRequest<Client[]>('/api/clients'), apiRequest<Project[]>('/api/projects')]); setClients(clientRows); setProjects(projectRows); }
+      if (staff) { const [clientRows, projectRows] = await Promise.all([apiRequest<Client[]>('/api/clients?archived=true'), apiRequest<Project[]>('/api/projects?archived=true')]); setClients(clientRows); setProjects(projectRows); }
     } catch (caught) { setError(errorMessage(caught, 'Unable to load settings.')); }
   }, [staff]);
 
@@ -73,6 +73,7 @@ function Settings({ viewer }: { viewer: Viewer }) {
     <datalist id="timezones">{timezones.map((zone) => <option key={zone} value={zone} />)}</datalist>
     <div className="settings-grid">
       <Profile viewer={viewer} company={company} />
+      <Sessions />
       <CompanySettings viewer={viewer} company={company} people={people} onSaved={setCompany} />
       {staff && <Projects viewer={viewer} clients={clients} projects={projects} people={people} reload={reload} />}
       {staff && <People viewer={viewer} people={people} teams={teams} reload={reload} />}
@@ -93,15 +94,25 @@ function Profile({ viewer, company }: { viewer: Viewer; company: Company }) {
     <Messages error={action.error} notice={action.notice} /></section>;
 }
 
+function Sessions() {
+  type SessionRow = { id: string; createdAt: string; expiresAt: string; userAgent: string | null };
+  const [items, setItems] = useState<SessionRow[]>([]); const [currentId, setCurrentId] = useState<string | null>(null); const [error, setError] = useState(''); const [busy, setBusy] = useState('');
+  const reload = useCallback(async () => { const data = await apiRequest<{ items: SessionRow[]; currentSessionId: string | null }>('/api/sessions'); setItems(data.items); setCurrentId(data.currentSessionId); }, []);
+  useEffect(() => { const handle = window.setTimeout(() => { void reload().catch((caught) => setError(errorMessage(caught, 'Could not load your sessions.'))); }, 0); return () => window.clearTimeout(handle); }, [reload]);
+  async function revoke(id: string) { setBusy(id); setError(''); try { await sendJson('/api/sessions', 'POST', { sessionId: id }); await reload(); } catch (caught) { setError(errorMessage(caught, 'Could not revoke this session.')); } finally { setBusy(''); } }
+  return <section className="panel"><p className="eyebrow">You</p><h2>Your sessions</h2><ErrorNote message={error} /><div className="entry-list">{items.map((item) => <div className="entry-row wrap" key={item.id}><div className="entry-main"><strong>{item.userAgent || 'Unknown device'}{item.id === currentId ? ' · This device' : ''}</strong><small>Started {new Date(item.createdAt).toLocaleString()} · Expires {new Date(item.expiresAt).toLocaleString()}</small></div>{item.id !== currentId && <button className="quiet-button" disabled={Boolean(busy)} onClick={() => void revoke(item.id)}>{busy === item.id ? 'Revoking…' : 'Revoke'}</button>}</div>)}</div>{!items.length && <p className="muted">No active sessions.</p>}</section>;
+}
+
 function CompanySettings({ viewer, company, people, onSaved }: { viewer: Viewer; company: Company; people: Person[]; onSaved: (company: Company) => void }) {
   const admin = viewer.member.role === 'admin';
-  const [draft, setDraft] = useState({ name: company.name, timezone: company.timezone, weekStart: company.weekStart, cutoffLockDate: company.cutoffLockDate ?? '', fallbackApproverId: company.fallbackApproverId ?? '' });
+  const [draft, setDraft] = useState({ name: company.name, timezone: company.timezone, weekStart: company.weekStart, cutoffLockDate: company.cutoffLockDate ?? '', fallbackApproverId: company.fallbackApproverId ?? '', reminderSubmitWeekday: company.reminderSubmitWeekday, reminderSubmitTime: `${String(company.reminderSubmitHour).padStart(2, '0')}:${String(company.reminderSubmitMinute).padStart(2, '0')}`, reminderReviewWeekday: company.reminderReviewWeekday, reminderReviewTime: `${String(company.reminderReviewHour).padStart(2, '0')}:${String(company.reminderReviewMinute).padStart(2, '0')}` });
   const [loadedId, setLoadedId] = useState(company.id);
-  if (loadedId !== company.id) { setLoadedId(company.id); setDraft({ name: company.name, timezone: company.timezone, weekStart: company.weekStart, cutoffLockDate: company.cutoffLockDate ?? '', fallbackApproverId: company.fallbackApproverId ?? '' }); }
+  if (loadedId !== company.id) { setLoadedId(company.id); setDraft({ name: company.name, timezone: company.timezone, weekStart: company.weekStart, cutoffLockDate: company.cutoffLockDate ?? '', fallbackApproverId: company.fallbackApproverId ?? '', reminderSubmitWeekday: company.reminderSubmitWeekday, reminderSubmitTime: `${String(company.reminderSubmitHour).padStart(2, '0')}:${String(company.reminderSubmitMinute).padStart(2, '0')}`, reminderReviewWeekday: company.reminderReviewWeekday, reminderReviewTime: `${String(company.reminderReviewHour).padStart(2, '0')}:${String(company.reminderReviewMinute).padStart(2, '0')}` }); }
   const action = useAction();
   async function save(event: FormEvent) {
     event.preventDefault();
-    await action.run(async () => onSaved(await sendJson<Company>('/api/company', 'PATCH', { name: draft.name, timezone: draft.timezone, weekStart: draft.weekStart, cutoffLockDate: draft.cutoffLockDate || null, fallbackApproverId: draft.fallbackApproverId || null })), 'Company settings saved.', 'Could not save company settings.');
+    const [submitHour, submitMinute] = draft.reminderSubmitTime.split(':').map(Number); const [reviewHour, reviewMinute] = draft.reminderReviewTime.split(':').map(Number);
+    await action.run(async () => onSaved(await sendJson<Company>('/api/company', 'PATCH', { name: draft.name, timezone: draft.timezone, weekStart: draft.weekStart, cutoffLockDate: draft.cutoffLockDate || null, fallbackApproverId: draft.fallbackApproverId || null, reminderSubmitWeekday: draft.reminderSubmitWeekday, reminderSubmitHour: submitHour, reminderSubmitMinute: submitMinute, reminderReviewWeekday: draft.reminderReviewWeekday, reminderReviewHour: reviewHour, reminderReviewMinute: reviewMinute })), 'Company settings saved.', 'Could not save company settings.');
   }
   if (!admin) return <section className="panel"><p className="eyebrow">Company</p><h2>{company.name}</h2><dl className="facts"><dt>Timezone</dt><dd>{company.timezone}</dd><dt>Week starts</dt><dd>{weekdays[company.weekStart]}</dd><dt>Locked through</dt><dd>{company.cutoffLockDate ?? 'Not locked'}</dd></dl></section>;
   return <section className="panel"><p className="eyebrow">Company</p><h2>Company settings</h2>
@@ -111,6 +122,10 @@ function CompanySettings({ viewer, company, people, onSaved }: { viewer: Viewer;
       <label>Week starts on<select value={draft.weekStart} onChange={(event) => setDraft({ ...draft, weekStart: Number(event.target.value) })}>{weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
       <label>Lock time on or before<input type="date" value={draft.cutoffLockDate} onChange={(event) => setDraft({ ...draft, cutoffLockDate: event.target.value })} /></label>
       <label>Fallback approver<select value={draft.fallbackApproverId} onChange={(event) => setDraft({ ...draft, fallbackApproverId: event.target.value })}><option value="">None (an admin reviews)</option>{people.filter((person) => person.active).map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>
+      <label>Timesheet due reminder day<select value={draft.reminderSubmitWeekday} onChange={(event) => setDraft({ ...draft, reminderSubmitWeekday: Number(event.target.value) })}>{weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
+      <label>Timesheet due reminder time<input type="time" required value={draft.reminderSubmitTime} onChange={(event) => setDraft({ ...draft, reminderSubmitTime: event.target.value })} /></label>
+      <label>Review reminder day<select value={draft.reminderReviewWeekday} onChange={(event) => setDraft({ ...draft, reminderReviewWeekday: Number(event.target.value) })}>{weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
+      <label>Review reminder time<input type="time" required value={draft.reminderReviewTime} onChange={(event) => setDraft({ ...draft, reminderReviewTime: event.target.value })} /></label>
       <button className="outline-button" disabled={action.busy}>Save company settings</button>
     </form>
     <Messages error={action.error} notice={action.notice} /></section>;
@@ -152,11 +167,12 @@ function Projects({ viewer, clients, projects, people, reload }: { viewer: Viewe
     <Messages error={action.error} notice={action.notice} />
     <div className="entry-list">{projects.map((project) => <div className="entry-row wrap" key={project.id}>
       <div className="entry-main"><strong>{project.name} <small className="muted">({project.code})</small></strong><small>{clientById.get(project.clientId) ?? 'Client'} · {project.billableDefault ? 'billable' : 'non-billable'} · {project.memberIds?.length ?? 0} people</small></div>
-      <div className="button-row"><button className="quiet-button" onClick={() => setEditing(editing?.id === project.id ? null : { id: project.id, memberIds: (project.memberIds ?? []).filter((id) => assignable.some((person) => person.id === id)) })}>People</button><button className="quiet-button" disabled={action.busy} onClick={() => void archive(project)}>Archive</button></div>
+      <div className="button-row">{project.archivedAt ? <button className="quiet-button" disabled={action.busy} onClick={() => void action.run(() => sendJson('/api/projects', 'PATCH', { id: project.id, restore: true }), `${project.name} restored.`, 'Could not restore the project.').then(reload)}>Restore</button> : <><button className="quiet-button" onClick={() => setEditing(editing?.id === project.id ? null : { id: project.id, memberIds: (project.memberIds ?? []).filter((id) => assignable.some((person) => person.id === id)) })}>People</button><button className="quiet-button" disabled={action.busy} onClick={() => void archive(project)}>Archive</button></>}</div>
       <ProjectTasks project={project} />
       {editing?.id === project.id && <fieldset className="people-picker"><legend>People who can log time</legend>{assignable.map((person) => <label key={person.id}><input type="checkbox" checked={editing.memberIds.includes(person.id)} onChange={() => setEditing({ ...editing, memberIds: toggle(editing.memberIds, person.id) })} />{personName(person)}</label>)}<button className="outline-button" disabled={action.busy} onClick={() => void savePeople(project)}>Save people</button></fieldset>}
     </div>)}</div>
     {!projects.length && <p className="muted">No projects yet.</p>}
+    <div className="entry-list">{clients.filter((client) => client.archivedAt).map((client) => <div className="entry-row" key={client.id}><div className="entry-main"><strong>{client.name}</strong><small>Archived client</small></div><button className="quiet-button" disabled={action.busy} onClick={() => void action.run(() => sendJson('/api/clients', 'PATCH', { id: client.id, archived: false }), `${client.name} restored.`, 'Could not restore the client.').then(reload)}>Restore</button></div>)}</div>
     <form className="form-grid" onSubmit={addClient}><label>New client<input value={clientName} onChange={(event) => setClientName(event.target.value)} placeholder="Client name" /></label><button className="outline-button" disabled={action.busy || !clientName.trim()}>Add client</button></form>
     <form className="form-grid" onSubmit={addProject} aria-label="New project">
       <label>Project name<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>

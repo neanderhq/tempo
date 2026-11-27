@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { ApiError, apiRequest, companyStorageKey, errorMessage } from '../lib/client-api';
 
 export type Role = 'admin' | 'manager' | 'member';
-export type Company = { id: string; name: string; timezone: string; weekStart: number; cutoffLockDate: string | null; fallbackApproverId: string | null };
+export type Company = { id: string; name: string; timezone: string; weekStart: number; cutoffLockDate: string | null; fallbackApproverId: string | null; reminderSubmitWeekday: number; reminderSubmitHour: number; reminderSubmitMinute: number; reminderReviewWeekday: number; reminderReviewHour: number; reminderReviewMinute: number };
 export type Viewer = { session: { user: { name: string; email: string } }; member: { id: string; role: Role; timezone: string | null }; company: Company };
 type Membership = { company: { id: string; name: string }; membership: { role: Role } };
 type Page = 'timesheet' | 'review' | 'reports' | 'settings' | 'invitations' | 'imports' | 'jobs' | 'audit' | 'backups';

@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
-import { authUser, clients, companies, importBatches, importRows, members, projects, tasks, timeEntries } from '../../db/schema';
+import { authUser, clients, companies, importBatches, importRows, members, projects, tasks, timeEntries, timesheets } from '../../db/schema';
 import { jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 import { assertDailyTotals, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
+import { weekStartForDate } from '../../lib/timesheet-calendar';
+import type { Database } from '../../db';
+import { validateEntryTarget } from '../../lib/time-entry-validation';
 
 type Body = { kind?: 'people' | 'projects' | 'time'; csv?: string; dryRun?: boolean; idempotencyKey?: string };
 function parse(input: string) {
@@ -23,6 +26,26 @@ function parse(input: string) {
 }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
+async function findImportProject(db: Database, companyId: string, row: Record<string, string>) {
+  if (row.code) {
+    const [project] = await db.select().from(projects).where(and(eq(projects.companyId, companyId), eq(projects.code, row.code))).limit(1);
+    if (project) return project;
+  }
+  if (!row.client) return undefined;
+  const [client] = await db.select({ id: clients.id }).from(clients).where(and(eq(clients.companyId, companyId), eq(clients.name, row.client))).limit(1);
+  if (!client) return undefined;
+  const [project] = await db.select().from(projects).where(and(eq(projects.companyId, companyId), eq(projects.clientId, client.id), eq(projects.name, row.project))).limit(1);
+  return project;
+}
+async function timeEligibility(db: Database, companyId: string, member: typeof members.$inferSelect, project: typeof projects.$inferSelect, date: string, company: typeof companies.$inferSelect) {
+  const targetError = await validateEntryTarget(db, companyId, member, project, date, company.timezone, company.cutoffLockDate, true);
+  if (targetError) return targetError.message;
+  const week = weekStartForDate(date, company.weekStart);
+  const [sheet] = await db.select({ state: timesheets.state }).from(timesheets).where(and(eq(timesheets.companyId, companyId), eq(timesheets.memberId, member.id), eq(timesheets.weekStartDate, week))).limit(1);
+  if (sheet?.state === 'approved') return 'The approved week is frozen for all seven days.';
+  return null;
+}
+
 export async function POST(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request); requireRole(actor, ['admin']);
@@ -39,13 +62,13 @@ export async function POST(request: Request) {
       return jsonOk(applied);
     }
     const rows = parse(body.csv); if (rows.length < 2) return jsonError('CSV must contain a header and at least one row.');
-    const header = rows[0].map((v) => v.toLowerCase());
+    const header = rows[0].map((v) => v.toLowerCase() === 'taskbillable' ? 'taskBillable' : v.toLowerCase());
     const values = rows.slice(1).map((row) => Object.fromEntries(header.map((name, i) => [name, row[i] ?? ''])));
     const errors: Array<{ row: number; error: string }> = [];
     for (const [index, row] of values.entries()) {
       if (body.kind === 'people' && !row.email?.includes('@')) errors.push({ row: index + 2, error: 'email is required' });
       if (body.kind === 'projects' && (!row.client || !row.project)) errors.push({ row: index + 2, error: 'client and project are required' });
-      if (body.kind === 'time' && (!row.email || !row.date || !row.seconds || !row.project)) errors.push({ row: index + 2, error: 'email, date, project and seconds are required' });
+      if (body.kind === 'time' && (!row.email || !row.date || !row.seconds || (!row.project && !row.code) || (!row.code && !row.client))) errors.push({ row: index + 2, error: 'email, date, project (with client) or project code, and seconds are required' });
       if (body.kind === 'time' && row.seconds && (!Number.isInteger(Number(row.seconds)) || Number(row.seconds) < 1 || Number(row.seconds) > 86400)) errors.push({ row: index + 2, error: 'seconds must be 1..86400' });
       if (body.kind === 'people') {
         const [user] = await db.select({ id: authUser.id }).from(authUser).where(eq(authUser.email, row.email.toLowerCase())).limit(1);
@@ -58,9 +81,14 @@ export async function POST(request: Request) {
         if (client) { const [duplicate] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.clientId, client.id), eq(projects.name, row.project))).limit(1); if (duplicate) errors.push({ row: index + 2, error: 'client and project already exist' }); }
       }
       if (body.kind === 'time') {
-        const [member] = await db.select({ id: members.id }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, actor.companyId), eq(authUser.email, row.email.toLowerCase()))).limit(1);
-        const [project] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.name, row.project))).limit(1);
+        const [memberRow] = await db.select({ member: members }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, actor.companyId), eq(authUser.email, row.email.toLowerCase()))).limit(1);
+        const member = memberRow?.member;
+        const project = await findImportProject(db, actor.companyId, row);
+        if (!member) errors.push({ row: index + 2, error: 'member does not exist' });
+        if (!project) errors.push({ row: index + 2, error: 'project does not exist' });
         if (member && project) {
+          const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
+          if (company) { const eligibilityError = await timeEligibility(db, actor.companyId, member, project, row.date, company); if (eligibilityError) errors.push({ row: index + 2, error: eligibilityError }); }
           const [task] = row.task ? await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.projectId, project.id), eq(tasks.name, row.task))).limit(1) : [undefined];
           const conditions = [eq(timeEntries.companyId, actor.companyId), eq(timeEntries.memberId, member.id), eq(timeEntries.projectId, project.id), eq(timeEntries.workDate, row.date), eq(timeEntries.seconds, Number(row.seconds)), eq(timeEntries.notes, row.notes || ''), isNull(timeEntries.deletedAt)];
           conditions.push(task ? eq(timeEntries.taskId, task.id) : isNull(timeEntries.taskId));
@@ -106,8 +134,10 @@ async function applyBatch(db: ReturnType<typeof import('../../db').getDatabase>[
           if (rowData.task) { const [task] = await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.companyId, companyId), eq(tasks.projectId, project.id), eq(tasks.name, rowData.task))).limit(1); if (!task) await tx.insert(tasks).values({ companyId, projectId: project.id, name: rowData.task, billable: rowData.taskBillable !== 'false' }); }
         } else {
           const [joined] = await tx.select({ member: members }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, companyId), eq(authUser.email, rowData.email.toLowerCase()))).limit(1);
-          const [project] = await tx.select().from(projects).where(and(eq(projects.companyId, companyId), eq(projects.name, rowData.project))).limit(1);
+          const project = await findImportProject(tx as unknown as Database, companyId, rowData);
           if (!joined?.member || !project) throw new Error('member or project does not exist');
+          const eligibilityError = await timeEligibility(tx as unknown as Database, companyId, joined.member, project, rowData.date, company!);
+          if (eligibilityError) throw new Error(eligibilityError);
           const [task] = rowData.task ? await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.companyId, companyId), eq(tasks.projectId, project.id), eq(tasks.name, rowData.task))).limit(1) : [undefined];
           const locked = await lockMutationWeeks(tx, companyId, joined.member.id, [rowData.date], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
           await assertDailyTotals(tx, companyId, joined.member.id, [{ date: rowData.date, seconds: Number(rowData.seconds) }]);
