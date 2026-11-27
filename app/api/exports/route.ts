@@ -2,7 +2,7 @@ import { and, asc, count, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { getDatabase } from '../../db';
 import * as schema from '../../db/schema';
-import { clients, companies, members, projects, tasks, timeEntries, timesheetRevisions, timesheets } from '../../db/schema';
+import { authUser, clients, companies, members, projects, tasks, timeEntries, timesheetRevisions, timesheets } from '../../db/schema';
 import { jsonError, requireActor, requireRole, runRoute } from '../../lib/api';
 import { visibleMembersPredicate } from '../../lib/visibility';
 
@@ -41,36 +41,37 @@ export async function GET(request: Request) {
 
       if (kind === 'approved') {
         filename = 'tempo-approved-timesheets.csv';
-        header = ['timesheet_id', 'person', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds'];
+        header = ['timesheet_id', 'person', 'email', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds'];
         const approvedRevision = and(eq(timesheets.companyId, actor.companyId), eq(timesheets.id, timesheetRevisions.timesheetId), eq(timesheets.state, 'approved'), eq(timesheetRevisions.revision, timesheets.revision), eq(timesheetRevisions.state, 'approved'));
         const where = and(eq(timesheetRevisions.companyId, actor.companyId), visibility);
         [{ total }] = await tx.select({ total: count() }).from(timesheetRevisions).innerJoin(timesheets, approvedRevision).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timesheets.memberId))).where(where);
         let after: { weekStartDate: string; memberId: string; id: string } | undefined;
         nextBatch = async () => {
-          const rows = await tx.select({ id: timesheets.id, memberId: timesheets.memberId, person: members.userId, weekStartDate: timesheets.weekStartDate, revision: timesheetRevisions.revision, sha256: timesheetRevisions.sha256, snapshot: timesheetRevisions.snapshot, totals: timesheetRevisions.totals })
-            .from(timesheetRevisions).innerJoin(timesheets, approvedRevision).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timesheets.memberId)))
+          const rows = await tx.select({ id: timesheets.id, memberId: timesheets.memberId, person: authUser.name, email: authUser.email, weekStartDate: timesheets.weekStartDate, revision: timesheetRevisions.revision, sha256: timesheetRevisions.sha256, snapshot: timesheetRevisions.snapshot, totals: timesheetRevisions.totals })
+            .from(timesheetRevisions).innerJoin(timesheets, approvedRevision).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timesheets.memberId))).leftJoin(authUser, eq(authUser.id, members.userId))
             .where(and(where, after ? sql`(${timesheets.weekStartDate}, ${timesheets.memberId}, ${timesheets.id}) > (${after.weekStartDate}::date, ${after.memberId}::uuid, ${after.id}::uuid)` : undefined))
             .orderBy(asc(timesheets.weekStartDate), asc(timesheets.memberId), asc(timesheets.id)).limit(BATCH_SIZE);
           after = rows.at(-1);
           return rows.map((r) => {
             const totals = r.totals as { totalSeconds: number; billableSeconds: number };
             seconds += totals.totalSeconds; billableSeconds += totals.billableSeconds;
-            return [r.id, r.person, r.weekStartDate, r.revision, r.sha256, JSON.stringify(r.snapshot), totals.totalSeconds, totals.billableSeconds];
+            return [r.id, r.person ?? '', r.email ?? '', r.weekStartDate, r.revision, r.sha256, JSON.stringify(r.snapshot), totals.totalSeconds, totals.billableSeconds];
           });
         };
-        totalRow = () => ['TOTAL', '', '', '', '', '', seconds, billableSeconds];
+        totalRow = () => ['TOTAL', '', '', '', '', '', '', seconds, billableSeconds];
       } else {
         filename = 'tempo-entries.csv';
-        header = ['entry_id', 'person', 'date', 'project', 'task', 'client', 'billable', 'seconds', 'hours', 'notes', 'timesheet_state', 'revision', 'billable_seconds'];
+        header = ['entry_id', 'person', 'email', 'date', 'project', 'task', 'client', 'billable', 'seconds', 'hours', 'notes', 'timesheet_state', 'revision', 'billable_seconds'];
         const [company] = await tx.select({ weekStart: companies.weekStart }).from(companies).where(eq(companies.id, actor.companyId)).limit(1);
         const entryWeekStart = sql`(${timeEntries.workDate} - ((extract(dow from ${timeEntries.workDate})::int - ${company?.weekStart ?? 0}::int + 7) % 7))`;
         const where = and(eq(timeEntries.companyId, actor.companyId), gte(timeEntries.workDate, from!), lte(timeEntries.workDate, to!), isNull(timeEntries.deletedAt), visibility);
         [{ total }] = await tx.select({ total: count() }).from(timeEntries).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timeEntries.memberId))).where(where);
         let after: { workDate: string; memberId: string; id: string } | undefined;
         nextBatch = async () => {
-          const rows = await tx.select({ id: timeEntries.id, memberId: timeEntries.memberId, person: members.userId, workDate: timeEntries.workDate, project: projects.name, task: tasks.name, client: clients.name, billable: timeEntries.billable, seconds: timeEntries.seconds, notes: timeEntries.notes, state: timesheets.state, revision: timesheets.revision })
+          const rows = await tx.select({ id: timeEntries.id, memberId: timeEntries.memberId, person: authUser.name, email: authUser.email, workDate: timeEntries.workDate, project: projects.name, task: tasks.name, client: clients.name, billable: timeEntries.billable, seconds: timeEntries.seconds, notes: timeEntries.notes, state: timesheets.state, revision: timesheets.revision })
             .from(timeEntries)
             .innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timeEntries.memberId)))
+            .leftJoin(authUser, eq(authUser.id, members.userId))
             .innerJoin(projects, and(eq(projects.companyId, actor.companyId), eq(projects.id, timeEntries.projectId)))
             .innerJoin(clients, and(eq(clients.companyId, actor.companyId), eq(clients.id, projects.clientId)))
             .leftJoin(tasks, and(eq(tasks.companyId, actor.companyId), eq(tasks.id, timeEntries.taskId)))
@@ -81,10 +82,10 @@ export async function GET(request: Request) {
           return rows.map((r) => {
             const billable = r.billable ? r.seconds : 0;
             seconds += r.seconds; billableSeconds += billable;
-            return [r.id, r.person, r.workDate, r.project, r.task ?? '', r.client, r.billable, r.seconds, hours(r.seconds), r.notes, r.state ?? 'draft', r.revision ?? 1, billable];
+            return [r.id, r.person ?? '', r.email ?? '', r.workDate, r.project, r.task ?? '', r.client, r.billable, r.seconds, hours(r.seconds), r.notes, r.state ?? 'draft', r.revision ?? 1, billable];
           });
         };
-        totalRow = () => ['TOTAL', '', '', '', '', '', '', seconds, hours(seconds), '', '', '', billableSeconds];
+        totalRow = () => ['TOTAL', '', '', '', '', '', '', '', seconds, hours(seconds), '', '', '', billableSeconds];
       }
 
       const encoder = new TextEncoder();

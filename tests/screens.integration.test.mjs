@@ -55,3 +55,32 @@ test('people lists, reports and projects name people and show assignments to adm
   const own = await get(projectRoute.GET, member, '/api/projects');
   assert.equal(own.find((item) => item.id === alpha.id).memberIds, undefined);
 });
+
+test('tasks can be created for a project and appear as a by-task report row', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const member = await person(companyId, 'member');
+  const projectRow = await project(companyId, [member.id]);
+  const taskRoute = await import('../app/api/tasks/route.ts');
+  const task = await expectStatus(await call(taskRoute.POST, admin, '/api/tasks', { body: { projectId: projectRow.id, name: 'Review' } }), 201);
+  const entryRoute = await import('../app/api/time-entries/route.ts');
+  await expectStatus(await call(entryRoute.POST, member, '/api/time-entries', { body: { projectId: projectRow.id, taskId: task.id, workDate: '2026-10-06', duration: '1:00' } }), 201);
+  const reports = await get(reportRoute.GET, admin, '/api/reports?from=2026-10-01&to=2026-10-31');
+  assert.deepEqual(reports.byTask.map((row) => [row.name, Number(row.seconds)]), [['Review', 3600]]);
+  assert.equal((await get(taskRoute.GET, admin, `/api/tasks?projectId=${projectRow.id}`)).find((row) => row.id === task.id).name, 'Review');
+});
+
+test('withdrawing a submitted week is explicit, advances the revision, and records an audit event', async () => {
+  const companyId = await company();
+  const member = await person(companyId, 'member');
+  const submitted = await expectStatus(await post(member, { action: 'submit', weekStartDate: '2026-10-05' }), 200);
+  const withdrawn = await expectStatus(await post(member, { action: 'withdraw', weekStartDate: '2026-10-05', expectedVersion: submitted.version }), 200);
+  assert.equal(withdrawn.state, 'draft');
+  assert.equal(withdrawn.revision, submitted.revision + 1);
+  const audit = await import('../app/api/audit/route.ts');
+  const events = await get(audit.GET, await person(companyId, 'admin'), '/api/audit');
+  const row = events.find((event) => event.action === 'withdraw' && event.subject === submitted.id);
+  assert.equal(row.entityType, 'Timesheet');
+  assert.match(row.summary, /Withdrew week of 5 Oct, revision 2/);
+  assert.equal(row.actorName, 'member person');
+});

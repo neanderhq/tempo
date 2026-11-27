@@ -4,7 +4,7 @@ import type { Database } from '../../db';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 import { audit, companyFor, conflictResponse, lockTimesheet, recordRevision, reviewerFor, snapshotForWeek, weekStartForDate } from '../../lib/timesheet';
 
-type Body = { action?: 'submit' | 'return' | 'resubmit' | 'approve' | 'reopen'; memberId?: string; weekStartDate?: string; workDate?: string; comment?: string; reason?: string; expectedVersion?: number; clientInput?: unknown };
+type Body = { action?: 'submit' | 'return' | 'resubmit' | 'approve' | 'reopen' | 'withdraw'; memberId?: string; weekStartDate?: string; workDate?: string; comment?: string; reason?: string; expectedVersion?: number; clientInput?: unknown };
 
 async function accessibleMember(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true)));
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
     const { db, actor } = await requireActor(request);
     const body = await readJson<Body>(request);
     if (!body.action) return jsonError('Action is required.');
-    if (['approve', 'return', 'reopen'].includes(body.action) && (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1)) return jsonError('expectedVersion is required.');
+    if (['approve', 'return', 'reopen', 'withdraw'].includes(body.action) && (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1)) return jsonError('expectedVersion is required.');
     const member = await accessibleMember(db, actor, body.memberId ?? actor.memberId);
     const company = await companyFor(db, actor.companyId);
     const week = weekStartForDate(body.weekStartDate ?? body.workDate ?? new Date().toISOString().slice(0, 10), company.weekStart);
@@ -79,6 +79,14 @@ export async function POST(request: Request) {
         const [updated] = await tx.update(timesheets).set({ state: 'draft', revision: current.revision + 1, submittedAt: null, submittedRevision: null, reviewerId: null, reviewedAt: null, version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
         await recordRevision(tx, updated, actor.memberId, body.reason.trim());
         await audit(tx, actor.companyId, actor.memberId, 'reopen', current.id, { reason: body.reason.trim(), revision: updated.revision });
+        return updated;
+      }
+      if (body.action === 'withdraw') {
+        if (member.id !== actor.memberId) throw new Response('Only the person who submitted this week can withdraw it.', { status: 403 });
+        if (current.state !== 'submitted') return conflictResponse('Only submitted timesheets can be withdrawn.', current, body.clientInput);
+        const [updated] = await tx.update(timesheets).set({ state: 'draft', revision: current.revision + 1, submittedAt: null, submittedRevision: null, reviewerId: null, reviewedAt: null, version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
+        await recordRevision(tx, updated, actor.memberId, 'withdrawn');
+        await audit(tx, actor.companyId, actor.memberId, 'withdraw', current.id, { weekStartDate: week, revision: updated.revision });
         return updated;
       }
       return jsonError('Unknown action.');

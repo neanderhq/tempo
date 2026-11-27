@@ -6,6 +6,7 @@ import { ApiError, apiRequest, errorMessage, sendJson } from '../lib/client-api'
 
 type Bucket = 'submitted' | 'changes_requested' | 'approved' | 'missing';
 type Item = { timesheet: { id: string | null; memberId: string; weekStartDate: string; state: string; version?: number }; person: { name: string | null; email: string | null }; totals?: { totalSeconds: number; billableSeconds: number } };
+type Option = { id: string; name: string };
 type Queue = { items: Item[]; total: number; page: number; pageSize: number; hasMore: boolean; counts: Record<Bucket, number> };
 
 const tabs: { id: Bucket; label: string }[] = [{ id: 'submitted', label: 'Waiting for review' }, { id: 'changes_requested', label: 'Returned' }, { id: 'approved', label: 'Approved' }, { id: 'missing', label: 'Missing' }];
@@ -18,6 +19,8 @@ function Review({ viewer }: { viewer: Viewer }) {
   const [bucket, setBucket] = useState<Bucket>('submitted');
   const [page, setPage] = useState(1);
   const [range, setRange] = useState({ from: '', to: '' });
+  const [filters, setFilters] = useState({ memberId: '', teamId: '', projectId: '', clientId: '' });
+  const [options, setOptions] = useState({ people: [] as Option[], teams: [] as Option[], projects: [] as Option[], clients: [] as Option[] });
   const [queue, setQueue] = useState<Queue | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -25,13 +28,16 @@ function Review({ viewer }: { viewer: Viewer }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<string | null>(null);
 
+  useEffect(() => { Promise.all([apiRequest<{items: Option[]}>('/api/members?pageSize=100'), apiRequest<Option[]>('/api/teams'), apiRequest<Option[]>('/api/projects'), apiRequest<Option[]>('/api/clients')]).then(([p,t,r,c]) => setOptions({ people:p.items, teams:t, projects:r, clients:c })).catch((caught) => setError(errorMessage(caught, 'Unable to load review filters.'))); }, []);
+
   const load = useCallback(async () => {
     const query = new URLSearchParams({ state: bucket, page: String(page), pageSize: '25' });
     if (range.from) query.set('from', range.from);
     if (range.to) query.set('to', range.to);
+    for (const [key,value] of Object.entries(filters)) if (value) query.set(key, value);
     try { setQueue(await apiRequest<Queue>(`/api/review?${query}`)); }
     catch (caught) { setError(errorMessage(caught, 'Unable to load the review queue.')); }
-  }, [bucket, page, range]);
+  }, [bucket, page, range, filters]);
 
   useEffect(() => { const handle = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(handle); }, [load]);
 
@@ -59,7 +65,7 @@ function Review({ viewer }: { viewer: Viewer }) {
     <ErrorNote message={error} />
     <section className="panel">
       <div className="tabs" role="tablist">{tabs.map((tab) => <button key={tab.id} role="tab" aria-selected={bucket === tab.id} className={bucket === tab.id ? 'tab active' : 'tab'} onClick={() => { setBucket(tab.id); setPage(1); setOpen(null); }}>{tab.label} <span className="count">{queue?.counts[tab.id] ?? 0}</span></button>)}</div>
-      <div className="filter-row"><label>From<input type="date" value={range.from} onChange={(event) => { setRange({ ...range, from: event.target.value }); setPage(1); }} /></label><label>To<input type="date" value={range.to} onChange={(event) => { setRange({ ...range, to: event.target.value }); setPage(1); }} /></label></div>
+      <div className="filter-row"><label>Person<select value={filters.memberId} onChange={(e)=>{setFilters({...filters,memberId:e.target.value});setPage(1)}}><option value="">All people</option>{options.people.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label>Team<select value={filters.teamId} onChange={(e)=>{setFilters({...filters,teamId:e.target.value});setPage(1)}}><option value="">All teams</option>{options.teams.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label>Project<select value={filters.projectId} onChange={(e)=>{setFilters({...filters,projectId:e.target.value});setPage(1)}}><option value="">All projects</option>{options.projects.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label>Client<select value={filters.clientId} onChange={(e)=>{setFilters({...filters,clientId:e.target.value});setPage(1)}}><option value="">All clients</option>{options.clients.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label>From<input type="date" value={range.from} onChange={(event) => { setRange({ ...range, from: event.target.value }); setPage(1); }} /></label><label>To<input type="date" value={range.to} onChange={(event) => { setRange({ ...range, to: event.target.value }); setPage(1); }} /></label></div>
       <div className="entry-list">{queue?.items.map((item) => {
         const key = item.timesheet.id ?? `${item.timesheet.memberId}:${item.timesheet.weekStartDate}`;
         const self = item.timesheet.memberId === viewer.member.id;

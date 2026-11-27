@@ -130,7 +130,7 @@ test('D5 imported time invalidates a submitted week, and an approved week refuse
   // The approved export TOTAL row equals the database sums for the approved week.
   const lines = (await exportText(await call(exportRoute.GET, admin, '/api/exports?kind=approved', { method: 'GET' }))).split('\r\n').filter(Boolean);
   const totals = await dbTotals(companyId, '2026-11-09', '2026-11-15', [worker.id]);
-  assert.equal(lines.at(-1), `"TOTAL","","","","","","${totals.seconds}","${totals.billable}"`);
+  assert.equal(lines.at(-1), `"TOTAL","","","","","","","${totals.seconds}","${totals.billable}"`);
   assert.deepEqual([totals.seconds, totals.billable], [3600, 1200]);
 });
 
@@ -281,19 +281,21 @@ test('D11 the entries export streams every row from one snapshot, appends exact 
   // A row written after the export began is not part of its snapshot, even though it sorts into the second batch.
   await entry(worker, projectId, '2026-12-30', 999);
   const rows = entryCsv(await exportText(response));
-  assert.equal(rows[0][0], 'entry_id');
+  assert.deepEqual(rows[0].slice(0, 4), ['entry_id', 'person', 'email', 'date']);
+  assert.equal(rows[1][1], 'member person');
+  assert.equal(rows[1][2], worker.email);
   const data = rows.slice(1, -1);
   const total = rows.at(-1);
   assert.equal(data.length, expected.rows);
   assert.equal(new Set(data.map((row) => row[0])).size, expected.rows);
   assert.equal(total[0], 'TOTAL');
-  assert.equal(Number(total[7]), expected.seconds);
-  assert.equal(Number(total[12]), expected.billable);
-  assert.equal(data.reduce((sum, row) => sum + Number(row[7]), 0), expected.seconds);
-  assert.equal(data.reduce((sum, row) => sum + Number(row[12]), 0), expected.billable);
+  assert.equal(Number(total[8]), expected.seconds);
+  assert.equal(Number(total[13]), expected.billable);
+  assert.equal(data.reduce((sum, row) => sum + Number(row[8]), 0), expected.seconds);
+  assert.equal(data.reduce((sum, row) => sum + Number(row[13]), 0), expected.billable);
 
   const after = await dbTotals(companyId, '2026-01-01', '2026-12-31');
-  assert.equal(Number(entryCsv(await exportText(await call(exportRoute.GET, admin, range, { method: 'GET' }))).at(-1)[7]), after.seconds);
+  assert.equal(Number(entryCsv(await exportText(await call(exportRoute.GET, admin, range, { method: 'GET' }))).at(-1)[8]), after.seconds);
 
   // Cancelling a download part-way rolls back and releases the database connection.
   const cancelled = await call(exportRoute.GET, admin, range, { method: 'GET' });
@@ -333,9 +335,10 @@ test('D12 reports and exports apply the same visibility to admins, managers and 
     const report = await expectStatus(await call(reportRoute.GET, actor, '/api/reports?from=2026-11-01&to=2026-11-30', { method: 'GET' }), 200);
     const rows = entryCsv(await exportText(await call(exportRoute.GET, actor, '/api/exports?kind=entries&from=2026-11-01&to=2026-11-30', { method: 'GET' })));
     const expected = await dbTotals(companyId, '2026-11-01', '2026-11-30', visible.map((member) => member.id));
-    assert.deepEqual(new Set(rows.slice(1, -1).map((row) => row[1])), new Set(visible.map((member) => member.userId)));
+    const expectedNames = (await pool.query(`SELECT u.name FROM members m JOIN "user" u ON u.id=m.user_id WHERE m.company_id=$1 AND m.id=ANY($2::uuid[])`, [companyId, visible.map((member) => member.id)])).rows.map((row) => row.name);
+    assert.deepEqual(new Set(rows.slice(1, -1).map((row) => row[1])), new Set(expectedNames));
     assert.deepEqual(report.totals, { seconds: expected.seconds, billableSeconds: expected.billable });
-    assert.deepEqual([Number(rows.at(-1)[7]), Number(rows.at(-1)[12])], [expected.seconds, expected.billable]);
+    assert.deepEqual([Number(rows.at(-1)[8]), Number(rows.at(-1)[13])], [expected.seconds, expected.billable]);
   }
 });
 
