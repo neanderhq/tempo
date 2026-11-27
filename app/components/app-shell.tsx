@@ -9,7 +9,7 @@ export type Role = 'admin' | 'manager' | 'member';
 export type Company = { id: string; name: string; timezone: string; weekStart: number; cutoffLockDate: string | null; fallbackApproverId: string | null };
 export type Viewer = { session: { user: { name: string; email: string } }; member: { id: string; role: Role; timezone: string | null }; company: Company };
 type Membership = { company: { id: string; name: string }; membership: { role: Role } };
-type Page = 'timesheet' | 'review' | 'reports' | 'settings' | 'invitations' | 'jobs' | 'audit' | 'backups';
+type Page = 'timesheet' | 'review' | 'reports' | 'settings' | 'invitations' | 'imports' | 'jobs' | 'audit' | 'backups';
 
 export const canReview = (viewer: Viewer) => viewer.member.role !== 'member' || viewer.company.fallbackApproverId === viewer.member.id;
 
@@ -30,6 +30,7 @@ const pages: { id: Page; href: string; icon: string; label: string; show: (viewe
   { id: 'review', href: '/review', icon: '✓', label: 'Review', show: canReview },
   { id: 'reports', href: '/reports', icon: '▤', label: 'Reports', show: () => true },
   { id: 'invitations', href: '/invitations', icon: '+', label: 'Invitations', show: (viewer) => viewer.member.role !== 'member' },
+  { id: 'imports', href: '/imports', icon: '⇧', label: 'Import', show: (viewer) => viewer.member.role === 'admin' },
   { id: 'settings', href: '/settings', icon: '⚙', label: 'Settings', show: () => true },
   { id: 'jobs', href: '/jobs', icon: '✉', label: 'Email & jobs', show: (viewer) => viewer.member.role === 'admin' },
   { id: 'audit', href: '/audit', icon: '≡', label: 'Audit log', show: (viewer) => viewer.member.role === 'admin' },
