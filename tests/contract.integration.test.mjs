@@ -462,6 +462,48 @@ test('clients and projects can be restored after archiving while their existing 
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND project_id=$2 AND deleted_at IS NULL', [companyId, target.id]), 1);
 });
 
+test('invitation responses omit company and token hashes while managers only see their invitations', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const otherManager = await person(companyId, 'manager');
+  const member = await person(companyId, 'member');
+  const create = (actor, email, managerId) => call(invitationRoute.POST, actor, '/api/invitations', { body: { email, ...(managerId ? { managerId } : {}) } });
+  const managerInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, manager.id), 201);
+  const otherManagerInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, otherManager.id), 201);
+  const adminInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, null), 201);
+  const ownManagerCreate = await expectStatus(await create(manager, `${randomUUID()}@tempo.test`), 201);
+  const otherCompanyId = await company();
+  const otherCompanyAdmin = await person(otherCompanyId, 'admin');
+  const foreignInvite = await expectStatus(await create(otherCompanyAdmin, `${randomUUID()}@tempo.test`), 201);
+
+  for (const created of [managerInvite, otherManagerInvite, adminInvite, ownManagerCreate, foreignInvite]) {
+    assert.ok(created.token);
+    assert.equal(created.acceptPath, `/invite/${created.token}`);
+    assert.equal(Object.hasOwn(created.invitation, 'companyId'), false);
+    assert.equal(Object.hasOwn(created.invitation, 'tokenHash'), false);
+    assert.equal(Object.hasOwn(created.invitation, 'token_hash'), false);
+  }
+
+  const adminList = await expectStatus(await call(invitationRoute.GET, admin, '/api/invitations', { method: 'GET' }), 200);
+  assert.equal(adminList.length, 4);
+  assert.ok(adminList.some((invite) => invite.id === managerInvite.invitation.id));
+  assert.ok(adminList.some((invite) => invite.id === otherManagerInvite.invitation.id));
+  assert.ok(adminList.some((invite) => invite.id === adminInvite.invitation.id));
+  assert.ok(adminList.some((invite) => invite.id === ownManagerCreate.invitation.id));
+
+  const managerList = await expectStatus(await call(invitationRoute.GET, manager, '/api/invitations', { method: 'GET' }), 200);
+  assert.deepEqual(managerList.map((invite) => invite.id).sort(), [managerInvite.invitation.id, ownManagerCreate.invitation.id].sort());
+  assert.ok(managerList.every((invite) => invite.managerId === manager.id));
+  for (const invite of [...adminList, ...managerList]) {
+    assert.equal(Object.hasOwn(invite, 'companyId'), false);
+    assert.equal(Object.hasOwn(invite, 'tokenHash'), false);
+    assert.equal(Object.hasOwn(invite, 'token_hash'), false);
+  }
+  assert.ok(!managerList.some((invite) => [otherManagerInvite.invitation.id, adminInvite.invitation.id, foreignInvite.invitation.id].includes(invite.id)));
+  await expectStatus(await call(invitationRoute.GET, member, '/api/invitations', { method: 'GET' }), 403);
+});
+
 test('every API route and method refuses another company: header switching is denied and foreign ids are never reachable', async () => {
   // Company B holds the records an attacker from company A tries to reach.
   const bCompany = await company({ name: `Bravo ${randomUUID()}` });
