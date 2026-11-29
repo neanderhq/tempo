@@ -16,10 +16,38 @@ const companyRoute = await import('../app/api/company/route.ts');
 const memberRoute = await import('../app/api/members/route.ts');
 const exportRoute = await import('../app/api/exports/route.ts');
 const reportRoute = await import('../app/api/reports/route.ts');
+const meRoute = await import('../app/api/me/route.ts');
 
 const getSheet = (viewer, memberId, week) => call(timesheetRoute.GET, viewer, `/api/timesheets?memberId=${memberId}&weekStartDate=${week}`, { method: 'GET' });
 const transition = (actor, body) => call(timesheetRoute.POST, actor, '/api/timesheets', { body });
 const queue = async (actor, query = 'state=submitted') => expectStatus(await call(reviewRoute.GET, actor, `/api/review?${query}`, { method: 'GET' }), 200);
+
+test('T9 users can edit only their own trimmed display name and live views use it without changing saved snapshots', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const other = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [admin.id]);
+  await entry(admin, projectId, '2026-11-03', 3600);
+  await expectStatus(await transition(admin, { action: 'submit', weekStartDate: '2026-11-02' }), 200);
+  const before = await pool.query('SELECT count(*)::int AS n FROM timesheet_revisions WHERE company_id=$1', [companyId]);
+  assert.equal((await expectStatus(await call(meRoute.PATCH, admin, '/api/me', { body: { name: '  Ibrahim Abdelrahman  ', id: other.id } }), 200)).name, 'Ibrahim Abdelrahman');
+  assert.equal((await expectStatus(await call(meRoute.GET, admin, '/api/me', { method: 'GET' }), 200)).session.user.name, 'Ibrahim Abdelrahman');
+  const reports = await expectStatus(await call(reportRoute.GET, admin, '/api/reports?from=2026-11-03&to=2026-11-03', { method: 'GET' }), 200);
+  assert.ok(reports.byPerson.some((row) => row.name === 'Ibrahim Abdelrahman'));
+  const people = await expectStatus(await call(memberRoute.GET, admin, '/api/members?page=1&pageSize=100', { method: 'GET' }), 200);
+  assert.ok(people.items.some((row) => row.id === admin.id && row.name === 'Ibrahim Abdelrahman'));
+  const reviews = await queue(admin, 'state=submitted');
+  assert.ok(reviews.items.some((row) => row.member.id === admin.id && row.person.name === 'Ibrahim Abdelrahman'));
+  const csv = entryCsv(await exportText(await call(exportRoute.GET, admin, '/api/exports?kind=entries&from=2026-11-03&to=2026-11-03', { method: 'GET' })));
+  assert.ok(csv.some((row) => row[1] === 'Ibrahim Abdelrahman'));
+  assert.equal(before.rows[0].n, (await pool.query('SELECT count(*)::int AS n FROM timesheet_revisions WHERE company_id=$1', [companyId])).rows[0].n);
+  assert.equal((await pool.query('SELECT name FROM "user" WHERE id=$1', [other.userId])).rows[0].name, 'member person');
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND actor_id=$2 AND action='member_name_updated' AND details->>'name'='Ibrahim Abdelrahman'", [companyId, admin.id])).rows[0].n, 1);
+  const crossOrigin = await call(meRoute.PATCH, admin, '/api/me', { body: { name: 'forbidden' }, headers: { origin: 'https://attacker.example' } });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await pool.query('SELECT name FROM "user" WHERE id=$1', [admin.userId])).rows[0].name, 'Ibrahim Abdelrahman');
+  for (const name of ['', ' '.repeat(3), 'x'.repeat(121)]) await expectStatus(await call(meRoute.PATCH, admin, '/api/me', { body: { name } }), 400);
+});
 
 test('D2 the fallback approver opens, queues and approves timesheets once the assigned manager is inactive', async () => {
   const companyId = await company();

@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard, ErrorNote } from './app-shell';
 import { ApiError, apiRequest, errorMessage } from '../lib/client-api';
+import { passwordResetRequestPath } from '../lib/auth-paths';
 
 // Only same-site paths are followed after sign-in, never another origin.
 function nextPath() {
@@ -32,10 +33,14 @@ export default function LoginView() {
         setMessage('Signed in. Taking you to Tempo…');
         router.push(nextPath());
       } else {
-        await apiRequest('/api/auth/forget-password', { method: 'POST', body: JSON.stringify({ email, redirectTo: '/reset-password' }) });
+        await apiRequest(passwordResetRequestPath, { method: 'POST', body: JSON.stringify({ email, redirectTo: '/reset-password' }) });
         setMessage('If the address exists, a reset link is on its way.');
       }
-    } catch (caught) { setError(caught instanceof ApiError && caught.status === 401 ? 'That email and password do not match an account. Check them and try again.' : errorMessage(caught, 'That request could not be completed.')); }
+    } catch (caught) {
+      setError(caught instanceof ApiError && caught.status === 401 ? 'That email and password do not match an account. Check them and try again.'
+        : mode === 'reset' && caught instanceof ApiError && caught.status === 429 ? 'Too many password reset requests. Wait a minute, then try again.'
+          : errorMessage(caught, 'That request could not be completed.'));
+    }
     finally { setBusy(false); }
   }
 

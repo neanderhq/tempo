@@ -67,6 +67,7 @@ function Settings({ viewer }: { viewer: Viewer }) {
   }, [staff]);
 
   useEffect(() => { const handle = window.setTimeout(() => { void reload(); }, 0); return () => window.clearTimeout(handle); }, [reload]);
+  useEffect(() => { window.addEventListener('tempo:viewer-updated', reload); return () => window.removeEventListener('tempo:viewer-updated', reload); }, [reload]);
 
   return <>
     <ErrorNote message={error} />
@@ -84,12 +85,21 @@ function Settings({ viewer }: { viewer: Viewer }) {
 
 function Profile({ viewer, company }: { viewer: Viewer; company: Company }) {
   const [timezone, setTimezone] = useState(viewer.member.timezone ?? '');
+  const [name, setName] = useState(viewer.session.user.name);
   const action = useAction();
+  const nameAction = useAction();
   async function save(event: FormEvent) {
     event.preventDefault();
     await action.run(() => sendJson('/api/members', 'PATCH', { id: viewer.member.id, timezone: timezone.trim() || null }), 'Your timezone is saved.', 'Could not save your timezone.');
   }
+  async function saveName(event: FormEvent) {
+    event.preventDefault();
+    const trimmedName = name.trim();
+    const saved = await nameAction.run(() => sendJson<{ name: string }>('/api/me', 'PATCH', { name: trimmedName }), 'Your name is saved.', 'Could not save your name.');
+    if (saved) { setName(trimmedName); window.dispatchEvent(new Event('tempo:viewer-updated')); }
+  }
   return <section className="panel"><p className="eyebrow">You</p><h2>{viewer.session.user.name}</h2><p className="muted">{viewer.session.user.email} · {viewer.member.role}</p>
+    <form className="form-grid" onSubmit={saveName}><label>Your name<input required minLength={1} maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label><button className="outline-button" disabled={nameAction.busy}>Save name</button><Messages error={nameAction.error} notice={nameAction.notice} /></form>
     <form className="form-grid" onSubmit={save}><label>Your timezone<input list="timezones" value={timezone} onChange={(event) => setTimezone(event.target.value)} placeholder={`Company default (${company.timezone})`} /></label><button className="outline-button" disabled={action.busy}>Save timezone</button></form>
     <Messages error={action.error} notice={action.notice} /></section>;
 }

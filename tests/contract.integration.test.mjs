@@ -20,6 +20,9 @@ const exportRoute = await import('../app/api/exports/route.ts');
 const sessionRoute = await import('../app/api/sessions/route.ts');
 const meRoute = await import('../app/api/me/route.ts');
 const invitationRoute = await import('../app/api/invitations/route.ts');
+const authHttp = await import('../app/api/auth/[...all]/route.ts');
+const { passwordResetRequestPath } = await import('../app/lib/auth-paths.ts');
+const { unseal } = await import('../app/lib/jobs.ts');
 
 const transition = (actor, body) => call(timesheetRoute.POST, actor, '/api/timesheets', { body });
 const submit = async (actor, weekStartDate, action = 'submit') => expectStatus(await transition(actor, { action, weekStartDate }), 200);
@@ -532,6 +535,7 @@ test('every API route and method refuses another company: header switching is de
     // The scheduler tick takes only the Bearer JOB_TICK_SECRET; a signed-in admin is not enough.
     'POST /api/jobs/tick': [{ path: '/api/jobs/tick', expect: [401] }],
     'GET /api/me': [{ path: '/api/me' }],
+    'PATCH /api/me': [{ path: '/api/me', body: { name: '  ' }, expect: [400] }],
     'GET /api/members': [{ path: '/api/members' }],
     'PATCH /api/members': [
       { path: '/api/members', body: { id: bWorker.id, role: 'admin' }, expect: [404] },
@@ -690,6 +694,134 @@ test('password reset accepts a live token once, rejects expired and reused token
   await assert.rejects(auth.api.resetPassword({ body: { token: expiredToken, newPassword } }));
   await expectStatus(await call(meRoute.GET, actor, '/api/me', { method: 'GET' }), 401);
   await auth.api.signInEmail({ body: { email, password: newPassword } });
+});
+
+test('password reset HTTP request queues a public reset link and completes the reset flow', async () => {
+  const companyId = await company();
+  const email = `${randomUUID()}@tempo.test`;
+  const oldPassword = `Old-${randomUUID()}-password`;
+  const signUp = await auth.api.signUpEmail({ body: { email, password: oldPassword, name: 'HTTP reset owner' }, returnHeaders: true });
+  const userId = signUp.response.user.id;
+  trackUser(userId);
+  await pool.query("INSERT INTO members (company_id, user_id, role) VALUES ($1, $2, 'member')", [companyId, userId]);
+  const sessionCookies = [signUp.headers.getSetCookie().find((value) => value.startsWith('tempo.session_token=')).split(';')[0], (await auth.api.signInEmail({ body: { email, password: oldPassword }, returnHeaders: true })).headers.getSetCookie().find((value) => value.startsWith('tempo.session_token=')).split(';')[0]];
+  const publicOrigin = new URL(process.env.BETTER_AUTH_URL ?? process.env.APP_ORIGIN ?? 'http://localhost:3000').origin;
+  const request = (path, body) => authHttp.POST(new Request(`${publicOrigin}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: publicOrigin }, body: JSON.stringify(body) }));
+  const resetPath = passwordResetRequestPath;
+  assert.equal(resetPath, '/api/auth/request-password-reset');
+  const known = await request(resetPath, { email, redirectTo: '/reset-password' });
+  assert.equal(known.status, 200, await known.clone().text());
+  const knownBody = await known.json();
+  const unknown = await request(resetPath, { email: `${randomUUID()}@tempo.test`, redirectTo: '/reset-password' });
+  assert.equal(unknown.status, 200, await unknown.clone().text());
+  assert.equal((await unknown.json()).message, knownBody.message);
+
+  const jobs = (await pool.query("SELECT kind, payload FROM delivery_jobs WHERE kind='password_reset' AND payload IS NOT NULL ORDER BY created_at DESC LIMIT 1")).rows;
+  assert.equal(jobs.length, 1);
+  const delivery = unseal(jobs[0].payload);
+  assert.equal(delivery.to, email);
+  const emailedLink = new URL(delivery.link);
+  assert.equal(emailedLink.origin, publicOrigin);
+  assert.match(emailedLink.pathname, /^\/api\/auth\/reset-password\//);
+  const landed = await authHttp.GET(new Request(delivery.link, { redirect: 'manual' }));
+  assert.equal(landed.status, 302);
+  const landing = new URL(landed.headers.get('location'));
+  assert.equal(landing.origin, publicOrigin);
+  assert.equal(landing.pathname, '/reset-password');
+  const token = landing.searchParams.get('token');
+  assert.ok(token);
+
+  const nextPassword = `New-${randomUUID()}-password`;
+  const changed = await request('/api/auth/reset-password', { token, newPassword: nextPassword });
+  assert.equal(changed.status, 200, await changed.clone().text());
+  await assert.rejects(auth.api.resetPassword({ body: { token, newPassword: `Replay-${randomUUID()}-password` } }));
+  for (const cookie of sessionCookies) {
+    const response = await authHttp.GET(new Request(`${publicOrigin}/api/auth/get-session`, { headers: { cookie } }));
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'null');
+  }
+  await assert.rejects(auth.api.signInEmail({ body: { email, password: oldPassword } }));
+  await auth.api.signInEmail({ body: { email, password: nextPassword } });
+
+  const expiredToken = randomUUID();
+  await pool.query('INSERT INTO verification (id, identifier, value, expires_at) VALUES ($1,$2,$3,$4)', [randomUUID(), `reset-password:${expiredToken}`, userId, new Date(0)]);
+  const expired = await request('/api/auth/reset-password', { token: expiredToken, newPassword: `Expired-${randomUUID()}-password` });
+  assert.ok(expired.status >= 400, await expired.text());
+  assert.equal(await count("SELECT count(*)::int AS n FROM delivery_jobs WHERE kind='password_reset'", []), 1);
+});
+
+test('timer start and stop require explicit confirmation before withdrawing a submitted week', async () => {
+  const companyId = await company({ timezone: 'UTC', weekStart: 1 });
+  const worker = await person(companyId, 'member');
+  const workProject = await project(companyId, [worker.id]);
+  const today = new Date().toISOString().slice(0, 10);
+  const weekStart = new Date(`${today}T00:00:00Z`);
+  weekStart.setUTCDate(weekStart.getUTCDate() - ((weekStart.getUTCDay() + 6) % 7));
+  const startDate = weekStart.toISOString().slice(0, 10);
+  await submit(worker, startDate);
+  const startBody = { projectId: workProject.id, clientRequestId: randomUUID() };
+  const refusedStart = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: startBody }), 409);
+  assert.equal(refusedStart.code, 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED');
+  assert.deepEqual(refusedStart.weekStarts, [startDate]);
+  assert.equal(await count('SELECT count(*)::int AS n FROM timers WHERE company_id=$1 AND member_id=$2 AND stopped_at IS NULL', [companyId, worker.id]), 0);
+  const timer = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { ...startBody, confirmWithdrawSubmitted: true } }), 201);
+  await pool.query("UPDATE timers SET started_at=now() - interval '1 minute' WHERE id=$1", [timer.id]);
+  const beforeRefused = await Promise.all([
+    count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND member_id=$2', [companyId, worker.id]),
+    count('SELECT count(*)::int AS n FROM timesheet_revisions WHERE company_id=$1', [companyId]),
+    count('SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1', [companyId]),
+  ]);
+  const stopRequestId = randomUUID();
+  const refusedStop = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId } }), 409);
+  assert.equal(refusedStop.code, 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED');
+  assert.deepEqual(refusedStop.weekStarts, [startDate]);
+  assert.equal((await pool.query('SELECT stopped_at, stop_request_id FROM timers WHERE id=$1', [timer.id])).rows[0].stopped_at, null);
+  assert.equal((await pool.query('SELECT state FROM timesheets WHERE company_id=$1 AND member_id=$2 AND week_start_date=$3', [companyId, worker.id, startDate])).rows[0].state, 'submitted');
+  assert.deepEqual(await Promise.all([
+    count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND member_id=$2', [companyId, worker.id]),
+    count('SELECT count(*)::int AS n FROM timesheet_revisions WHERE company_id=$1', [companyId]),
+    count('SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1', [companyId]),
+  ]), beforeRefused);
+  const saved = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, confirmWithdrawSubmitted: true } }), 200);
+  assert.equal(saved.timer.stopRequestId, stopRequestId);
+  assert.equal((await pool.query('SELECT state FROM timesheets WHERE company_id=$1 AND member_id=$2 AND week_start_date=$3', [companyId, worker.id, startDate])).rows[0].state, 'draft');
+  const replay = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId } }), 200);
+  assert.deepEqual(replay.entries.map((row) => row.id), saved.entries.map((row) => row.id));
+});
+
+test('an overdue capped timer stop still requires confirmation for a submitted week', async () => {
+  const companyId = await company({ timezone: 'UTC', weekStart: 1 });
+  const worker = await person(companyId, 'member');
+  const workProject = await project(companyId, [worker.id]);
+  const timer = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId: workProject.id, clientRequestId: randomUUID(), confirmWithdrawSubmitted: true } }), 201);
+  const startedAt = new Date(Date.now() - 30 * 60 * 60 * 1000);
+  await pool.query('UPDATE timers SET started_at=$2 WHERE id=$1', [timer.id, startedAt]);
+  const stopRequestId = randomUUID();
+  const endedAt = new Date(startedAt.getTime() + 86_400_000).toISOString();
+  const monday = new Date(`${endedAt.slice(0, 10)}T00:00:00Z`);
+  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+  await submit(worker, monday.toISOString().slice(0, 10));
+  const required = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } }), 409);
+  assert.equal(required.code, 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED');
+  const saved = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt, confirmWithdrawSubmitted: true } }), 200);
+  assert.equal(saved.timer.stoppedAt, endedAt);
+});
+
+test('timer stop protects a submitted week created after start and reports only submitted weeks across a boundary', async () => {
+  const companyId = await company({ timezone: 'UTC', weekStart: 1 });
+  const worker = await person(companyId, 'member');
+  const workProject = await project(companyId, [worker.id]);
+  const timer = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId: workProject.id, clientRequestId: randomUUID() } }), 201);
+  await pool.query('UPDATE timers SET started_at=$2 WHERE id=$1', [timer.id, '2026-10-25T23:30:00Z']);
+  await submit(worker, '2026-10-26');
+  const stopRequestId = randomUUID();
+  const refused = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt: '2026-10-26T00:30:00Z' } }), 409);
+  assert.equal(refused.code, 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED');
+  assert.deepEqual(refused.weekStarts, ['2026-10-26']);
+  assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE id=$1', [timer.id])).rows[0].stopped_at, null);
+  const confirmed = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt: '2026-10-26T00:30:00Z', confirmWithdrawSubmitted: true } }), 200);
+  assert.equal(confirmed.entries.length, 2);
+  assert.equal((await pool.query("SELECT state FROM timesheets WHERE company_id=$1 AND member_id=$2 AND week_start_date='2026-10-26'", [companyId, worker.id])).rows[0].state, 'draft');
 });
 
 test('session revocation only reaches the caller\'s own sessions, and allOther signs out every other session but the current one', async () => {
