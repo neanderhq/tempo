@@ -33,6 +33,10 @@ a.start-button, a.quiet-button, a.outline-button { display: inline-block; text-a
 .error-message { margin: 0 0 16px; padding: 10px 12px; border-radius: 8px; color: #8a3027; background: #fbe9e6; overflow-wrap: anywhere; }.error-message p { margin: 0 0 8px; }
 .auth-message { overflow-wrap: anywhere; }
 .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.timer-confirmation { position: fixed; z-index: 20; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(520px, calc(100vw - 32px)); box-sizing: border-box; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: 0 16px 60px #10251c44; }
+.timer-confirmation h2 { margin: 0; font-size: 20px; }
+.timer-confirmation p { line-height: 1.5; }
+.timer-confirmation .button-row button { min-height: 44px; }
 .panel-heading.wrap, .entry-row.wrap, .review-row { flex-wrap: wrap; }
 .scroll-x { position: relative; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 8px; }
 .week-grid .day-column { min-height: 76px; }.week-grid .day-column strong { margin: 14px 0 0; }

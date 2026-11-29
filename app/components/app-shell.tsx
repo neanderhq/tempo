@@ -69,6 +69,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
   }, []);
 
   useEffect(() => { const handle = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(handle); }, [load]);
+  useEffect(() => { const refresh = () => { void apiRequest<Viewer>('/api/me').then(setViewer).catch(() => undefined); }; window.addEventListener('tempo:viewer-updated', refresh); return () => window.removeEventListener('tempo:viewer-updated', refresh); }, []);
 
   function chooseCompany(id: string) { localStorage.setItem(companyStorageKey, id); window.location.reload(); }
   function switchCompany() { localStorage.removeItem(companyStorageKey); setStatus('choose'); }
