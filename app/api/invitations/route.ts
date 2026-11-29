@@ -12,7 +12,21 @@ export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
     requireRole(actor, ['admin', 'manager']);
-    return jsonOk(await db.select().from(companyInvitations).where(eq(companyInvitations.companyId, actor.companyId)));
+    const invitations = await db.select({
+      id: companyInvitations.id,
+      email: companyInvitations.email,
+      role: companyInvitations.role,
+      managerId: companyInvitations.managerId,
+      teamId: companyInvitations.teamId,
+      status: companyInvitations.status,
+      expiresAt: companyInvitations.expiresAt,
+      acceptedAt: companyInvitations.acceptedAt,
+      createdAt: companyInvitations.createdAt,
+    }).from(companyInvitations).where(and(
+      eq(companyInvitations.companyId, actor.companyId),
+      actor.role === 'manager' ? eq(companyInvitations.managerId, actor.memberId) : undefined,
+    ));
+    return jsonOk(invitations);
   });
 }
 
@@ -40,7 +54,17 @@ export async function POST(request: Request) {
     const token = randomBytes(32).toString('base64url');
     const acceptPath = `/invite/${token}`;
     const invitation = await db.transaction(async (tx) => {
-      const [created] = await tx.insert(companyInvitations).values({ companyId: actor.companyId, email, role: body.role ?? 'member', managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null), teamId: body.teamId ?? null, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning();
+      const [created] = await tx.insert(companyInvitations).values({ companyId: actor.companyId, email, role: body.role ?? 'member', managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null), teamId: body.teamId ?? null, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning({
+        id: companyInvitations.id,
+        email: companyInvitations.email,
+        role: companyInvitations.role,
+        managerId: companyInvitations.managerId,
+        teamId: companyInvitations.teamId,
+        status: companyInvitations.status,
+        expiresAt: companyInvitations.expiresAt,
+        acceptedAt: companyInvitations.acceptedAt,
+        createdAt: companyInvitations.createdAt,
+      });
       await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}`, invitationId: created.id } });
       return created;
     });
