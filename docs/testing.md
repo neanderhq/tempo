@@ -1,48 +1,27 @@
-# Verification coverage
+# Verification
 
-| Check | What it establishes |
-| --- | --- |
-| TypeScript and ESLint | Framework code/type/style checks |
-| Migration regression tests | Journal/snapshot continuity, foreign-key target keys, index columns and import-batch key creation order |
-| PostgreSQL constraint tests | Cross-company relationships, one running timer, import-batch ownership and row/request uniqueness |
-| Health unit test | Public JSON health contract without credentials |
-| Repository operator tests | Private creation payload; required checks/reviews; publication rejection for changed SHA, absent acceptance or a newer failed CI attempt |
-| Production image test | Real Docker build, non-root entrypoint literal values, HTTP health/404/static assets, rendered shell, container restart and390px overflow smoke |
+`pnpm verify` runs TypeScript, ESLint, the application tests, public repository policy and the production build. It needs Node and pnpm from `mise.toml`, Python 3.12 with PyYAML 6.0.3, and a disposable PostgreSQL database.
 
-These focused database checks do not certify the full authentication, business,
-multi-user/company authorization, backup/recovery or mobile-usability requirements.
-Add feature tests as the approved scope is implemented. There are no fake tests
-claiming those requirements pass. Browser artifacts are synthetic shell captures.
+`pnpm test` migrates `TEST_DATABASE_URL`, or starts an owned local PostgreSQL cluster when PostgreSQL executables are installed. Tests fail rather than silently skip database coverage. They exercise company foreign keys and authorization, auth sessions/password reset, project assignments, time/calendar constraints, submission/review transitions, timers, jobs, backups/restoration and seed behavior. The small template seed has an additional real-PostgreSQL check that edited names and password hashes survive a repeated initialization. The large performance fixture remains a separate test dataset.
 
-CI uses Linux/amd64 GitHub-hosted runners and read-only repository permissions.
-No private publisher, cloud credentials or real email/service accounts are used.
-Local container tests prove local behavior; CI validates native Linux/amd64.
-Neither proves managed Neon, Cloud Run or the desktop Neander Publish workflow.
+Public `app` CI uses a fresh PostgreSQL service, applies migrations twice, runs the complete checks and exercises the built app as admin, manager and member at desktop and 390 px. The `policy` check verifies read-only workflows, pinned Actions and absence of automatic review routing. Dependency audit covers development dependencies too; dependency review runs on pull requests.
 
-## Fresh database validation
+The `Runtime security` job builds the normal publishing recipe, scans the actual image for all vulnerability severities and secrets, verifies literal secret-bundle loading as a non-root user and runs both the shell smoke and seeded template smoke. The latter uses PostgreSQL, real local HTTPS, three authenticated roles, authorization refusals, four real browser views and an edit that persists across reinitialization and container restart. Its pinned Chromium installation is self-contained so the private publisher does not depend on another workflow's browser cache.
 
-The CI `app` job uses a new PostgreSQL service database for every job. It runs
-the committed migrations twice before `pnpm verify`, checking both installation
-from zero and a safe repeat. `pnpm test` also migrates before running tests, but
-an existing `TEST_DATABASE_URL` alone does not prove a fresh installation.
-Database integration tests fail rather than skip when run directly without that URL.
-
-With the local PostgreSQL service already available on port 5433 (the credentials
-below are only the local test defaults), run:
+Local image checks:
 
 ```sh
-export PGHOST=127.0.0.1 PGPORT=5433 PGUSER=tempo PGPASSWORD=tempo
-dropdb --if-exists --force tempo_migration_test
-createdb tempo_migration_test
-export TEST_DATABASE_URL=postgres://tempo:tempo@127.0.0.1:5433/tempo_migration_test
-DATABASE_URL="$TEST_DATABASE_URL" pnpm db:migrate
-DATABASE_URL="$TEST_DATABASE_URL" pnpm db:migrate
-pnpm verify
-node --test tests/*.integration.test.mjs
+# Set these to an owned, disposable database and independently generated secrets.
+export DATABASE_URL=postgresql://template:local_only@127.0.0.1:5433/template_check
+export NEANDER_TEMPLATE_TEST_DATABASE_URL="$DATABASE_URL"
+export NEANDER_TEMPLATE_IMAGE=tempo:local
+# Also supply DEMO_PASSWORD, BETTER_AUTH_SECRET, COMPANY_SETUP_KEY and JOB_TICK_SECRET.
+pnpm db:migrate
+pnpm db:seed:template
+docker build -f .neander/Dockerfile -t "$NEANDER_TEMPLATE_IMAGE" .
+pnpm test:template
 ```
 
-This deletes only the dedicated `tempo_migration_test` database. Never substitute
-an application or shared database. Confirm the PostgreSQL integration tests report
-zero skips. The schema repair edits unreleased migration `0005` and snapshots
-`0005`–`0007`; databases that already recorded that migration must be recreated
-for this validation. Re-running migrations does not retrofit an edited migration.
+`TEMPO_CAPTURE_DIRECTORY=.neander` optionally updates the cover and screenshots from the seeded built application. Use a fresh database for a representative capture; a normal smoke deliberately edits one project to prove persistence.
+
+Local Docker checks establish the platform actually tested. The private Neander publisher independently repeats the template contract on native Linux/amd64 before promotion. Neither local checks nor catalog registration prove a user app's managed Neon/Cloud Run/provider behavior. Real email delivery, reliable external ticks and physical-phone behavior require separate configured acceptance; see [limitations](limitations.md).

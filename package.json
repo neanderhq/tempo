@@ -16,13 +16,14 @@
     "db:migrate": "node .neander/migrate.mjs",
     "db:seed": "node --env-file-if-exists=.env.local --env-file-if-exists=.env.seed.local scripts/seed.mjs",
     "db:seed:check": "node --env-file-if-exists=.env.local --env-file-if-exists=.env.seed.local scripts/seed.mjs --check",
-    "auth:generate": "better-auth generate --config scripts/better-auth.config.ts --output drizzle/better-auth.generated.ts --yes",
     "test": "node scripts/run-tests.mjs",
-    "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
+    "test:policy": "python3 scripts/check_repository.py",
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
     "test:production": "node scripts/verify-production.mjs",
     "test:ui": "node scripts/ui-check.mjs",
-    "perf": "node scripts/perf.mjs"
+    "perf": "node scripts/perf.mjs",
+    "db:seed:template": "node --env-file-if-exists=.env.local scripts/seed-template.mjs",
+    "test:template": "node scripts/verify-template.mjs"
   },
   "dependencies": {
     "better-auth": "1.7.27",
@@ -33,7 +34,6 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@better-auth/cli": "1.4.21",
     "@playwright/test": "1.65.1",
     "@types/node": "24.13.3",
     "@types/pg": "8.23.1",
@@ -44,5 +44,6 @@
     "eslint-config-next": "16.4.6",
     "typescript": "6.0.3"
   },
-  "type": "module"
+  "type": "module",
+  "license": "MIT"
 }
