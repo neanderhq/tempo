@@ -30,9 +30,10 @@ async function main() {
   const db = new Client({ connectionString: database });
   await db.connect();
   const contexts = [];
-  let browser, proxy, started = false, port;
+  const hostPort = Number(new URL(process.env.NEANDER_TEMPLATE_TEST_ORIGIN || 'http://127.0.0.1:8080').port || 8080);
+  let browser, proxy, started = false, port = hostPort;
   async function ready() {
-    port = Number((await exec('docker', ['port', name, '8080/tcp'])).stdout.trim().split(':').at(-1));
+    if (process.platform !== 'linux') port = Number((await exec('docker', ['port', name, '8080/tcp'])).stdout.trim().split(':').at(-1));
     for (let attempt = 0; attempt < 120; attempt++) {
       try { if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return; } catch {}
       await delay(500);
@@ -57,9 +58,13 @@ async function main() {
     if (process.platform === 'darwin') runtimeDatabase.hostname = 'host.docker.internal';
     const bundle = join(directory, 'environment');
     await writeFile(bundle, `DATABASE_URL=${runtimeDatabase.href}\nBETTER_AUTH_SECRET=${secret}\nAPP_ORIGIN=${origin}\nBETTER_AUTH_URL=${origin}\nCOMPANY_SETUP_KEY=${process.env.COMPANY_SETUP_KEY || secret}\nJOB_TICK_SECRET=${process.env.JOB_TICK_SECRET || secret}\n`, { mode: 0o644 });
-    await exec('docker', ['run', '--detach', '--name', name, '--mount', `type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`, '--publish', '127.0.0.1::8080', image], { timeout: 60000 });
+    // Linux host networking shares the runner's loopback PostgreSQL service.
+    // Docker Desktop uses its host gateway and a published container port.
+    const networking = process.platform === 'linux'
+      ? ['--network', 'host', '--env', `PORT=${hostPort}`]
+      : ['--publish', '127.0.0.1::8080'];
+    await exec('docker', ['run', '--detach', '--name', name, '--mount', `type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`, ...networking, image], { timeout: 60000 });
     started = true;
-    port = Number((await exec('docker', ['port', name, '8080/tcp'])).stdout.trim().split(':').at(-1));
     await ready();
     assert.equal((await exec('docker', ['exec', name, 'id', '-u'])).stdout.trim(), '1000', 'Runtime must be unprivileged');
     async function client() {
