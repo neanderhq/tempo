@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { mock, test } from 'node:test';
 import { call, company, db, expectStatus, origin, person, pool } from './support/fixtures.mjs';
 
 // Durable email delivery against the real database. The runner processes every company's queue, so
 // scripts/run-tests.mjs runs this file alone after the parallel batch. The provider is always a fake transport.
-const { queueMail, runJobs } = await import('../app/lib/jobs.ts');
+const { queueMail, runJobs, seal, unseal } = await import('../app/lib/jobs.ts');
 const jobsRoute = await import('../app/api/jobs/route.ts');
 const tickRoute = await import('../app/api/jobs/tick/route.ts');
 const invitationRoute = await import('../app/api/invitations/route.ts');
@@ -17,7 +17,7 @@ Object.assign(process.env, { RESEND_API_KEY: 're_test_key', EMAIL_FROM: 'noreply
 function provider(respond) {
   const calls = [];
   const transport = async (url, init) => {
-    calls.push({ url, key: init.headers['Idempotency-Key'] });
+    calls.push({ url, key: init.headers['Idempotency-Key'], body: init.body });
     return respond(calls.length);
   };
   return { calls, transport, sentFor: (key) => calls.filter((item) => item.key === key).length };
@@ -42,6 +42,24 @@ test('queueMail dedupes on event_key and stores the payload encrypted', async ()
   assert.equal(rows[0].status, 'pending');
   assert.ok(rows[0].payload.startsWith('v1.'));
   assert.ok(!rows[0].payload.includes('person@example.com'));
+  assert.equal(unseal(rows[0].payload).templateVersion, 2);
+});
+
+test('a stored pre-upgrade retry uses the same Resend key and original request bytes', async () => {
+  const companyId = await company();
+  const eventKey = `legacy:${randomUUID()}`;
+  const payload = seal({ to: 'old-invite@example.invalid', subject: 'You have been invited to Tempo', text: 'A saved invitation.', link: `${origin}/invite/fictional` });
+  await pool.query("INSERT INTO delivery_jobs (company_id,kind,event_key,payload,status,attempts) VALUES ($1,'invitation',$2,$3,'retry',1)", [companyId, eventKey, payload]);
+  const fake = provider(async () => { await sleep(50); return accepted(); });
+  await Promise.all([runJobs({ transport: fake.transport }), runJobs({ transport: fake.transport })]);
+  const calls = fake.calls.filter((call) => call.key === eventKey);
+  assert.equal(calls.length, 1);
+  // Captured from the pre-upgrade renderer and sender with this exact fictional payload.
+  assert.equal(createHash('sha256').update(calls[0].body).digest('hex'), '8070dfad765d1b305bed872e87e054e0844e34e227f32975d05b4a7bda5085f0');
+  const record = await job(eventKey);
+  assert.equal(record.payload, payload);
+  assert.equal(record.status, 'provider_accepted');
+  assert.equal(record.attempts, 2);
 });
 
 test('an invitation is queued with its invitation, its link stays encrypted, and it is cancelled once revoked', async () => {
