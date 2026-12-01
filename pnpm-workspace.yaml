@@ -1,4 +1,5 @@
 # Dependencies are installed without lifecycle scripts in CI and publishing.
 overrides:
+  cross-spawn: "7.1.2"
   source-map-js: '1.2.2'
   esbuild: '0.28.2'
