@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const root = process.cwd();
-const testFiles = ['tests/auth-secret.test.mjs', 'tests/backup.integration.test.mjs', 'tests/client-api.test.mjs', 'tests/contract.integration.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/email.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/neander-migration.integration.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/screens.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/template-seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
-// The delivery runner processes every company's queue, so its tests run alone after the parallel batch.
-const serialFiles = ['tests/setup.integration.test.mjs', 'tests/jobs.integration.test.mjs'];
+const testFiles = ['tests/auth-secret.test.mjs', 'tests/backup.integration.test.mjs', 'tests/client-api.test.mjs', 'tests/contract.integration.test.mjs', 'tests/database.integration.test.mjs', 'tests/defects.integration.test.mjs', 'tests/email.test.mjs', 'tests/health.test.mjs', 'tests/migrations.test.mjs', 'tests/neander-migration.integration.test.mjs', 'tests/permissions.integration.test.mjs', 'tests/screens.integration.test.mjs', 'tests/seed.test.mjs', 'tests/seed.integration.test.mjs', 'tests/time.test.mjs', 'tests/timesheet.test.mjs', 'tests/timesheet.integration.test.mjs', 'tests/timer.integration.test.mjs', 'tests/timer.test.mjs'];
+// Initialization requires an empty database; setup and jobs also inspect global company state.
+// Run these suites one by one after all parallel fixtures have been cleaned up.
+const serialFiles = ['tests/template-seed.integration.test.mjs', 'tests/setup.integration.test.mjs', 'tests/jobs.integration.test.mjs'];
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
 // The private template verifier supplies its owned PostgreSQL service through this standard variable.
 env.TEST_DATABASE_URL ||= env.NEANDER_TEMPLATE_TEST_DATABASE_URL;
@@ -45,10 +46,10 @@ try {
   run(process.execPath, ['.neander/migrate.mjs']);
   const result = spawnSync(process.execPath, ['--import', './tests/support/resolve-app.mjs', '--test', ...testFiles], { cwd: root, env, stdio: 'inherit' });
   if (result.status !== 0) process.exitCode = result.status ?? 1;
-  const setup = spawnSync(process.execPath, ['--import', './tests/support/resolve-app.mjs', '--test', '--test-concurrency=1', serialFiles[0]], { cwd: root, env, stdio: 'inherit' });
-  if (setup.status !== 0) process.exitCode = setup.status ?? 1;
-  const serial = spawnSync(process.execPath, ['--import', './tests/support/resolve-app.mjs', '--test', '--test-concurrency=1', ...serialFiles.slice(1)], { cwd: root, env, stdio: 'inherit' });
-  if (serial.status !== 0) process.exitCode = serial.status ?? 1;
+  for (const file of serialFiles) {
+    const serial = spawnSync(process.execPath, ['--import', './tests/support/resolve-app.mjs', '--test', '--test-concurrency=1', file], { cwd: root, env, stdio: 'inherit' });
+    if (serial.status !== 0) process.exitCode = serial.status ?? 1;
+  }
 } finally {
   if (started) spawnSync('pg_ctl', ['-D', dataDir, '-m', 'immediate', 'stop'], { cwd: root, stdio: 'ignore' });
   if (dataDir) rmSync(dataDir, { recursive: true, force: true });
