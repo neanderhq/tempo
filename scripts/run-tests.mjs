@@ -9,7 +9,8 @@ const testFiles = ['tests/auth-secret.test.mjs', 'tests/backup.integration.test.
 // Initialization requires an empty database; setup and jobs also inspect global company state.
 // Run these suites one by one after all parallel fixtures have been cleaned up.
 const serialFiles = ['tests/template-seed.integration.test.mjs', 'tests/setup.integration.test.mjs', 'tests/jobs.integration.test.mjs'];
-const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
+// Direct route fixtures use localhost:3000, independently of the template image's generated runtime origin.
+const env = { ...process.env, LC_ALL: 'C', LANG: 'C', APP_ORIGIN: 'http://localhost:3000', BETTER_AUTH_URL: 'http://localhost:3000' };
 // The private template verifier supplies its owned PostgreSQL service through this standard variable.
 env.TEST_DATABASE_URL ||= env.NEANDER_TEMPLATE_TEST_DATABASE_URL;
 // Tests use a throwaway auth secret generated per run; production requires a real one (see app/lib/auth-secret.ts).
