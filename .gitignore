@@ -15,3 +15,5 @@ playwright-report/
 test-results/
 artifacts/
 perf-results.json
+
+.neander_tmp/

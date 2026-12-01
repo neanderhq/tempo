@@ -52,7 +52,7 @@ export default function InviteAccept({ token }: { token: string }) {
     <form onSubmit={createAccount}>
       <label>Your name<input required autoComplete="name" value={account.name} onChange={(event) => setAccount({ ...account, name: event.target.value })} /></label>
       <label>Email<input required type="email" autoComplete="email" value={account.email} onChange={(event) => setAccount({ ...account, email: event.target.value })} /></label>
-      <label>Password<input required type="password" minLength={8} autoComplete="new-password" value={account.password} onChange={(event) => setAccount({ ...account, password: event.target.value })} /></label>
+      <label>Password<input required type="password" minLength={12} autoComplete="new-password" value={account.password} onChange={(event) => setAccount({ ...account, password: event.target.value })} /></label>
       <button className="start-button" disabled={busy}>{busy ? 'Creating account…' : 'Create account and join'}</button>
     </form>
     <ErrorNote message={error} />

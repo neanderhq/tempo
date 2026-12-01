@@ -1,8 +1,10 @@
 {
   "slug": "tempo",
   "name": "Tempo",
-  "lifecycle": "in_development",
+  "lifecycle": "template",
   "initialRepositoryVisibility": "private",
-  "deliveryAccepted": false,
-  "publicReleaseApproved": false
+  "deliveryAccepted": true,
+  "publicReleaseApproved": true,
+  "acceptanceReference": "User-authorized paid-template onboarding, 1 December 2026",
+  "repositoryVisibility": "public"
 }

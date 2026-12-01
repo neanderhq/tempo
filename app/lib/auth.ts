@@ -19,6 +19,7 @@ export const auth = betterAuth({
   database,
   emailAndPassword: {
     enabled: true,
+    minPasswordLength: 12,
     requireEmailVerification: false,
     revokeSessionsOnPasswordReset: true,
     sendResetPassword: async ({ user, url }) => {

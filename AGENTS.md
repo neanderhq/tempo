@@ -8,7 +8,7 @@
 - Update `.neander/compose.yaml` with any new runtime requirements; keep migrations
   explicit and use isolated test data when persistence is added.
 - Publish approved source through Neander without bypassing protected-main rules.
-- Keep the repository private until its owner authorizes release after acceptance.
+- This is a public MIT template. Keep private credentials and real workspace data out of source.
 
 ## Development setup
 

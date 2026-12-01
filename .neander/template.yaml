@@ -1,0 +1,35 @@
+contract_version: 1
+id: tempo
+title: Tempo
+description: |
+  **Keep your team's time and approvals in rhythm.**
+
+  Tempo is a team time-tracking application with weekly timesheets, project allocation and manager approvals. Record time manually or with a timer, submit a week for review, request corrections and export detailed reports.
+
+  The template includes a fictional studio with six teammates, two clients, four projects and two weeks of sample timesheets. PostgreSQL migrations and generated credentials initialize a fresh project. Optional email delivery and external job scheduling require your own configuration; no provider account or live business data is included.
+category: Time Tracking
+best_for: Teams tracking project effort and reviewing weekly timesheets
+features:
+  - Manual time entries and live timers
+  - Weekly submission, approval, corrections and reopen history
+  - Clients, projects, tasks and team assignments
+  - Admin, Manager and Member access
+  - Billable time reports and CSV exports
+  - Audit history and isolated backup restoration
+included:
+  - Tempo application and responsive workspace
+  - PostgreSQL migrations and session authentication
+  - Fictional studio, teammates, projects and sample timesheets
+  - Local setup and optional email configuration guides
+thumbnail: .neander/thumbnail.png
+screenshots:
+  - .neander/screenshots/review.png
+  - .neander/screenshots/reports.png
+  - .neander/screenshots/settings.png
+commands:
+  install: [pnpm, install, --frozen-lockfile, --ignore-scripts]
+  check: [pnpm, run, check]
+  test: [pnpm, run, test]
+  verify: [pnpm, run, test:template]
+seed:
+  command: [pnpm, run, db:seed:template]
