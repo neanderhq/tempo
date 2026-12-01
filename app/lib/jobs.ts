@@ -155,21 +155,21 @@ async function finish(db: Database, job: ClaimedJob, outcome: Outcome) {
   });
 }
 
-async function deliver(db: Database, job: ClaimedJob, transport: typeof fetch): Promise<Outcome> {
+async function deliver(db: Database, job: ClaimedJob, send: typeof providerSend): Promise<Outcome> {
   let payload: MailPayload;
   try { payload = unseal(job.payload); } catch { return { status: 'failed', detail: 'Queued payload could not be decrypted (BETTER_AUTH_SECRET changed?)' }; }
   if (!await stillWanted(db, job, payload)) return { status: 'cancelled', detail: 'No longer needed' };
   const [company] = job.companyId ? await db.select({ name: companies.name }).from(companies).where(eq(companies.id, job.companyId)).limit(1) : [];
   const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name });
-  return providerSend({ to: payload.to, subject: payload.subject, text: message.text, html: message.html, key: job.eventKey }, transport);
+  return send({ to: payload.to, subject: payload.subject, text: message.text, html: message.html, key: job.eventKey });
 }
 
-export async function runJobs(options: { db?: Database; transport?: typeof fetch; now?: Date; limit?: number } = {}) {
+export async function runJobs(options: { db?: Database; send?: typeof providerSend; now?: Date; limit?: number } = {}) {
   const db = options.db ?? getDatabase().db;
-  const transport = options.transport ?? fetch;
+  const send = options.send ?? providerSend;
   // A job still processing past its lease may already have reached the provider: never resend it automatically.
   const stale = await db.transaction(async (tx) => {
-    const rows = await tx.update(deliveryJobs).set({ status: 'uncertain', lastError: 'Worker interrupted; check Resend before any resend' }).where(and(eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} < now()`)).returning({ id: deliveryJobs.id, companyId: deliveryJobs.companyId });
+    const rows = await tx.update(deliveryJobs).set({ status: 'uncertain', lastError: 'Worker interrupted; check delivery before sending again' }).where(and(eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} < now()`)).returning({ id: deliveryJobs.id, companyId: deliveryJobs.companyId });
     if (rows.length) await tx.insert(deliveryAttempts).values(rows.map((row) => ({ companyId: row.companyId, jobId: row.id, status: 'uncertain', detail: 'Worker interrupted while sending' })));
     return rows.length;
   });
@@ -183,11 +183,11 @@ export async function runJobs(options: { db?: Database; transport?: typeof fetch
     const job = await claimNext(db);
     if (!job) break;
     let outcome: Outcome;
-    try { outcome = await deliver(db, job, transport); } catch (error) { outcome = { status: 'uncertain', detail: `Worker error while sending: ${error instanceof Error ? error.message : 'unknown'}` }; }
+    try { outcome = await deliver(db, job, send); } catch (error) { outcome = { status: 'uncertain', detail: `Worker error while sending: ${error instanceof Error ? error.message : 'unknown'}` }; }
     try {
       await finish(db, job, outcome);
     } catch {
-      outcome = { status: 'uncertain', detail: 'Worker could not record the result; check Resend before any resend' };
+      outcome = { status: 'uncertain', detail: 'Worker could not record the result; check delivery before sending again' };
       await db.update(deliveryJobs).set({ status: 'uncertain', lastError: outcome.detail }).where(eq(deliveryJobs.id, job.id)).catch(() => undefined);
     }
     results.push({ id: job.id, status: outcome.status });

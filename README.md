@@ -30,29 +30,30 @@ mise exec -- pnpm db:seed:template
 mise exec -- pnpm dev
 ```
 
-Open [localhost:3000](http://localhost:3000/login). The fictional workspace has six accounts at the reserved `tempo.test` domain: `admin`, `manager-001`, and `member-001` through `member-004`. Sign in using your generated `DEMO_PASSWORD`. The seed creates two weeks of sample time, clients, projects and review history. Running it again preserves edited records and password hashes. It never executes during a normal HTTP request.
+Publish through Neander for the managed identity, mail and scheduling services. The normal workspace entry offers **Set up Tempo** when the database is empty. Use the generated company setup key, create a client and project, then invite the first manager and member.
 
-For an empty application without sample data, omit the seed and use `/setup` with your own setup key. The larger local performance fixture (`pnpm db:seed`) is separate, restricted to a disposable loopback database and unnecessary for template use.
+The catalog sample contains six fictional accounts at the reserved `tempo.test` domain: `admin`, `manager-001`, and `member-001` through `member-004`. Sign in using the generated `DEMO_PASSWORD` against managed or disposable test identity. The seed creates two weeks of sample time, clients, projects and review history. Running it again preserves edited records and password data. Omit it for first-company setup. The larger `pnpm db:seed` performance fixture is separate and restricted to a disposable loopback database.
 
 ## Stack and checks
 
-Next.js App Router, React, TypeScript, Drizzle, PostgreSQL and Better Auth. Admins manage the workspace; managers review assigned teammates; members record their own time. Authorization is enforced server-side and company foreign keys constrain related data.
+Next.js App Router, React, TypeScript, Drizzle, PostgreSQL and Neander tenant authentication. Admins manage the workspace; managers review assigned teammates; members record their own time. Authorization is enforced server-side and company foreign keys constrain related data.
 
 ```sh
 mise exec -- pnpm verify
 mise exec -- pnpm exec playwright install --with-deps chromium
 mise exec -- pnpm test:ui
+mise exec -- pnpm test:first-use
 ```
 
 `pnpm test` uses an explicitly supplied disposable `TEST_DATABASE_URL`, or starts and removes its own local PostgreSQL cluster using PostgreSQL executables on `PATH`. Never point checks at a live application database. Public CI runs those tests, dependency audits, CodeQL and production-image security/browser checks.
 
 `.neander/compose.yaml` is the ordinary Publish recipe. `.neander/template.yaml` owns catalog text, gallery paths and verification/seed commands. See [testing](docs/testing.md), [limitations](docs/limitations.md), [backup and recovery](docs/backup-recovery.md) and [security](SECURITY.md).
 
-## Optional email and scheduled work
+## Email and scheduled work
 
-Email delivery requires your own Resend key, verified `EMAIL_FROM` sender and `EMAIL_DISPATCH_ENABLED=1`. Nothing is delivered without all three; `.test` recipients are never sent. The admin Email & jobs page reports delivery outcomes. No provider credential is included.
+Tempo sends invitations, password resets and approved reminder types through Neander-managed email. Check **Email & jobs** for delivery outcomes and use the invitation link when email delivery is unavailable. Reserved `.test` addresses are never sent.
 
-The in-process worker runs while the application is awake. On a service that scales to zero, reliable reminders require an authenticated external runner calling `POST /api/jobs/tick` with the generated `JOB_TICK_SECRET`, or an always-on runtime. This repository does not provision an external scheduler. Changing the auth secret can make existing encrypted mail jobs unreadable; keep runtime secrets stable.
+The managed schedule calls Tempo through a provisioned function once a minute, including when the app is idle. Keep generated runtime secrets stable so existing encrypted mail jobs can still be read. A delivery with an unknown provider outcome is flagged for review. See [limitations](docs/limitations.md) for delivery details.
 
 ## License
 

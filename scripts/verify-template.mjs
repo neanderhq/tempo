@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
@@ -12,6 +12,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, request } from '@playwright/test';
 import { Client } from 'pg';
 import { templateFixture } from './seed-template.mjs';
+import { startAuthEmulator } from './identity-fixture.mjs';
+import { reviewTemplateScreens } from './template-screens.mjs';
 const exec = promisify(execFile);
 async function json(response, status = 200) {
   assert.equal(response.status(), status, await response.text());
@@ -31,7 +33,7 @@ async function main() {
   await db.connect();
   const contexts = [];
   const hostPort = Number(new URL(process.env.NEANDER_TEMPLATE_TEST_ORIGIN || 'http://127.0.0.1:8080').port || 8080);
-  let browser, proxy, started = false, port = hostPort;
+  let identity, browser, proxy, started = false, port = hostPort;
   async function ready() {
     if (process.platform !== 'linux') port = Number((await exec('docker', ['port', name, '8080/tcp'])).stdout.trim().split(':').at(-1));
     for (let attempt = 0; attempt < 120; attempt++) {
@@ -44,6 +46,7 @@ async function main() {
     await exec('pnpm', ['db:seed:template'], { env: { ...process.env, DATABASE_URL: database }, timeout: 120000 });
   }
   try {
+    identity = await startAuthEmulator();
     const key = join(directory, 'key.pem'), cert = join(directory, 'cert.pem');
     await exec('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { timeout: 30000 });
     // Transparent local TLS terminator, no synthetic transport failures.
@@ -57,7 +60,8 @@ async function main() {
     const runtimeDatabase = new URL(database);
     if (process.platform === 'darwin') runtimeDatabase.hostname = 'host.docker.internal';
     const bundle = join(directory, 'environment');
-    await writeFile(bundle, `DATABASE_URL=${runtimeDatabase.href}\nBETTER_AUTH_SECRET=${secret}\nAPP_ORIGIN=${origin}\nBETTER_AUTH_URL=${origin}\nCOMPANY_SETUP_KEY=${process.env.COMPANY_SETUP_KEY || secret}\nJOB_TICK_SECRET=${process.env.JOB_TICK_SECRET || secret}\n`, { mode: 0o644 });
+    const fixtureEnvironment = Object.entries(identity.containerEnvironment).map(([key, value]) => `${key}=${value}`).join('\n');
+    await writeFile(bundle, `${fixtureEnvironment}\nDATABASE_URL=${runtimeDatabase.href}\nBETTER_AUTH_SECRET=${secret}\nAPP_ORIGIN=${origin}\nBETTER_AUTH_URL=${origin}\nCOMPANY_SETUP_KEY=${process.env.COMPANY_SETUP_KEY || secret}\nJOB_TICK_SECRET=${process.env.JOB_TICK_SECRET || secret}\n`, { mode: 0o644 });
     // Linux host networking shares the runner's loopback PostgreSQL service.
     // Docker Desktop uses its host gateway and a published container port.
     const networking = process.platform === 'linux'
@@ -84,9 +88,9 @@ async function main() {
       const person = people.find(person => person.id === membership.user_id);
       const context = await client();
       await json(await context.post('/api/auth/sign-in/email', { data: { email: person.email, password } }));
-      const identity = await json(await context.get('/api/me'));
-      assert.equal(identity.member.role, role);
-      assert.equal(identity.company.name, 'Northstar Studio');
+      const actor = await json(await context.get('/api/me'));
+      assert.equal(actor.member.role, role);
+      assert.equal(actor.company.name, 'Northstar Studio');
       roles.set(role, context);
     }
     const admin = roles.get('admin'), member = roles.get('member');
@@ -99,35 +103,25 @@ async function main() {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
-    await page.goto(origin);
-    await page.getByRole('heading', { name: 'Weekly timesheet', exact: true }).waitFor();
-    await page.getByLabel('Timer project').locator('option').nth(1).waitFor({ state: 'attached' });
-    await page.locator('.entry-row').first().waitFor();
-    assert.equal(await page.title(), 'Timesheet · Tempo');
-    const capture = process.env.TEMPO_CAPTURE_DIRECTORY;
-    if (capture) { await mkdir(join(capture, 'screenshots'), { recursive: true }); await page.screenshot({ path: join(capture, 'thumbnail.png'), animations: 'disabled' }); }
-    for (const [route, heading, filename] of [['/review', 'Review queues', 'review'], ['/reports', 'Reports', 'reports'], ['/settings', 'Settings', 'settings']]) {
-      await page.goto(origin + route);
-      await page.getByRole('heading', { name: heading, exact: true }).waitFor();
-      await page.waitForFunction(() => !document.body.textContent.includes('Loading your workspace…'));
-      await page.locator('table, .review-row, .settings-grid').first().waitFor();
-      if (capture) await page.screenshot({ path: join(capture, 'screenshots', filename + '.png'), animations: 'disabled' });
-    }
+    await reviewTemplateScreens(page, origin, process.env.TEMPO_CAPTURE_DIRECTORY);
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Mobile workspace must fit');
     assert.deepEqual(pageErrors, []);
     await context.close(); await browser.close(); browser = undefined;
     const changed = await json(await admin.patch('/api/projects', { data: { id: projects[0].id, name: 'Persistent template edit' } }));
     assert.equal(changed.name, 'Persistent template edit');
+    const enrolledHashes = (await db.query('SELECT id,password FROM account WHERE user_id=ANY($1::text[]) ORDER BY id', [people.map(person => person.id)])).rows;
+    assert.equal(enrolledHashes.filter(row => row.password === null).length, 3, 'Only the roles exercised migrated to native auth');
     await seed();
     await exec('docker', ['restart', name], { timeout: 60000 }); await ready();
     assert.equal((await json(await admin.get('/api/projects'))).find(project => project.id === projects[0].id).name, 'Persistent template edit');
-    assert.deepEqual((await db.query('SELECT id,password FROM account WHERE user_id=ANY($1::text[]) ORDER BY id', [people.map(person => person.id)])).rows, hashes);
+    assert.deepEqual((await db.query('SELECT id,password FROM account WHERE user_id=ANY($1::text[]) ORDER BY id', [people.map(person => person.id)])).rows, enrolledHashes);
     console.info('PASS: actual Tempo image/PostgreSQL/TLS, seeded roles, authorization, real browser, retryable seed and persistent edit across restart.');
   } finally {
     await browser?.close(); for (const context of contexts) await context.dispose();
     if (started) await exec('docker', ['rm', '--force', name], { timeout: 30000 });
     if (proxy) await new Promise(resolve => proxy.close(resolve));
+    await identity?.close();
     await db.end(); await rm(directory, { recursive: true, force: true });
   }
 }

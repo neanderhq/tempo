@@ -1,4 +1,4 @@
-// BETTER_AUTH_SECRET signs sessions; Tempo ships no fallback value for it.
+// Keep the generated project key stable across upgrades; it protects queued messages and enrollment IDs.
 // Development and tests supply their own explicit value (.env.local, the test runner).
 export function authSecret(env: Record<string, string | undefined> = process.env) {
   const secret = env.BETTER_AUTH_SECRET?.trim();

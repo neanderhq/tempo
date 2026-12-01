@@ -5,24 +5,22 @@ import { mock, test } from 'node:test';
 import { call, company, db, expectStatus, origin, person, pool } from './support/fixtures.mjs';
 
 // Durable email delivery against the real database. The runner processes every company's queue, so
-// scripts/run-tests.mjs runs this file alone after the parallel batch. The provider is always a fake transport.
+// scripts/run-tests.mjs runs this file alone after the parallel batch. The provider is always a controlled sender.
 const { queueMail, runJobs } = await import('../app/lib/jobs.ts');
 const jobsRoute = await import('../app/api/jobs/route.ts');
 const tickRoute = await import('../app/api/jobs/tick/route.ts');
 const invitationRoute = await import('../app/api/invitations/route.ts');
 
-Object.assign(process.env, { RESEND_API_KEY: 're_test_key', EMAIL_FROM: 'noreply@example.com', EMAIL_DISPATCH_ENABLED: '1' });
-
 // Records the provider calls made for this file's event keys; anything else in the queue is ignored.
 function provider(respond) {
   const calls = [];
-  const transport = async (url, init) => {
-    calls.push({ url, key: init.headers['Idempotency-Key'] });
+  const send = async (message) => {
+    calls.push(message);
     return respond(calls.length);
   };
-  return { calls, transport, sentFor: (key) => calls.filter((item) => item.key === key).length };
+  return { calls, send, sentFor: (key) => calls.filter((item) => item.key === key).length };
 }
-const accepted = () => new Response(JSON.stringify({ id: `re_${randomUUID()}` }), { status: 200 });
+const accepted = () => ({ status: 'provider_accepted', detail: 'Accepted by test endpoint', providerId: `ses_${randomUUID()}` });
 
 async function queued(companyId, eventKey = `test:${randomUUID()}`) {
   assert.equal(await queueMail(db, { companyId, kind: 'invitation', eventKey, payload: { to: 'person@example.com', subject: 'Hello', text: 'Hello from Tempo' } }), true);
@@ -54,7 +52,7 @@ test('an invitation is queued with its invitation, its link stays encrypted, and
   await pool.query("UPDATE company_invitations SET status='revoked' WHERE id=$1", [created.invitation.id]);
   await dueNow(row.id);
   const fake = provider(accepted);
-  await runJobs({ transport: fake.transport });
+  await runJobs({ send: fake.send });
   assert.equal((await job(row.event_key)).status, 'cancelled');
   assert.equal(fake.sentFor(row.event_key), 0);
 });
@@ -63,25 +61,25 @@ test('two runners working at the same time deliver a job exactly once', async ()
   const companyId = await company();
   const eventKey = await queued(companyId);
   const fake = provider(async () => { await sleep(100); return accepted(); });
-  await Promise.all([runJobs({ transport: fake.transport }), runJobs({ transport: fake.transport })]);
+  await Promise.all([runJobs({ send: fake.send }), runJobs({ send: fake.send })]);
   assert.equal(fake.sentFor(eventKey), 1);
   const row = await job(eventKey);
   assert.equal(row.status, 'provider_accepted');
   assert.equal(row.attempts, 1);
-  assert.match(row.provider_id, /^re_/);
+  assert.match(row.provider_id, /^ses_/);
   assert.deepEqual((await attempts(row.id)).map((attempt) => attempt.status), ['provider_accepted']);
-  await runJobs({ transport: fake.transport });
+  await runJobs({ send: fake.send });
   assert.equal(fake.sentFor(eventKey), 1);
 });
 
-test('a provider error retries with growing backoff and fails after 5 attempts', async () => {
+test('a definite throttle retries with growing backoff and fails after 5 attempts', async () => {
   const companyId = await company();
   const eventKey = await queued(companyId);
-  const fake = provider(() => new Response('unavailable', { status: 503 }));
+  const fake = provider(() => ({ status: 'retry', detail: 'Provider throttled before acceptance' }));
   const { id } = await job(eventKey);
   for (let attempt = 1; attempt <= 5; attempt += 1) {
     await dueNow(id);
-    await runJobs({ transport: fake.transport });
+    await runJobs({ send: fake.send });
     const row = (await pool.query("SELECT status, attempts, extract(epoch FROM next_at - now()) AS wait FROM delivery_jobs WHERE id=$1", [id])).rows[0];
     assert.equal(row.attempts, attempt);
     if (attempt < 5) {
@@ -95,7 +93,7 @@ test('a provider error retries with growing backoff and fails after 5 attempts',
   assert.deepEqual(history.map((attempt) => attempt.status), ['retry', 'retry', 'retry', 'retry', 'failed']);
   assert.match(history.at(-1).detail, /gave up after 5 attempts/);
   await dueNow(id);
-  await runJobs({ transport: fake.transport });
+  await runJobs({ send: fake.send });
   assert.equal(fake.sentFor(eventKey), 5);
 });
 
@@ -104,12 +102,12 @@ test('a job left processing past its lease becomes uncertain and is never sent a
   const eventKey = await queued(companyId);
   await pool.query("UPDATE delivery_jobs SET status='processing', next_at = now() - interval '1 minute' WHERE event_key=$1", [eventKey]);
   const fake = provider(accepted);
-  await runJobs({ transport: fake.transport });
+  await runJobs({ send: fake.send });
   const row = await job(eventKey);
   assert.equal(row.status, 'uncertain');
   assert.deepEqual((await attempts(row.id)).map((attempt) => attempt.status), ['uncertain']);
   await dueNow(row.id);
-  await runJobs({ transport: fake.transport });
+  await runJobs({ send: fake.send });
   assert.equal((await job(eventKey)).status, 'uncertain');
   assert.equal(fake.sentFor(eventKey), 0);
 });
@@ -158,7 +156,7 @@ test('the scheduler tick needs the Bearer JOB_TICK_SECRET', async () => {
   assert.equal((await tick(process.env.JOB_TICK_SECRET)).status, 401);
 
   // A successful tick must not reach the network: dispatch is off and fetch fails loudly.
-  const dispatch = process.env.EMAIL_DISPATCH_ENABLED;
+  const dispatch = process.env.AWS_SES_CONFIGURATION_SET;
   delete process.env.EMAIL_DISPATCH_ENABLED;
   const fetchMock = mock.method(globalThis, 'fetch', async () => { throw new Error('network is disabled in tests'); });
   try {
@@ -170,7 +168,7 @@ test('the scheduler tick needs the Bearer JOB_TICK_SECRET', async () => {
     assert.equal(fetchMock.mock.callCount(), 0);
   } finally {
     fetchMock.mock.restore();
-    process.env.EMAIL_DISPATCH_ENABLED = dispatch;
+    if (dispatch !== undefined) process.env.AWS_SES_CONFIGURATION_SET = dispatch;
   }
 
   const saved = process.env.JOB_TICK_SECRET;

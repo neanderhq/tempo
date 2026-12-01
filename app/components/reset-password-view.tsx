@@ -1,5 +1,7 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { FormEvent, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard, ErrorNote } from './app-shell';
@@ -26,5 +28,5 @@ export default function ResetPasswordView({ token, invalidLink = false }: { toke
       setError(/expired|invalid|not found|used/i.test(message) ? 'This password reset link has expired or was already used. Request a new one.' : message);
     } finally { setBusy(false); }
   }
-  return <AuthCard><p className="eyebrow">Secure account access</p><h1>Choose a new password</h1><p className="muted">Use at least 12 characters. This link can only be used once.</p>{linkError ? <ErrorNote message="This password reset link has expired or was already used. Request a new one." /> : <form onSubmit={submit}><label>New password<input required type="password" autoComplete="new-password" minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} /></label><label>Confirm new password<input required type="password" autoComplete="new-password" minLength={12} value={confirm} onChange={(event) => setConfirm(event.target.value)} /></label><button className="start-button" disabled={busy}>{busy ? 'Saving…' : 'Save new password'}</button></form>}<ErrorNote message={error} /><a className="text-button" href="/login">Back to sign in</a></AuthCard>;
+  return <AuthCard><p className="eyebrow">Secure account access</p><h1>Choose a new password</h1><p className="muted">Use at least 12 characters. This link can only be used once.</p>{linkError ? <ErrorNote message="This password reset link has expired or was already used. Request a new one." /> : <form onSubmit={submit}><label>New password<Input required type="password" autoComplete="new-password" minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} /></label><label>Confirm new password<Input required type="password" autoComplete="new-password" minLength={12} value={confirm} onChange={(event) => setConfirm(event.target.value)} /></label><Button className="start-button" disabled={busy}>{busy ? 'Saving…' : 'Save new password'}</Button></form>}<ErrorNote message={error} /><a className="text-button" href="/login">Back to sign in</a></AuthCard>;
 }

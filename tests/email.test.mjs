@@ -1,68 +1,51 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { mailConfigured, providerSend } from '../app/lib/email.ts';
+import { after, before, test } from 'node:test';
+import { providerSend } from '../app/lib/email.ts';
 import { renderEmail } from '../app/lib/email-template.ts';
+import { startSesFixture } from '../scripts/ses-fixture.mjs';
 
-const configured = { RESEND_API_KEY: 're_test_key', EMAIL_FROM: 'Billing <noreply@example.com>', EMAIL_DISPATCH_ENABLED: '1' };
-const message = { to: 'person@example.com', subject: 'Reset your Tempo password', text: 'Plain', html: '<p>Html</p>', key: 'password_reset:user-1:abc' };
+const message = { to: 'person@example.invalid', subject: 'Reset your Tempo password', text: 'Plain', html: '<p>Html</p>', key: 'password_reset:user-1:abc' };
+let fixture;
+before(async () => {
+  fixture = await startSesFixture();
+  Object.assign(process.env, fixture.environment);
+});
+after(async () => { await fixture.close(); });
 
-function fakeTransport(response) {
-  const calls = [];
-  const transport = async (url, init) => {
-    calls.push({ url, init });
-    if (response instanceof Error) throw response;
-    return response;
-  };
-  return { calls, transport };
-}
-
-test('providerSend posts to Resend with the bearer key, the event key as Idempotency-Key, a timeout and no redirects', async () => {
-  const { calls, transport } = fakeTransport(new Response(JSON.stringify({ id: 're_123' }), { status: 200 }));
-  const result = await providerSend(message, transport, configured);
-  assert.deepEqual(result, { status: 'provider_accepted', detail: 'Accepted by provider; inbox delivery unverified', providerId: 're_123' });
-  assert.equal(calls.length, 1);
-  const [{ url, init }] = calls;
-  assert.equal(url, 'https://api.resend.com/emails');
-  assert.equal(init.method, 'POST');
-  assert.equal(init.redirect, 'error');
-  assert.ok(init.signal instanceof AbortSignal);
-  assert.equal(init.headers.Authorization, 'Bearer re_test_key');
-  assert.equal(init.headers['Idempotency-Key'], message.key);
-  const body = JSON.parse(init.body);
-  assert.equal(body.from, 'Tempo <noreply@example.com>');
-  assert.deepEqual(body.to, ['person@example.com']);
-  assert.equal(body.text, 'Plain');
-  assert.equal(body.html, '<p>Html</p>');
+test('providerSend uses the signed SES v2 request and the provisioned sender and configuration set', async () => {
+  assert.deepEqual(await providerSend(message), {
+    status: 'provider_accepted', detail: 'Accepted by SES. Inbox delivery is unconfirmed.', providerId: 'ses-fixture-1',
+  });
+  assert.equal(fixture.calls.length, 1);
+  const [{ method, path, authorization, body }] = fixture.calls;
+  assert.equal(method, 'POST');
+  assert.equal(path, '/v2/email/outbound-emails');
+  assert.match(authorization, /^AWS4-HMAC-SHA256 Credential=tempo-test-key/);
+  assert.equal(body.FromEmailAddress, 'Tempo <tempo@example.invalid>');
+  assert.equal(body.ConfigurationSetName, 'tempo-fixture');
+  assert.deepEqual(body.Destination.ToAddresses, [message.to]);
+  assert.equal(body.Content.Simple.Body.Text.Data, message.text);
+  assert.equal(body.Content.Simple.Body.Html.Data, message.html);
 });
 
-test('providerSend reports not_configured without calling the provider when any setting is missing', async () => {
-  for (const missing of ['RESEND_API_KEY', 'EMAIL_FROM', 'EMAIL_DISPATCH_ENABLED']) {
-    const { calls, transport } = fakeTransport(new Response('{}'));
-    const env = { ...configured, [missing]: undefined };
-    assert.equal(mailConfigured(env), false, missing);
-    assert.equal((await providerSend(message, transport, env)).status, 'not_configured', missing);
-    assert.equal(calls.length, 0, missing);
+test('providerSend refuses missing configuration and fictional .test addresses without a provider call', async () => {
+  const count = fixture.calls.length;
+  for (const key of ['AWS_REGION', 'NEANDER_EMAIL_FROM', 'AWS_SES_CONFIGURATION_SET']) {
+    delete process.env[key];
+    try { assert.equal((await providerSend(message)).status, 'not_configured', key); }
+    finally { process.env[key] = fixture.environment[key]; }
   }
-  const { calls, transport } = fakeTransport(new Response('{}'));
-  assert.equal((await providerSend(message, transport, { ...configured, EMAIL_DISPATCH_ENABLED: '0' })).status, 'not_configured');
-  assert.equal((await providerSend(message, transport, { ...configured, EMAIL_FROM: 'not an address' })).status, 'not_configured');
-  assert.equal(calls.length, 0);
+  assert.equal((await providerSend({ ...message, to: 'Someone@Tempo.TEST' })).status, 'qa_blocked');
+  assert.equal(fixture.calls.length, count);
 });
 
-test('providerSend never sends to a .test address, even when fully configured', async () => {
-  const { calls, transport } = fakeTransport(new Response(JSON.stringify({ id: 're_1' })));
-  assert.equal((await providerSend({ ...message, to: 'Someone@Tempo.TEST' }, transport, configured)).status, 'qa_blocked');
-  assert.equal(calls.length, 0);
-});
-
-test('providerSend asks for a retry on provider errors and network failures, and fails on a rejected request', async () => {
-  for (const status of [409, 429, 500, 503]) {
-    const { transport } = fakeTransport(new Response('busy', { status }));
-    assert.deepEqual(await providerSend(message, transport, configured), { status: 'retry', detail: `Provider HTTP ${status}` });
+test('providerSend retries only a definite throttle and does not replay a lost reply', async () => {
+  for (const [mode, expected] of [['throttle', 'retry'], ['reject', 'failed'], ['server-error', 'uncertain'], ['lost-reply', 'uncertain'], ['missing-receipt', 'uncertain']]) {
+    const count = fixture.calls.length;
+    fixture.setMode(mode);
+    assert.equal((await providerSend(message)).status, expected, mode);
+    assert.equal(fixture.calls.length, count + 1, mode);
   }
-  assert.equal((await providerSend(message, fakeTransport(new TypeError('fetch failed')).transport, configured)).status, 'retry');
-  assert.deepEqual(await providerSend(message, fakeTransport(new Response('bad', { status: 422 })).transport, configured), { status: 'failed', detail: 'Provider HTTP 422' });
-  assert.equal((await providerSend(message, fakeTransport(new Response('{}', { status: 200 })).transport, configured)).status, 'uncertain');
 });
 
 test('renderEmail escapes user content in HTML and keeps a plain-text version', () => {
