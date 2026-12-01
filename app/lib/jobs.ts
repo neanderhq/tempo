@@ -24,6 +24,8 @@ export type MailPayload = {
   revision?: number;
 };
 
+type StoredMailPayload = MailPayload & { templateVersion?: 2 };
+
 // Payloads carry private links (invitation and reset tokens), so they are encrypted at rest.
 function sealKey() {
   const secret = authSecret();
@@ -53,7 +55,8 @@ export function appOrigin() {
 // Call inside the transaction that makes the business change. Returns true only when a new job
 // was queued; the event key dedupes repeats.
 export async function queueMail(tx: Tx | Database, input: { companyId: string | null; kind: string; eventKey: string; payload: MailPayload }) {
-  const result = await tx.insert(deliveryJobs).values({ companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(input.payload) }).onConflictDoNothing({ target: deliveryJobs.eventKey });
+  const payload: StoredMailPayload = { ...input.payload, templateVersion: 2 };
+  const result = await tx.insert(deliveryJobs).values({ companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(payload) }).onConflictDoNothing({ target: deliveryJobs.eventKey });
   return (result.rowCount ?? 0) > 0;
 }
 
@@ -104,7 +107,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
       const reviewer = await reviewerFor(tx, company.id, sheet.memberId); if (!reviewer) continue;
       const [user] = await tx.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1); if (!user) continue;
       const revision = sheet.submittedRevision ?? sheet.revision;
-      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: user.email, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/`, timesheetId: sheet.id, revision } })) queued += 1;
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: user.email, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) queued += 1;
     }
   }
   return queued;
@@ -156,11 +159,11 @@ async function finish(db: Database, job: ClaimedJob, outcome: Outcome) {
 }
 
 async function deliver(db: Database, job: ClaimedJob, transport: typeof fetch): Promise<Outcome> {
-  let payload: MailPayload;
-  try { payload = unseal(job.payload); } catch { return { status: 'failed', detail: 'Queued payload could not be decrypted (BETTER_AUTH_SECRET changed?)' }; }
+  let payload: StoredMailPayload;
+  try { payload = unseal<StoredMailPayload>(job.payload); } catch { return { status: 'failed', detail: 'Queued payload could not be decrypted (BETTER_AUTH_SECRET changed?)' }; }
   if (!await stillWanted(db, job, payload)) return { status: 'cancelled', detail: 'No longer needed' };
   const [company] = job.companyId ? await db.select({ name: companies.name }).from(companies).where(eq(companies.id, job.companyId)).limit(1) : [];
-  const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name });
+  const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name, templateVersion: payload.templateVersion });
   return providerSend({ to: payload.to, subject: payload.subject, text: message.text, html: message.html, key: job.eventKey }, transport);
 }
 

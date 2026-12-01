@@ -76,6 +76,42 @@ test('renderEmail escapes user content in HTML and keeps a plain-text version', 
   assert.ok(!renderEmail({ kind: 'invitation', subject: 's', text: 't', link: 'javascript:alert(1)' }).html.includes('javascript:'));
 });
 
+test('each current template sends matching context and one explicit action in both alternatives', async () => {
+  const kinds = [
+    ['invitation', '/invite/fictional', 'Accept invitation'],
+    ['password_reset', '/api/auth/reset-password/fictional', 'Choose a new password'],
+    ['submission_due', '/', 'Open Tempo'],
+    ['review_due', '/review', 'Review timesheets'],
+  ];
+  for (const [kind, path, action] of kinds) {
+    const link = `https://tempo.example.invalid${path}`;
+    const company = 'Mélice 東京 🪴 <strong>Studio</strong> https://other.example.invalid';
+    const text = 'An update from your Tempo workspace.';
+    const rendered = renderEmail({ kind, subject: message.subject, text, company, link, templateVersion: 2 });
+    const { calls, transport } = fakeTransport(new Response('{"id":"fixture-accepted"}'));
+    assert.equal((await providerSend({ ...message, ...rendered }, transport, configured)).status, 'provider_accepted');
+    const payload = JSON.parse(calls[0].init.body);
+    assert.match(payload.html, /<html lang="en">/);
+    assert.match(payload.html, /data-preview[^>]+>An update from your Tempo workspace\./);
+    assert.deepEqual([...payload.html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]), [link]);
+    assert.ok(payload.html.includes('&lt;strong&gt;Studio&lt;/strong&gt;'));
+    assert.ok(payload.html.includes(`>${action}</a>`));
+    assert.ok(payload.text.includes(`${action}: ${link}`));
+    assert.ok(payload.text.includes(company));
+    assert.ok(payload.text.includes(text));
+  }
+});
+
+test('current attribution bounds oversized company names without splitting a grapheme', () => {
+  const prefix = 'W'.repeat(118);
+  const company = prefix + 'e\u0301' + 'W'.repeat(127_869);
+  const rendered = renderEmail({ kind: 'invitation', subject: message.subject, text: 'A message.', company, templateVersion: 2 });
+  for (const body of [rendered.html, rendered.text]) {
+    assert.ok(body.includes(`${prefix}…`));
+    assert.ok(!body.includes(`${prefix}e`));
+  }
+});
+
 test('every queued email names Tempo in its subject and body', async () => {
   const { readFile } = await import('node:fs/promises');
   const sources = ['app/lib/auth.ts', 'app/lib/jobs.ts', 'app/api/invitations/route.ts'];
