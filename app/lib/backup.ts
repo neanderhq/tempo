@@ -162,7 +162,7 @@ export async function restoreBackup(db: Database, actor: Actor, input: unknown) 
   const idMap = new Map<string, string>();
   for (const { table } of backupTables) for (const row of source[table]) if (typeof row.id === 'string') idMap.set(row.id, randomUUID());
   const newCompanyId = idMap.get(sourceCompanyId)!;
-  const cancelled = new Set(['pending', 'retry', 'processing']);
+  const cancelled = new Set(['pending', 'retry', 'processing', 'queued', 'failed', 'not_configured']);
 
   const rewrite = (table: string, row: Row, refs: Record<string, string>, later: string[]): Row => {
     const copy: Row = { ...row };
@@ -180,6 +180,8 @@ export async function restoreBackup(db: Database, actor: Actor, input: unknown) 
     if (table === 'company_invitations') copy.token_hash = `${String(row.token_hash)}:restored:${newCompanyId}`;
     if (table === 'delivery_jobs') {
       copy.event_key = `${String(row.event_key)}:restored:${newCompanyId}`;
+      // A restored record has a new job ID and cannot use the source provider's receipt or request.
+      copy.managed_request = null;
       if (cancelled.has(String(row.status))) { copy.status = 'cancelled'; copy.last_error = 'Restored from backup; not sent'; }
     }
     return copy;

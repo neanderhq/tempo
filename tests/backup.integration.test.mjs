@@ -62,6 +62,10 @@ test('an admin backup restores into a new company with every row and total, and 
   await pool.query("INSERT INTO import_rows (company_id, batch_id, row_number, data, row_hash) VALUES ($1, $2, 1, '{\"hours\":2}', 'row-1')", [companyId, batchId]);
   const jobId = (await pool.query("INSERT INTO delivery_jobs (company_id, kind, event_key, status, payload) VALUES ($1, 'reminder', $2, 'pending', 'sealed') RETURNING id", [companyId, `event-${companyId}`])).rows[0].id;
   await pool.query("INSERT INTO delivery_attempts (company_id, job_id, status, detail) VALUES ($1, $2, 'retry', 'timeout')", [companyId, jobId]);
+  for (const status of ['queued', 'uncertain', 'failed']) {
+    await pool.query("INSERT INTO delivery_jobs (company_id,kind,event_key,status,payload,managed_request) VALUES ($1,'invitation',$2,$3,'sealed','sealed-managed-request')", [companyId, `managed-${status}-${companyId}`, status]);
+  }
+
 
   // Only admins can back up or restore.
   for (const actor of [manager, member]) {
@@ -144,6 +148,11 @@ test('an admin backup restores into a new company with every row and total, and 
   assert.deepEqual(copy.members.filter((row) => row.active).map((row) => [row.user_id, row.role]), [[admin.userId, 'admin']]);
   assert.ok(copy.delivery_jobs.length && copy.delivery_jobs.every((row) => row.status === 'cancelled' || !['pending', 'retry', 'processing'].includes(row.status)));
   assert.equal(copy.delivery_jobs.find((row) => row.event_key.startsWith(`event-${companyId}`)).status, 'cancelled');
+  for (const [original, expected] of [['queued', 'cancelled'], ['uncertain', 'uncertain'], ['failed', 'cancelled']]) {
+    const restored = copy.delivery_jobs.find((row) => row.event_key.startsWith(`managed-${original}-`));
+    assert.equal(restored.status, expected);
+    assert.equal(restored.managed_request, null);
+  }
   assert.deepEqual(copy.audit_events.filter((row) => row.action === 'backup_restored').map((row) => row.actor_id), [report.idMap[admin.id]]);
 });
 

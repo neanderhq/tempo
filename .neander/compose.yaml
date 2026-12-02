@@ -11,6 +11,18 @@ secrets:
   neander_environment:
     file: /run/neander/secrets/neander_environment
 x-neander:
+  contract_version: 2
+  managed_services:
+    web: [auth, email, scheduling]
+  functions:
+    jobs:
+      source: lambda
+      runtime: nodejs22.x
+      handler: jobs.handler
+      environment:
+        TEMPO_JOBS_URL:
+          binding: public_origin
+          path: /api/jobs/tick
   ingress:
     service: web
     port: 8080
@@ -52,20 +64,12 @@ x-neander:
       provider: null
       generator: opaque-random
     - service: web
-      name: RESEND_API_KEY
-      required: false
-      source: user
-      provider: null
-    - service: web
-      name: EMAIL_FROM
-      required: false
-      source: user
-      provider: null
-    - service: web
-      name: EMAIL_DISPATCH_ENABLED
-      required: false
-      source: user
-      provider: null
+      name: TEMPO_JOBS_FUNCTION_ARN
+      required: true
+      source: provisioned
+      provider: Neander
+      binding: function_arn
+      resource: jobs
     - service: web
       name: DEMO_PASSWORD
       required: true

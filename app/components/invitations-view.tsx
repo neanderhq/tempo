@@ -46,8 +46,8 @@ function Invitations({ viewer }: { viewer: Viewer }) {
     <section className="panel">
       <form className="form-grid" onSubmit={invite} aria-label="Invite someone">
         <label>Email<input required type="email" value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} placeholder="name@example.com" /></label>
-        {admin && <label>Role<select value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value as Role })}><option value="member">Member</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label>}
-        {admin && <label>Manager<select value={draft.managerId} onChange={(event) => setDraft({ ...draft, managerId: event.target.value })}><option value="">None</option>{people.filter((person) => person.active && person.role !== 'member').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}
+        {admin && <label>Role<select aria-label="Role" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value as Role })}><option value="member">Member</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label>}
+        {admin && <label>Manager<select aria-label="Manager" value={draft.managerId} onChange={(event) => setDraft({ ...draft, managerId: event.target.value })}><option value="">None</option>{people.filter((person) => person.active && person.role !== 'member').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}
         <button className="outline-button" disabled={busy}>{busy ? 'Sending…' : 'Send invitation'}</button>
       </form>
       {link && <div className="auth-message" role="status"><p>Invitation created. An email is queued if email delivery is configured; you can also share this link directly:</p><input className="copy-field" readOnly value={link} aria-label="Invitation link" onFocus={(event) => event.target.select()} /></div>}
