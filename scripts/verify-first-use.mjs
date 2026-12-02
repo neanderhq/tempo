@@ -102,7 +102,10 @@ async function invite(admin, email, role, managerName) {
     await rejected.waitFor();
     await checkpoint(admin, 'invitation-rejected');
     await press(rejected.getByRole('button', { name: 'Send again' }));
-    await rejected.getByRole('button', { name: 'Send again' }).waitFor({ state: 'detached' });
+    const replacement = admin.locator('.job-row', { hasText: email }).filter({
+      has: admin.locator('.job-status', { hasText: /^pending$/ }),
+    });
+    await replacement.waitFor();
     await tick();
     assert.equal(messages().length, 2);
     assert.notEqual(messages()[1].key, first.key);
