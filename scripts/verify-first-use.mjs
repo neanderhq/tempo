@@ -10,7 +10,7 @@ import { chromium } from '@playwright/test';
 import { Client } from 'pg';
 import { freePort, waitReady } from './test-server.mjs';
 import { startAuthEmulator } from './identity-fixture.mjs';
-import { startSesFixture } from './ses-fixture.mjs';
+import { startManagedEmailFixture } from './managed-email-fixture.mjs';
 import { handler as scheduleHandler } from '../lambda/jobs.mjs';
 
 const capture = process.env.TEMPO_FIRST_USE_CAPTURE;
@@ -87,10 +87,10 @@ async function invite(admin, email, role, managerName) {
   await admin.getByRole('status').filter({ hasText: 'Invitation created' }).waitFor();
   await checkpoint(admin, role + '-invite');
   await scheduleHandler(scheduled.at(-1).body.Target.Input ? JSON.parse(scheduled.at(-1).body.Target.Input) : {});
-  const message = mail.calls.find(call => call.body.Destination.ToAddresses.includes(email)
-    && call.body.Content.Simple.Subject.Data.includes('invited'));
-  assert.ok(message, 'The scheduled callback dispatched an actual signed SES invitation request');
-  const link = message.body.Content.Simple.Body.Text.Data.match(/https?:\/\/[^\s]+\/invite\/[A-Za-z0-9_-]+/)?.[0];
+  const message = mail.calls.find(call => call.method === 'POST' && call.body.to === email
+    && call.body.subject.includes('invited'));
+  assert.ok(message, 'The scheduled callback dispatched a signed managed email invitation request');
+  const link = message.body.text.match(/https?:\/\/[^\s]+\/invite\/[A-Za-z0-9_-]+/)?.[0];
   assert.ok(link?.startsWith(origin + '/invite/'));
   return link;
 }
@@ -122,7 +122,7 @@ try {
   await db.connect();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM companies')).rows[0].count, 0);
   identity = await startAuthEmulator();
-  mail = await startSesFixture();
+  mail = await startManagedEmailFixture({ autoAccept: true });
   scheduler = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);

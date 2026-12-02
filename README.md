@@ -51,9 +51,9 @@ mise exec -- pnpm test:first-use
 
 ## Email and scheduled work
 
-Tempo sends invitations, password resets and approved reminder types through Neander-managed email. Check **Email & jobs** for delivery outcomes and use the invitation link when email delivery is unavailable. Reserved `.test` addresses are never sent.
+Tempo sends invitations, password resets and approved reminder types through Neander-managed email. The managed email binding supplies `NEANDER_EMAIL_API_URL` when the AWS foundation enables send recovery. Check **Email & jobs** for delivery outcomes and use the invitation link when email delivery is unavailable. Reserved `.test` addresses are never sent.
 
-The managed schedule calls Tempo through a provisioned function once a minute, including when the app is idle. Keep generated runtime secrets stable so existing encrypted mail jobs can still be read. A delivery with an unknown provider outcome is flagged for review. See [limitations](docs/limitations.md) for delivery details.
+The managed schedule calls Tempo through a provisioned function once a minute, including when the app is idle. Keep generated runtime secrets stable so existing encrypted mail jobs can still be read. A managed request uses the same durable job ID and email content when recovering a lost queue acknowledgement. Tempo checks the provider receipt after Neander queues the email. See [limitations](docs/limitations.md) for delivery details.
 
 ## License
 

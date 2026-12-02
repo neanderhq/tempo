@@ -1,51 +1,53 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { providerSend } from '../app/lib/email.ts';
+import { managedEmail } from '../app/lib/email.ts';
 import { renderEmail } from '../app/lib/email-template.ts';
-import { startSesFixture } from '../scripts/ses-fixture.mjs';
+import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
 
-const message = { to: 'person@example.invalid', subject: 'Reset your Tempo password', text: 'Plain', html: '<p>Html</p>', key: 'password_reset:user-1:abc' };
+const message = { to: 'person@example.invalid', subject: 'Reset your Tempo password', text: 'Plain', html: '<p>Html</p>' };
 let fixture;
 before(async () => {
-  fixture = await startSesFixture();
+  fixture = await startManagedEmailFixture();
   Object.assign(process.env, fixture.environment);
 });
 after(async () => { await fixture.close(); });
 
-test('providerSend uses the signed SES v2 request and the provisioned sender and configuration set', async () => {
-  assert.deepEqual(await providerSend(message), {
-    status: 'provider_accepted', detail: 'Accepted by SES. Inbox delivery is unconfirmed.', providerId: 'ses-fixture-1',
-  });
-  assert.equal(fixture.calls.length, 1);
-  const [{ method, path, authorization, body }] = fixture.calls;
-  assert.equal(method, 'POST');
-  assert.equal(path, '/v2/email/outbound-emails');
-  assert.match(authorization, /^AWS4-HMAC-SHA256 Credential=tempo-test-key/);
-  assert.equal(body.FromEmailAddress, 'Tempo <tempo@example.invalid>');
-  assert.equal(body.ConfigurationSetName, 'tempo-fixture');
-  assert.deepEqual(body.Destination.ToAddresses, [message.to]);
-  assert.equal(body.Content.Simple.Body.Text.Data, message.text);
-  assert.equal(body.Content.Simple.Body.Html.Data, message.html);
+test('managed sender signs the actual POST and receipt lookup for execute-api', async () => {
+  const key = 'password_reset:user-1:abc';
+  const body = JSON.stringify(message);
+  assert.deepEqual(await managedEmail(key, body), { receipt: { status: 'queued' } });
+  assert.deepEqual(await managedEmail(key), { receipt: { status: 'queued' } });
+  const [post, get] = fixture.calls;
+  assert.equal(post.method, 'POST');
+  assert.equal(post.path, '/v1/send');
+  assert.equal(post.key, key);
+  assert.deepEqual(post.body, message);
+  assert.equal(get.method, 'GET');
+  assert.equal(get.path, '/v1/send/' + encodeURIComponent(key));
+  assert.equal(get.rawBody, '');
+  for (const { authorization } of [post, get]) {
+    assert.match(authorization, /^AWS4-HMAC-SHA256 Credential=tempo-test-key\/\d{8}\/us-east-1\/execute-api\/aws4_request/);
+    assert.match(authorization, /SignedHeaders=[^,]*x-amz-security-token/);
+  }
+  assert.match(post.authorization, /SignedHeaders=[^,]*idempotency-key/);
 });
 
-test('providerSend refuses missing configuration and fictional .test addresses without a provider call', async () => {
+test('managed sender distinguishes the provisioned binding and protocol errors', async () => {
+  const body = JSON.stringify(message);
   const count = fixture.calls.length;
-  for (const key of ['AWS_REGION', 'NEANDER_EMAIL_FROM', 'AWS_SES_CONFIGURATION_SET']) {
+  for (const key of ['AWS_REGION', 'NEANDER_EMAIL_API_URL']) {
     delete process.env[key];
-    try { assert.equal((await providerSend(message)).status, 'not_configured', key); }
+    try { assert.deepEqual(await managedEmail('binding', body), { error: 'not_configured' }); }
     finally { process.env[key] = fixture.environment[key]; }
   }
-  assert.equal((await providerSend({ ...message, to: 'Someone@Tempo.TEST' })).status, 'qa_blocked');
   assert.equal(fixture.calls.length, count);
-});
-
-test('providerSend retries only a definite throttle and does not replay a lost reply', async () => {
-  for (const [mode, expected] of [['throttle', 'retry'], ['reject', 'failed'], ['server-error', 'uncertain'], ['lost-reply', 'uncertain'], ['missing-receipt', 'uncertain']]) {
-    const count = fixture.calls.length;
-    fixture.setMode(mode);
-    assert.equal((await providerSend(message)).status, expected, mode);
-    assert.equal(fixture.calls.length, count + 1, mode);
+  assert.deepEqual(await managedEmail('unknown'), { error: 'unknown_key' });
+  for (const [mode, error] of [['denied', 'not_configured'], ['unavailable', 'unavailable'], ['bad-receipt', 'unavailable'], ['invalid', 'invalid_request']]) {
+    fixture.failNext('POST', mode);
+    assert.deepEqual(await managedEmail('protocol-error', body), { error }, mode);
   }
+  await managedEmail('conflict', body);
+  assert.deepEqual(await managedEmail('conflict', JSON.stringify({ ...message, subject: 'Different' })), { error: 'key_conflict' });
 });
 
 test('renderEmail escapes user content in HTML and keeps a plain-text version', () => {
@@ -57,6 +59,42 @@ test('renderEmail escapes user content in HTML and keeps a plain-text version', 
   assert.ok(text.startsWith('Tempo\n'));
   assert.ok(text.includes('Accept invitation: https://tempo.example.com/invite/abc?x=1&y=2'));
   assert.ok(!renderEmail({ kind: 'invitation', subject: 's', text: 't', link: 'javascript:alert(1)' }).html.includes('javascript:'));
+});
+
+test('each current template sends matching context and one explicit action in both alternatives', async () => {
+  const kinds = [
+    ['invitation', '/invite/fictional', 'Accept invitation'],
+    ['password_reset', '/api/auth/reset-password/fictional', 'Choose a new password'],
+    ['submission_due', '/', 'Open Tempo'],
+    ['review_due', '/review', 'Review timesheets'],
+  ];
+  for (const [kind, path, action] of kinds) {
+    const link = `https://tempo.example.invalid${path}`;
+    const company = 'Mélice 東京 🪴 <strong>Studio</strong> https://other.example.invalid';
+    const text = 'An update from your Tempo workspace.';
+    const rendered = renderEmail({ kind, subject: message.subject, text, company, link, templateVersion: 2 });
+    const body = JSON.stringify({ ...message, ...rendered });
+    assert.deepEqual(await managedEmail(`template:${kind}`, body), { receipt: { status: 'queued' } });
+    const payload = fixture.calls.at(-1).body;
+    assert.match(payload.html, /<html lang="en">/);
+    assert.match(payload.html, /data-preview[^>]+>An update from your Tempo workspace\./);
+    assert.deepEqual([...payload.html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]), [link]);
+    assert.ok(payload.html.includes('&lt;strong&gt;Studio&lt;/strong&gt;'));
+    assert.ok(payload.html.includes(`>${action}</a>`));
+    assert.ok(payload.text.includes(`${action}: ${link}`));
+    assert.ok(payload.text.includes(company));
+    assert.ok(payload.text.includes(text));
+  }
+});
+
+test('current attribution bounds oversized company names without splitting a grapheme', () => {
+  const prefix = 'W'.repeat(118);
+  const company = prefix + 'e\u0301' + 'W'.repeat(127_869);
+  const rendered = renderEmail({ kind: 'invitation', subject: message.subject, text: 'A message.', company, templateVersion: 2 });
+  for (const body of [rendered.html, rendered.text]) {
+    assert.ok(body.includes(`${prefix}…`));
+    assert.ok(!body.includes(`${prefix}e`));
+  }
 });
 
 test('every queued email names Tempo in its subject and body', async () => {

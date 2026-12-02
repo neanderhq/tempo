@@ -7,9 +7,9 @@ import { apiRequest, errorMessage, sendJson } from '../lib/client-api';
 type Attempt = { id: string; status: string; detail: string; createdAt: string };
 type Delivery = { id: string; kind: string; to: string | null; status: string; attempts: number; lastError: string | null; nextAt: string; createdAt: string; retryable: boolean; history: Attempt[] };
 
-const statuses = ['pending', 'processing', 'retry', 'provider_accepted', 'failed', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled'];
+const statuses = ['pending', 'processing', 'retry', 'queued', 'provider_accepted', 'failed', 'rejected', 'expired', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled'];
 const kinds: Record<string, string> = { invitation: 'Invitation', password_reset: 'Password reset', submission_due: 'Timesheet due reminder', review_due: 'Review due reminder' };
-const tone = (status: string) => status === 'provider_accepted' ? 'good' : ['failed', 'uncertain'].includes(status) ? 'bad' : ['not_configured', 'qa_blocked', 'cancelled'].includes(status) ? 'quiet' : 'busy';
+const tone = (status: string) => status === 'provider_accepted' ? 'good' : ['failed', 'rejected', 'expired', 'uncertain'].includes(status) ? 'bad' : ['not_configured', 'qa_blocked', 'cancelled'].includes(status) ? 'quiet' : 'busy';
 const pageSize = 25;
 
 export default function JobsView() {

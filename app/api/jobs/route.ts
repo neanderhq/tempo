@@ -1,10 +1,14 @@
 import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
 import { deliveryAttempts, deliveryJobs, deliveryStatuses } from '../../db/schema';
 import { jsonError, jsonOk, pagination, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
-import { retryDelivery, retryableStatuses, unseal } from '../../lib/jobs';
+import { canRetryDelivery, retryDelivery, unseal } from '../../lib/jobs';
 
 function recipient(payload: string) {
   try { return unseal(payload).to; } catch { return null; }
+}
+
+function presentation({ payload, managedRequest, ...job }: typeof deliveryJobs.$inferSelect) {
+  return { ...job, to: recipient(payload), retryable: canRetryDelivery({ status: job.status, managedRequest }) };
 }
 
 export async function GET(request: Request) {
@@ -19,12 +23,12 @@ export async function GET(request: Request) {
       db.select({ total: count() }).from(deliveryJobs).where(scope),
     ]);
     const attempts = rows.length ? await db.select().from(deliveryAttempts).where(and(eq(deliveryAttempts.companyId, actor.companyId), inArray(deliveryAttempts.jobId, rows.map((row) => row.id)))).orderBy(asc(deliveryAttempts.createdAt), asc(deliveryAttempts.id)) : [];
-    const items = rows.map(({ payload, ...job }) => ({ ...job, to: recipient(payload), retryable: (retryableStatuses as readonly string[]).includes(job.status), attempts: job.attempts, history: attempts.filter((attempt) => attempt.jobId === job.id) }));
+    const items = rows.map((job) => ({ ...presentation(job), history: attempts.filter((attempt) => attempt.jobId === job.id) }));
     return jsonOk({ items, page, pageSize, total });
   });
 }
 
-// Manual retry: only failed or not_configured deliveries; uncertain and qa_blocked are refused.
+// A manual retry is available only when no managed request may be in flight.
 export async function POST(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request); requireRole(actor, ['admin']);
@@ -33,7 +37,6 @@ export async function POST(request: Request) {
     const result = await retryDelivery(db, actor.companyId, actor.memberId, body.id);
     if (!result) return jsonError('Delivery not found.', 404);
     if (!result.retried) return jsonError(`A ${result.job.status} delivery cannot be retried.`, 409);
-    const { payload, ...job } = result.job;
-    return jsonOk({ ...job, to: recipient(payload) });
+    return jsonOk(presentation(result.job));
   });
 }

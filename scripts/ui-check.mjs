@@ -175,6 +175,21 @@ try {
   // Member at 375 px: a bad duration (400) and a locked date (409) both keep what was typed.
   const m = pages.member;
   await visit(m, '/', 'Weekly timesheet');
+  // iPhone Safari zooms in on fields smaller than 16px, and its own date control ignores the card's width.
+  for (const size of [{ width: 320, height: 640 }, phone]) {
+    await m.setViewportSize(size);
+    for (const label of ['Entry project', 'Entry task', 'Work date', 'Duration', 'Notes']) {
+      const field = await m.getByLabel(label, { exact: true }).evaluate((node) => {
+        const box = node.getBoundingClientRect(); const form = node.form.getBoundingClientRect(); const style = getComputedStyle(node);
+        return { fits: box.left >= form.left - 1 && box.right <= form.right + 1, fontSize: parseFloat(style.fontSize), appearance: style.appearance };
+      });
+      assert.ok(field.fits, `${label} stays inside its card at ${size.width}px`);
+      assert.ok(field.fontSize >= 16, `${label} uses at least 16px text at ${size.width}px`);
+      if (label === 'Work date') assert.equal(field.appearance, 'none', 'the date field uses the card styling');
+    }
+  }
+  const submitWeek = m.getByRole('button', { name: 'Submit week' });
+  const buttonStyle = () => submitWeek.evaluate((node) => { const style = getComputedStyle(node); return { cursor: style.cursor, opacity: Number(style.opacity) }; });
   await m.getByLabel('Duration').fill('abc');
   await m.getByLabel('Notes').fill('Design review');
   await m.getByRole('button', { name: 'Add entry' }).click();
@@ -198,8 +213,14 @@ try {
   await m.waitForTimeout(1500);
   await m.getByRole('button', { name: 'Stop timer' }).click();
   await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  assert.ok(await submitWeek.isEnabled());
+  assert.deepEqual(await buttonStyle(), { cursor: 'pointer', opacity: 1 });
   await m.getByRole('button', { name: 'Submit week' }).click();
   await m.locator('.state-text', { hasText: 'Submitted' }).waitFor();
+  assert.ok(await submitWeek.isDisabled());
+  const disabledStyle = await buttonStyle();
+  assert.equal(disabledStyle.cursor, 'not-allowed');
+  assert.ok(disabledStyle.opacity < 1, 'a submitted week shows Submit week as unavailable');
 
   // Manager at 375 px: a lost permission (403) and a changed week (409) keep the return comment.
   const g = pages.manager;
