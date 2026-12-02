@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { freePort, waitReady } from './test-server.mjs';
 import { startAuthEmulator } from './identity-fixture.mjs';
@@ -61,6 +61,7 @@ async function pageFor(actor) {
 }
 
 async function press(locator) {
+  await expect(locator).toBeEnabled();
   await locator.focus();
   await locator.press('Enter');
 }
