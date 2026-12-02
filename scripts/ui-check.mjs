@@ -160,6 +160,17 @@ try {
       }
     }
   }
+  // A long email with no spaces or hyphens has nowhere to wrap. It must still stay inside its card on a small phone.
+  const longEmail = `${'longaddress'.repeat(4)}${randomUUID().slice(0, 8)}@tempo.test`;
+  await pool.query('UPDATE "user" SET email=$2 WHERE id=$1', [people.member.userId, longEmail]);
+  await pages.member.setViewportSize({ width: 320, height: 640 });
+  await visit(pages.member, '/settings', 'Settings');
+  const emailLine = pages.member.locator('.panel > .muted', { hasText: longEmail });
+  await emailLine.waitFor();
+  assert.ok(await emailLine.evaluate((node) => node.scrollWidth <= node.clientWidth), 'long email stays inside its card at 320px');
+  await assertFits(pages.member, 'member /settings with a long email at 320px');
+  await pool.query('UPDATE "user" SET email=$2 WHERE id=$1', [people.member.userId, people.member.email]);
+  await pages.member.setViewportSize(phone);
   const memberNav = await pages.member.locator('nav[aria-label="Main"] a').allTextContents();
   assert.ok(!memberNav.some((label) => /Review|Invitations|Audit|Backup/.test(label)), `member sees only their screens: ${memberNav}`);
 
