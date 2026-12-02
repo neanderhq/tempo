@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import pg from 'pg';
 import { freePort, waitReady } from './test-server.mjs';
@@ -172,7 +172,7 @@ try {
         await assertFits(pages[role], `${role} ${path} at ${size.width}px`);
         if (captures) {
           const screen = path === '/' ? 'timesheet' : path.slice(1);
-          await pages[role].screenshot({ path: join(captures, `${role}-${screen}-${size.width}.png`), animations: 'disabled' });
+          await pages[role].screenshot({ path: resolve(captures, `${role}-${screen}-${size.width}.png`), animations: 'disabled' });
         }
       }
     }
