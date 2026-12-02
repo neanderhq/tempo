@@ -12,6 +12,10 @@ export function canRetryDelivery(job: { status: string; managedRequest: string |
   return !job.managedRequest && (job.status === 'failed' || job.status === 'not_configured');
 }
 
+export function canReissueDelivery(job: { kind: string; status: string; managedRequest: string | null }) {
+  return Boolean(job.managedRequest) && job.kind !== 'password_reset' && (job.status === 'rejected' || job.status === 'expired');
+}
+
 export type MailPayload = {
   to: string;
   subject: string;
@@ -114,7 +118,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
 }
 
 // Checked right before sending, so a reminder or invitation that no longer applies is cancelled.
-async function stillWanted(db: Database, job: ClaimedJob, payload: MailPayload) {
+async function stillWanted(db: Database | Tx, job: Pick<ClaimedJob, 'companyId' | 'kind'>, payload: MailPayload) {
   if (job.kind === 'invitation' && payload.invitationId) {
     const [invitation] = await db.select().from(companyInvitations).where(eq(companyInvitations.id, payload.invitationId)).limit(1);
     return Boolean(invitation && invitation.status === 'pending' && invitation.expiresAt > new Date());
@@ -308,11 +312,29 @@ export async function runJobs(options: { db?: Database; now?: Date; limit?: numb
   return { stale, reminders, processed: results.length, results };
 }
 
-// Retries a failed or unconfigured delivery for one company. Returns null when the job does not exist.
-export async function retryDelivery(db: Database, companyId: string, actorId: string, jobId: string) {
+// A retry requeues an unsent job. A deliberate reissue after a definitive result creates one new job.
+export async function retryDelivery(db: Database, companyId: string, actorId: string, jobId: string, action: 'retry' | 'reissue') {
   return db.transaction(async (tx) => {
     const [job] = await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.id, jobId))).for('update');
     if (!job) return null;
+    if (action === 'reissue') {
+      if (!canReissueDelivery(job)) return { job, retried: false as const };
+      const eventKey = `reissue:${job.id}`;
+      const [existing] = await tx.select().from(deliveryJobs).where(eq(deliveryJobs.eventKey, eventKey)).limit(1);
+      if (existing) return { job: existing, retried: true as const };
+      let payload: MailPayload;
+      try { payload = unseal(job.payload); }
+      catch { return { job, retried: false as const }; }
+      if (!await stillWanted(tx, job, payload)) return { job, retried: false as const };
+      const [replacement] = await tx.insert(deliveryJobs).values({
+        companyId, kind: job.kind, eventKey, payload: job.payload,
+      }).returning();
+      await tx.insert(deliveryAttempts).values({
+        companyId, jobId: job.id, status: 'reissued', detail: 'Administrator queued a replacement after a definitive outcome.',
+      });
+      await audit(tx, companyId, actorId, 'delivery_reissued', job.id, { kind: job.kind, previousStatus: job.status, replacementId: replacement.id });
+      return { job: replacement, retried: true as const };
+    }
     if (!canRetryDelivery(job)) return { job, retried: false as const };
     const [updated] = await tx.update(deliveryJobs).set({ status: 'pending', attempts: 0, nextAt: sql`now()`, lastError: null }).where(eq(deliveryJobs.id, job.id)).returning();
     await tx.insert(deliveryAttempts).values({ companyId, jobId: job.id, status: 'pending', detail: `Retry requested by an administrator (was ${job.status})` });

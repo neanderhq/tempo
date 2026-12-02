@@ -5,7 +5,7 @@ import { AppShell, ErrorNote } from './app-shell';
 import { apiRequest, errorMessage, sendJson } from '../lib/client-api';
 
 type Attempt = { id: string; status: string; detail: string; createdAt: string };
-type Delivery = { id: string; kind: string; to: string | null; status: string; attempts: number; lastError: string | null; nextAt: string; createdAt: string; retryable: boolean; history: Attempt[] };
+type Delivery = { id: string; kind: string; to: string | null; status: string; attempts: number; lastError: string | null; nextAt: string; createdAt: string; retryable: boolean; reissuable: boolean; history: Attempt[] };
 
 const statuses = ['pending', 'processing', 'retry', 'queued', 'provider_accepted', 'failed', 'rejected', 'expired', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled'];
 const kinds: Record<string, string> = { invitation: 'Invitation', password_reset: 'Password reset', submission_due: 'Timesheet due reminder', review_due: 'Review due reminder' };
@@ -31,12 +31,12 @@ function Jobs() {
       .catch((caught) => setError(errorMessage(caught, 'Unable to load email and jobs.')));
   }, [page, status, reload]);
 
-  async function retry(id: string) {
+  async function recover(id: string, action: 'retry' | 'reissue') {
     setBusy(id);
     try {
-      await sendJson('/api/jobs', 'POST', { id });
+      await sendJson('/api/jobs', 'POST', { id, action });
       setReload((value) => value + 1);
-    } catch (caught) { setError(errorMessage(caught, 'Retry failed.')); } finally { setBusy(''); }
+    } catch (caught) { setError(errorMessage(caught, 'Could not queue the email.')); } finally { setBusy(''); }
   }
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
@@ -50,7 +50,9 @@ function Jobs() {
           {item.history.length > 0 && <details className="job-history"><summary>{item.history.length} {item.history.length === 1 ? 'attempt' : 'attempts'}</summary>{item.history.map((attempt) => <small key={attempt.id}>{new Date(attempt.createdAt).toLocaleString()} · {attempt.status.replace('_', ' ')} · {attempt.detail}</small>)}</details>}
         </div>
         <span className={`job-status ${tone(item.status)}`}>{item.status.replace('_', ' ')}</span>
-        {item.retryable && <button className="quiet-button" disabled={busy === item.id} onClick={() => retry(item.id)}>{busy === item.id ? 'Retrying…' : 'Retry'}</button>}
+        {item.retryable && <button className="quiet-button" disabled={busy === item.id} onClick={() => recover(item.id, 'retry')}>{busy === item.id ? 'Retrying…' : 'Retry'}</button>}
+        {item.reissuable && <button className="quiet-button" disabled={busy === item.id} onClick={() => recover(item.id, 'reissue')}>{busy === item.id ? 'Queuing…' : 'Send again'}</button>}
+        {item.kind === 'password_reset' && ['rejected', 'expired'].includes(item.status) && <small>Ask the person to request a fresh reset link.</small>}
       </div>)}</div>
       {!items.length && !error && <p className="muted">No email has been queued yet.</p>}
       {pages > 1 && <div className="jobs-pager"><button className="quiet-button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span className="muted">Page {page} of {pages}</span><button className="quiet-button" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div>}

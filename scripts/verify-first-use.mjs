@@ -87,11 +87,31 @@ async function invite(admin, email, role, managerName) {
   await press(admin.getByRole('button', { name: 'Send invitation' }));
   await admin.getByRole('status').filter({ hasText: 'Invitation created' }).waitFor();
   await checkpoint(admin, role + '-invite');
-  await scheduleHandler(scheduled.at(-1).body.Target.Input ? JSON.parse(scheduled.at(-1).body.Target.Input) : {});
-  const message = mail.calls.find(call => call.method === 'POST' && call.body.to === email
+  const tick = () => scheduleHandler(JSON.parse(scheduled.at(-1).body.Target.Input));
+  const messages = () => mail.calls.filter(call => call.method === 'POST' && call.body.to === email
     && call.body.subject.includes('invited'));
-  assert.ok(message, 'The scheduled callback dispatched a signed managed email invitation request');
-  const link = message.body.text.match(/https?:\/\/[^\s]+\/invite\/[A-Za-z0-9_-]+/)?.[0];
+  await tick();
+  const first = messages()[0];
+  assert.ok(first, 'The scheduled callback dispatched a signed managed email invitation request');
+  if (role === 'manager') {
+    mail.finish(first.key, 'rejected');
+    await db.query("UPDATE delivery_jobs SET next_at = now() WHERE id=$1", [first.key]);
+    await tick();
+    await admin.goto(origin + '/jobs');
+    const rejected = admin.locator('.job-row', { hasText: email }).filter({ hasText: 'rejected' });
+    await rejected.waitFor();
+    await checkpoint(admin, 'invitation-rejected');
+    await press(rejected.getByRole('button', { name: 'Send again' }));
+    await rejected.getByRole('button', { name: 'Send again' }).waitFor({ state: 'detached' });
+    await tick();
+    assert.equal(messages().length, 2);
+    assert.notEqual(messages()[1].key, first.key);
+  }
+  const message = messages().at(-1);
+  assert.equal(mail.attempt(message.key, 'accepted'), true);
+  const delivered = mail.inbox.find(({ to, key }) => to === email && key === message.key);
+  assert.ok(delivered, 'The signed managed email reached the disposable inbox');
+  const link = delivered.text.match(/https?:\/\/[^\s]+\/invite\/[A-Za-z0-9_-]+/)?.[0];
   assert.ok(link?.startsWith(origin + '/invite/'));
   return link;
 }
@@ -123,7 +143,7 @@ try {
   await db.connect();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM companies')).rows[0].count, 0);
   identity = await startAuthEmulator();
-  mail = await startManagedEmailFixture({ autoAccept: true });
+  mail = await startManagedEmailFixture();
   scheduler = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);

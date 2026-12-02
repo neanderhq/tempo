@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { after, before, mock, test } from 'node:test';
 import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
-import { call, company, db, expectStatus, origin, person, pool } from './support/fixtures.mjs';
+import { call, company, db, entry, expectStatus, origin, person, pool, project } from './support/fixtures.mjs';
 
 // The jobs runner sees the whole database, so scripts/run-tests.mjs runs this file separately.
 const { queueMail, runJobs, unseal } = await import('../app/lib/jobs.ts');
 const jobsRoute = await import('../app/api/jobs/route.ts');
 const tickRoute = await import('../app/api/jobs/tick/route.ts');
 const invitationRoute = await import('../app/api/invitations/route.ts');
+const authRoute = await import('../app/api/auth/[...all]/route.ts');
+const timesheetRoute = await import('../app/api/timesheets/route.ts');
 let mail;
 before(async () => {
   mail = await startManagedEmailFixture();
@@ -174,11 +178,14 @@ for (const late of [false, true]) {
     assert.equal(waiting.provider_id, null);
     const retry = await call(jobsRoute.POST, admin, '/api/jobs', { body: { id: record.id } });
     await expectStatus(retry, 409);
+    await expectStatus(await call(jobsRoute.POST, admin, '/api/jobs', { body: { id: record.id, action: 'reissue' } }), 409);
     mail.advance(119);
     assert.equal(mail.attempt(record.id, 'after-acceptance'), false);
     if (late) {
       mail.advance(1);
       assert.equal(mail.attempt(record.id, 'after-acceptance'), true);
+      mail.advance(120);
+      assert.equal(mail.attempt(record.id, 'after-acceptance'), false, 'another timeout cannot authorize a third submission');
     }
     mail.feedback(record.id, 0);
     if (late) mail.feedback(record.id, 1);
@@ -187,6 +194,7 @@ for (const late of [false, true]) {
     assert.equal((await job(record.event_key)).provider_id, mail.jobs.get(record.id).submissions[0]);
     assert.equal((await job(record.event_key)).status, 'provider_accepted');
     assert.equal(mail.jobs.get(record.id).submissions.length, late ? 2 : 1);
+    assert.equal(mail.inbox.filter(({ key }) => key === record.id).length, late ? 2 : 1);
     mail.advance(3600);
     assert.equal(mail.attempt(record.id, 'after-acceptance'), false);
     assert.deepEqual(providerCalls(record.id).map(({ method }) => method), ['POST', 'GET', 'GET']);
@@ -211,6 +219,51 @@ test('receipt states survive transient lookup failure and definitively rejected 
     await dueNow(id);
     await run();
     assert.deepEqual(providerCalls(id).map(({ method }) => method), ['POST', 'GET', 'GET']);
+  }
+});
+
+test('only an administrator can reissue a definitive new job and concurrent clicks create one replacement', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const foreign = await person(await company(), 'admin');
+  const reissue = (actor, id) => call(jobsRoute.POST, actor, '/api/jobs', { body: { id, action: 'reissue' } });
+  for (const status of ['rejected', 'expired']) {
+    const { invitation, record } = await invite(admin);
+    await dueNow(record.id);
+    await run();
+    await expectStatus(await reissue(admin, record.id), 409);
+    mail.finish(record.id, status);
+    await dueNow(record.id);
+    await run();
+    await expectStatus(await reissue(manager, record.id), 403);
+    await expectStatus(await reissue(foreign, record.id), 404);
+    const list = await expectStatus(await call(jobsRoute.GET, admin, '/api/jobs', { method: 'GET' }), 200);
+    assert.equal(list.items.find(({ id }) => id === record.id).reissuable, true);
+    if (status === 'expired') {
+      await pool.query("UPDATE company_invitations SET status='revoked' WHERE id=$1", [invitation.id]);
+      await expectStatus(await reissue(admin, record.id), 409);
+      assert.equal(await job(`reissue:${record.id}`), undefined);
+      continue;
+    }
+    const replacements = await Promise.all([reissue(admin, record.id), reissue(admin, record.id)]);
+    const [first, second] = await Promise.all(replacements.map(response => expectStatus(response, 200)));
+    assert.equal(first.id, second.id);
+    assert.notEqual(first.id, record.id);
+    assert.equal(first.managedRequest, undefined);
+    const replacement = await job(`reissue:${record.id}`);
+    assert.equal(replacement.payload, record.payload);
+    assert.equal((await job(record.event_key)).status, status);
+    const audit = await pool.query("SELECT details FROM audit_events WHERE subject=$1 AND action='delivery_reissued'", [record.id]);
+    assert.deepEqual(audit.rows.map(row => row.details.replacementId), [replacement.id]);
+    await dueNow(replacement.id);
+    await run();
+    assert.equal(mail.attempt(replacement.id, 'accepted'), true);
+    await dueNow(replacement.id);
+    await run();
+    assert.equal((await job(replacement.event_key)).status, 'provider_accepted');
+    assert.equal(mail.jobs.get(record.id).submissions.length, 0);
+    assert.deepEqual(providerCalls(replacement.id).map(({ method }) => method), ['POST', 'GET']);
   }
 });
 
@@ -284,6 +337,85 @@ test('only an admin can retry, only failed or not_configured jobs, and the retry
     assert.ok(Array.isArray(item.history));
   }
   assert.equal((await call(jobsRoute.GET, manager, '/api/jobs', { method: 'GET' })).status, 403);
+});
+
+test('ordinary routes and scheduled jobs emit complete matching HTML and text for all four email kinds', async () => {
+  const cases = {
+    normal: 'Cedar Harbor',
+    unicode: 'Mélice 東京 <strong>Studio</strong> https://other.example.invalid ' + 'Ŵ'.repeat(55),
+    'max-rename': 'W'.repeat(127_989),
+  };
+  const captured = {};
+  for (const [scenario, name] of Object.entries(cases)) {
+    const companyId = await company({ name });
+    const admin = await person(companyId, 'admin');
+    const manager = await person(companyId, 'manager');
+    const member = await person(companyId, 'member', { managerId: manager.id });
+    const managerEmail = `review-${scenario}@example.invalid`;
+    const adminEmail = `submit-${scenario}@example.invalid`;
+    const memberEmail = `reset-${scenario}@example.invalid`;
+    for (const [actor, email] of [[admin, adminEmail], [manager, managerEmail], [member, memberEmail]]) {
+      await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [email, actor.userId]);
+    }
+
+    const invitation = await invite(admin);
+    await expectStatus(await call(authRoute.POST, member, '/api/auth/request-password-reset', {
+      body: { email: memberEmail }, headers: { origin },
+    }), 200);
+    const reset = (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId])).rows[0];
+    const work = await project(companyId, [member.id]);
+    const week = '2026-11-30';
+    await entry(member, work.id, week, 1800);
+    await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', { body: { action: 'submit', weekStartDate: week } }), 200);
+    const now = new Date(week + 'T18:00:00Z');
+    await run({ now, limit: 0 });
+    const submit = await job(`reminder:member:${admin.id}:submission_due:${week}`);
+    const review = (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId])).rows[0];
+    assert.ok(submit && review);
+    const casesByKind = [
+      [invitation.record, invitation.invitation.email, invitation.acceptPath],
+      [reset, memberEmail, '/api/auth/reset-password/'],
+      [submit, adminEmail, '/'],
+      [review, managerEmail, '/review'],
+    ];
+    captured[scenario] = {};
+    for (const [record, to, path] of casesByKind) {
+      assert.ok(path, record.kind);
+      await dueNow(record.id);
+      await run({ now });
+      const post = providerCalls(record.id).find(({ method }) => method === 'POST');
+      assert.equal(post.body.to, to);
+      assert.match(post.body.subject, /Tempo/);
+      assert.match(post.body.html, /<html lang="en">/);
+      assert.match(post.body.html, /data-preview/);
+      assert.ok(!post.body.html.includes('<strong>Studio</strong>'));
+      const links = [...post.body.html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
+      assert.equal(links.length, 1);
+      assert.ok(post.body.text.includes(links[0]));
+      if (record.kind === 'password_reset') {
+        assert.ok(links[0].startsWith(origin + path));
+        const token = links[0].split('/').at(-1);
+        const valid = await authRoute.GET(new Request(links[0]));
+        assert.equal(valid.status, 302);
+        assert.ok(valid.headers.get('location').endsWith(`token=${token}`));
+      } else {
+        assert.equal(links[0], origin + path);
+      }
+      if (record.kind === 'invitation') assert.match(post.body.text, /expires in 7 days/);
+      assert.equal(mail.attempt(record.id, 'accepted'), true);
+      await dueNow(record.id);
+      await run({ now });
+      assert.equal((await job(record.event_key)).status, 'provider_accepted');
+      const delivered = mail.inbox.find(({ key }) => key === record.id);
+      assert.equal(delivered.to, to);
+      captured[scenario][record.kind] = { ...post.body, expectedAction: links[0] };
+    }
+  }
+  const directory = process.env.TEMPO_EMAIL_CAPTURE_DIR;
+  if (directory) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(join(directory, 'sender-payloads.json'), JSON.stringify(captured, null, 2), { mode: 0o600 });
+  }
 });
 
 test('the scheduler tick needs the Bearer JOB_TICK_SECRET', async () => {

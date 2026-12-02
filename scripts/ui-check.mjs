@@ -160,6 +160,8 @@ try {
   }
 
   // Every screen each role can open: title, no sideways overflow and reachable controls, at both widths.
+  const captures = process.env.TEMPO_UI_CAPTURE;
+  if (captures) mkdirSync(captures, { recursive: true });
   for (const role of ['member', 'manager', 'admin']) {
     const visible = role === 'member' ? screens.member : role === 'manager' ? [...screens.member, ...screens.manager] : [...screens.member, ...screens.manager, ...screens.admin];
     for (const size of [desktop, phone]) {
@@ -168,6 +170,10 @@ try {
         await visit(pages[role], path, heading);
         assert.equal(await pages[role].title(), title, `${role} ${path}`);
         await assertFits(pages[role], `${role} ${path} at ${size.width}px`);
+        if (captures) {
+          const screen = path === '/' ? 'timesheet' : path.slice(1);
+          await pages[role].screenshot({ path: join(captures, `${role}-${screen}-${size.width}.png`), animations: 'disabled' });
+        }
       }
     }
   }

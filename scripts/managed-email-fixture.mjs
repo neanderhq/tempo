@@ -5,6 +5,7 @@ import { once } from 'node:events';
 // This fixture models the documented receipt API and controlled SES outcomes.
 export async function startManagedEmailFixture({ autoAccept = false } = {}) {
   const calls = [];
+  const inbox = [];
   const jobs = new Map();
   let fault;
   let clock = Math.floor(Date.now() / 1000);
@@ -25,6 +26,7 @@ export async function startManagedEmailFixture({ autoAccept = false } = {}) {
     }
     const providerId = 'ses-fixture-' + ++messageId;
     job.submissions.push(providerId);
+    inbox.push({ key, providerId, ...JSON.parse(job.rawBody) });
     if (outcome === 'after-acceptance') {
       job.status = 'uncertain';
       job.retryAt = job.submissions.length === 1 ? clock + 120 : undefined;
@@ -80,7 +82,7 @@ export async function startManagedEmailFixture({ autoAccept = false } = {}) {
       AWS_SESSION_TOKEN: 'fictional-fixture-session',
       AWS_REGION: 'us-east-1',
     },
-    calls, jobs, attempt,
+    calls, inbox, jobs, attempt,
     failNext: (method, mode) => { fault = { method, mode }; },
     advance: (seconds) => { clock += seconds; },
     finish: (key, status) => {
