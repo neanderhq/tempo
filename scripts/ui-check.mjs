@@ -134,6 +134,8 @@ try {
   // Accounts go through real sign-up; the company and its roles are arranged directly in the database.
   pool = new pg.Pool({ connectionString: env.TEST_DATABASE_URL });
   people.admin.email = setupEmail;
+  const longEmail = `${'longaddress'.repeat(4)}${randomUUID().slice(0, 8)}@tempo.test`;
+  people.member.email = longEmail;
   assert.equal((await pool.query('SELECT id FROM "user" WHERE email=$1', [setupEmail])).rowCount, 0);
   const companyId = (await pool.query("INSERT INTO companies (name, timezone, week_start) VALUES ('Tempo UI Check', 'UTC', 1) RETURNING id")).rows[0].id;
   for (const person of Object.values(people)) {
@@ -169,6 +171,14 @@ try {
       }
     }
   }
+  // A long email with no spaces or hyphens has nowhere to wrap. It must still stay inside its card on a small phone.
+  await pages.member.setViewportSize({ width: 320, height: 640 });
+  await visit(pages.member, '/settings', 'Settings');
+  const emailLine = pages.member.locator('.panel > .muted', { hasText: longEmail });
+  await emailLine.waitFor();
+  assert.ok(await emailLine.evaluate((node) => node.scrollWidth <= node.clientWidth), 'long email stays inside its card at 320px');
+  await assertFits(pages.member, 'member /settings with a long email at 320px');
+  await pages.member.setViewportSize(phone);
   const memberNav = await pages.member.locator('nav[aria-label="Main"] a').allTextContents();
   assert.ok(!memberNav.some((label) => /Review|Invitations|Audit|Backup/.test(label)), `member sees only their screens: ${memberNav}`);
 
