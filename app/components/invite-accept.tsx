@@ -1,12 +1,14 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard, ErrorNote } from './app-shell';
 import { ApiError, apiRequest, companyStorageKey, errorMessage, sendJson } from '../lib/client-api';
 
 // The link in an invitation email. A signed-in person accepts it directly; anyone else creates an account
-// (or signs in) first, then accepts. The token never leaves this page except to the accept request.
+// (or signs in) first, then accepts. Only Tempo's invitation and enrollment requests receive the token.
 export default function InviteAccept({ token }: { token: string }) {
   const [status, setStatus] = useState<'checking' | 'signed-in' | 'signed-out' | 'done'>('checking');
   const [account, setAccount] = useState({ name: '', email: '', password: '' });
@@ -38,7 +40,7 @@ export default function InviteAccept({ token }: { token: string }) {
   async function createAccount(event: FormEvent) {
     event.preventDefault();
     await run(async () => {
-      await apiRequest('/api/auth/sign-up/email', { method: 'POST', body: JSON.stringify(account) });
+      await apiRequest('/api/auth/sign-up/email', { method: 'POST', body: JSON.stringify({ ...account, token }) });
       setStatus('signed-in');
       await accept();
     });
@@ -47,13 +49,13 @@ export default function InviteAccept({ token }: { token: string }) {
   const signIn = `/login?next=${encodeURIComponent(`/invite/${token}`)}`;
   if (status === 'checking') return <AuthCard><p className="muted">Checking your invitation…</p></AuthCard>;
   if (status === 'done') return <AuthCard><h1>Welcome to Tempo</h1><p className="muted">Opening your workspace…</p></AuthCard>;
-  if (status === 'signed-in') return <AuthCard><h1>Join this Tempo company</h1><p className="muted">Accept the invitation with the account you are signed in to. It must use the invited email address.</p><ErrorNote message={error} /><button className="start-button" disabled={busy} onClick={() => void run(accept)}>{busy ? 'Joining…' : 'Accept invitation'}</button><a className="text-button" href={signIn}>Use a different account</a></AuthCard>;
+  if (status === 'signed-in') return <AuthCard><h1>Join this Tempo company</h1><p className="muted">Accept the invitation with the account you are signed in to. It must use the invited email address.</p><ErrorNote message={error} /><Button className="start-button" disabled={busy} onClick={() => void run(accept)}>{busy ? 'Joining…' : 'Accept invitation'}</Button><a className="text-button" href={signIn}>Use a different account</a></AuthCard>;
   return <AuthCard><h1>You&apos;re invited</h1><p className="muted">Create your Tempo account with the email address the invitation was sent to.</p>
     <form onSubmit={createAccount}>
-      <label>Your name<input required autoComplete="name" value={account.name} onChange={(event) => setAccount({ ...account, name: event.target.value })} /></label>
-      <label>Email<input required type="email" autoComplete="email" value={account.email} onChange={(event) => setAccount({ ...account, email: event.target.value })} /></label>
-      <label>Password<input required type="password" minLength={12} autoComplete="new-password" value={account.password} onChange={(event) => setAccount({ ...account, password: event.target.value })} /></label>
-      <button className="start-button" disabled={busy}>{busy ? 'Creating account…' : 'Create account and join'}</button>
+      <label>Your name<Input required autoComplete="name" value={account.name} onChange={(event) => setAccount({ ...account, name: event.target.value })} /></label>
+      <label>Email<Input required type="email" autoComplete="email" value={account.email} onChange={(event) => setAccount({ ...account, email: event.target.value })} /></label>
+      <label>Password<Input required type="password" minLength={12} autoComplete="new-password" value={account.password} onChange={(event) => setAccount({ ...account, password: event.target.value })} /></label>
+      <Button className="start-button" disabled={busy}>{busy ? 'Creating account…' : 'Create account and join'}</Button>
     </form>
     <ErrorNote message={error} />
     <a className="text-button" href={signIn}>I already have an account</a>

@@ -173,7 +173,7 @@ function Projects({ viewer, clients, projects, people, reload }: { viewer: Viewe
     if (await action.run(() => sendJson('/api/projects', 'PATCH', { id: project.id, archived: true }), `${project.name} archived.`, 'Could not archive the project.')) await reload();
   }
 
-  return <section className="panel wide"><p className="eyebrow">Work</p><h2>Clients and projects</h2>
+  return <section id="clients-projects" className="panel wide"><p className="eyebrow">Work</p><h2>Clients and projects</h2>
     <Messages error={action.error} notice={action.notice} />
     <div className="entry-list">{projects.map((project) => <div className="entry-row wrap" key={project.id}>
       <div className="entry-main"><strong>{project.name} <small className="muted">({project.code})</small></strong><small>{clientById.get(project.clientId) ?? 'Client'} · {project.billableDefault ? 'billable' : 'non-billable'} · {project.memberIds?.length ?? 0} people</small></div>

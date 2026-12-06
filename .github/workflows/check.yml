@@ -66,8 +66,10 @@ jobs:
       - run: python3 -m pip install PyYAML==6.0.3
       - run: pnpm verify
       - run: pnpm exec playwright install --with-deps chromium
-      - name: Walk every screen as admin, manager and member at desktop and 390 px
+      - name: Walk every screen as admin, manager and member at desktop and 375 px
         run: pnpm test:ui
+      - name: Verify the empty-database journey, scheduled mail and approval
+        run: pnpm test:first-use
   production:
     name: Runtime security
     runs-on: ubuntu-24.04

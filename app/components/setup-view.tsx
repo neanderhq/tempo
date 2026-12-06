@@ -1,10 +1,12 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { Input } from '@/components/ui/input';
 import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard, ErrorNote } from './app-shell';
 import { ApiError, apiRequest, errorMessage } from '../lib/client-api';
-import { authClient } from '../lib/auth-client';
 
 type SetupStatus = { setupOpen: boolean };
 type SetupValues = { name: string; email: string; companyName: string; timezone: string; weekStart: string; setupKey: string };
@@ -36,14 +38,18 @@ export default function SetupView() {
     if (password !== confirmPassword) { setError('The passwords do not match.'); return; }
     setBusy(true);
     try {
-      const signup = await authClient.signUp.email({ name: values.name, email: values.email, password });
-      if (signup.error) throw new Error(signup.error.message || 'Tempo could not create your account.');
-      await apiRequest('/api/setup', { method: 'POST', body: JSON.stringify({ name: values.companyName, timezone: values.timezone, weekStart: Number(values.weekStart), setupKey: values.setupKey }) });
+      await apiRequest('/api/setup', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: values.companyName, timezone: values.timezone, weekStart: Number(values.weekStart), setupKey: values.setupKey,
+          account: { name: values.name, email: values.email, password },
+        }),
+      });
       router.push('/');
     } catch (caught) {
       if (caught instanceof ApiError) {
         if (caught.status === 400) setError(`Please check the details and try again. ${caught.message}`);
-        else if (caught.status === 401) setError('Your account was created, but Tempo could not confirm your sign-in. Sign in and try setup again. Your details are still here.');
+        else if (caught.status === 401) setError('Tempo could not confirm those account details. Check the email and password and try again.');
         else if (caught.status === 403) setError('That company setup key is not correct. Check the key and try again.');
         else if (caught.status === 409) setError('Tempo is already set up. Sign in to continue.');
         else if (caught.status === 503) setError('First-time setup is temporarily unavailable. Ask your Tempo administrator to configure the company setup key.');
@@ -58,16 +64,16 @@ export default function SetupView() {
 
   return <AuthCard><p className="eyebrow">Your team&apos;s time, in rhythm</p><h1>Set up Tempo</h1><p className="muted">Create your account and your company workspace.</p>
     <form onSubmit={submit}>
-      <label>Full name<input required autoComplete="name" value={values.name} onChange={(e) => change('name', e.target.value)} /></label>
-      <label>Email<input required type="email" autoComplete="email" value={values.email} onChange={(e) => change('email', e.target.value)} /></label>
-      <label>Password<input required type="password" autoComplete="new-password" minLength={12} value={password} onChange={(e) => setPassword(e.target.value)} /><small className="muted">At least 12 characters.</small></label>
-      <label>Confirm password<input required type="password" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></label>
-      <label>Company name<input required maxLength={120} autoComplete="organization" value={values.companyName} onChange={(e) => change('companyName', e.target.value)} /></label>
-      <label>Timezone (IANA)<input required value={values.timezone} onChange={(e) => change('timezone', e.target.value)} /></label>
-      <label>Week starts on<select value={values.weekStart} onChange={(e) => change('weekStart', e.target.value)}><option value="1">Monday</option><option value="0">Sunday</option><option value="6">Saturday</option></select></label>
-      <label>Company setup key<input required type="password" autoComplete="off" value={values.setupKey} onChange={(e) => change('setupKey', e.target.value)} /></label>
+      <Label>Full name<Input required autoComplete="name" value={values.name} onChange={(e) => change('name', e.target.value)} /></Label>
+      <Label>Email<Input required type="email" autoComplete="email" value={values.email} onChange={(e) => change('email', e.target.value)} /></Label>
+      <Label>Password<Input required type="password" autoComplete="new-password" minLength={12} value={password} onChange={(e) => setPassword(e.target.value)} /><small className="muted">At least 12 characters.</small></Label>
+      <Label>Confirm password<Input required type="password" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></Label>
+      <Label>Company name<Input required maxLength={120} autoComplete="organization" value={values.companyName} onChange={(e) => change('companyName', e.target.value)} /></Label>
+      <Label>Timezone (IANA)<Input required value={values.timezone} onChange={(e) => change('timezone', e.target.value)} /></Label>
+      <Label>Week starts on<select value={values.weekStart} onChange={(e) => change('weekStart', e.target.value)}><option value="1">Monday</option><option value="0">Sunday</option><option value="6">Saturday</option></select></Label>
+      <Label>Company setup key<Input required type="password" autoComplete="off" value={values.setupKey} onChange={(e) => change('setupKey', e.target.value)} /></Label>
       <ErrorNote message={error} />
-      <button className="start-button" type="submit" disabled={busy}>{busy ? 'Setting up…' : 'Create company'}</button>
+      <Button className="start-button" type="submit" disabled={busy}>{busy ? 'Setting up…' : 'Create company'}</Button>
     </form>
     <a className="text-button setup-sign-in" href="/login">Already have an account? Sign in</a>
   </AuthCard>;

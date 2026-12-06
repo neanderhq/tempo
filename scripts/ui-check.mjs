@@ -1,25 +1,26 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import pg from 'pg';
 import { freePort, waitReady } from './test-server.mjs';
+import { startAuthEmulator } from './identity-fixture.mjs';
 
-// Real-browser walk through every screen as an admin, a manager and a member, on desktop and at 390 px:
+// Real-browser walk through every screen as an admin, a manager and a member, on desktop and at 375 px:
 // the built app (pnpm build) against a throwaway database. It checks "... · Tempo" titles, that no page
 // overflows sideways or hides a control, and that 400/403/409 refusals show a message and keep typed input.
 if (!existsSync('.next/standalone/server.js')) throw new Error('Run pnpm build first.');
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
 env.COMPANY_SETUP_KEY ||= randomBytes(32).toString('hex');
-let dataDir; let server; let browser; let pool;
-const desktop = { width: 1280, height: 800 }; const phone = { width: 390, height: 844 };
+let dataDir; let server; let browser; let pool; let identity;
+const desktop = { width: 1280, height: 800 }; const phone = { width: 375, height: 844 };
 
-function startDatabase() {
+async function startDatabase() {
   if (env.TEST_DATABASE_URL) return;
-  const port = 5434;
+  const port = await freePort();
   dataDir = mkdtempSync(join(tmpdir(), 'tempo-ui-postgres-'));
   execFileSync('initdb', ['-D', dataDir, '--no-locale', '--encoding=UTF8', '-A', 'trust', '-U', 'tempo'], { env, stdio: 'ignore' });
   execFileSync('pg_ctl', ['-D', dataDir, '-o', `-p ${port} -h 127.0.0.1`, '-l', join(dataDir, 'log'), '-w', 'start'], { env, stdio: 'ignore' });
@@ -90,7 +91,9 @@ const screens = {
 };
 
 try {
-  startDatabase();
+  identity = await startAuthEmulator();
+  Object.assign(env, identity.environment);
+  await startDatabase();
   execFileSync(process.execPath, ['.neander/migrate.mjs'], { env: { ...env, DATABASE_URL: env.TEST_DATABASE_URL }, stdio: 'inherit' });
   const port = await freePort(); origin = `http://127.0.0.1:${port}`;
   let exited = false;
@@ -100,8 +103,9 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const setupPage = await browser.newPage({ viewport: phone, timezoneId: 'Europe/Rome' });
+  await setupPage.goto(origin);
+  await setupPage.getByRole('link', { name: 'Set up Tempo', exact: true }).press('Enter');
   setupPage.on('pageerror', (error) => pageErrors.push(`setup: ${error.message}`));
-  await setupPage.goto(`${origin}/setup`);
   await setupPage.getByRole('heading', { name: 'Set up Tempo' }).waitFor();
   for (const label of ['Full name', 'Email', 'Confirm password', 'Company name', 'Timezone (IANA)', 'Week starts on', 'Company setup key']) await setupPage.getByLabel(label).waitFor();
   assert.equal(await setupPage.locator('input[autocomplete="new-password"]').count(), 2);
@@ -122,19 +126,26 @@ try {
   assert.equal(await setupPage.getByLabel('Company name').inputValue(), 'UI Setup Company');
   assert.equal(await setupPage.getByLabel('Company setup key').inputValue(), 'incorrect-key');
   assert.deepEqual(await setupPage.locator('input[autocomplete="new-password"]').evaluateAll((fields) => fields.map((field) => field.value)), ['', '']);
-  await assertFits(setupPage, '/setup at 390px');
+  await assertFits(setupPage, '/setup at 375px');
+  const rejectedUser = await setupPage.request.get(origin + '/api/auth/get-session');
+  assert.equal(await rejectedUser.json(), null, 'No account session created by incorrect key');
   await setupPage.close();
 
   // Accounts go through real sign-up; the company and its roles are arranged directly in the database.
   pool = new pg.Pool({ connectionString: env.TEST_DATABASE_URL });
   people.admin.email = setupEmail;
-  people.admin.userId = (await pool.query('SELECT id FROM "user" WHERE email=$1', [setupEmail])).rows[0].id;
-  for (const person of Object.values(people).filter((person) => person.role !== 'admin')) {
-    const response = await fetch(`${origin}/api/auth/sign-up/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ name: person.name, email: person.email, password }) });
+  const longEmail = `${'longaddress'.repeat(4)}${randomUUID().slice(0, 8)}@tempo.test`;
+  people.member.email = longEmail;
+  assert.equal((await pool.query('SELECT id FROM "user" WHERE email=$1', [setupEmail])).rowCount, 0);
+  const companyId = (await pool.query("INSERT INTO companies (name, timezone, week_start) VALUES ('Tempo UI Check', 'UTC', 1) RETURNING id")).rows[0].id;
+  for (const person of Object.values(people)) {
+    const token = randomBytes(32).toString('base64url');
+    const hash = createHash('sha256').update(token).digest('hex');
+    await pool.query("INSERT INTO company_invitations (company_id,email,role,token_hash,expires_at) VALUES ($1,$2,$3,$4,now()+interval '1 day')", [companyId, person.email, person.role, hash]);
+    const response = await fetch(`${origin}/api/auth/sign-up/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ name: person.name, email: person.email, password, token }) });
     assert.equal(response.status, 200, await response.clone().text());
     person.userId = (await response.json()).user.id;
   }
-  const companyId = (await pool.query("INSERT INTO companies (name, timezone, week_start) VALUES ('Tempo UI Check', 'UTC', 1) RETURNING id")).rows[0].id;
   const member = async (person, managerId = null) => (person.id = (await pool.query('INSERT INTO members (company_id, user_id, role, manager_id) VALUES ($1,$2,$3,$4) RETURNING id', [companyId, person.userId, person.role, managerId])).rows[0].id);
   await member(people.admin); await member(people.manager); await member(people.member, people.manager.id);
   const clientId = (await pool.query("INSERT INTO clients (company_id, name) VALUES ($1, 'Acme') RETURNING id", [companyId])).rows[0].id;
@@ -149,6 +160,8 @@ try {
   }
 
   // Every screen each role can open: title, no sideways overflow and reachable controls, at both widths.
+  const captures = process.env.TEMPO_UI_CAPTURE;
+  if (captures) mkdirSync(captures, { recursive: true });
   for (const role of ['member', 'manager', 'admin']) {
     const visible = role === 'member' ? screens.member : role === 'manager' ? [...screens.member, ...screens.manager] : [...screens.member, ...screens.manager, ...screens.admin];
     for (const size of [desktop, phone]) {
@@ -157,13 +170,25 @@ try {
         await visit(pages[role], path, heading);
         assert.equal(await pages[role].title(), title, `${role} ${path}`);
         await assertFits(pages[role], `${role} ${path} at ${size.width}px`);
+        if (captures) {
+          const screen = path === '/' ? 'timesheet' : path.slice(1);
+          await pages[role].screenshot({ path: resolve(captures, `${role}-${screen}-${size.width}.png`), animations: 'disabled' });
+        }
       }
     }
   }
+  // A long email with no spaces or hyphens has nowhere to wrap. It must still stay inside its card on a small phone.
+  await pages.member.setViewportSize({ width: 320, height: 640 });
+  await visit(pages.member, '/settings', 'Settings');
+  const emailLine = pages.member.locator('.panel > .muted', { hasText: longEmail });
+  await emailLine.waitFor();
+  assert.ok(await emailLine.evaluate((node) => node.scrollWidth <= node.clientWidth), 'long email stays inside its card at 320px');
+  await assertFits(pages.member, 'member /settings with a long email at 320px');
+  await pages.member.setViewportSize(phone);
   const memberNav = await pages.member.locator('nav[aria-label="Main"] a').allTextContents();
   assert.ok(!memberNav.some((label) => /Review|Invitations|Audit|Backup/.test(label)), `member sees only their screens: ${memberNav}`);
 
-  // Member at 390 px: a bad duration (400) and a locked date (409) both keep what was typed.
+  // Member at 375 px: a bad duration (400) and a locked date (409) both keep what was typed.
   const m = pages.member;
   await visit(m, '/', 'Weekly timesheet');
   // iPhone Safari zooms in on fields smaller than 16px, and its own date control ignores the card's width.
@@ -193,14 +218,14 @@ try {
   await m.getByRole('alert').filter({ hasText: 'conflicts with the latest data' }).filter({ hasText: 'Your unsent input is still here' }).waitFor();
   assert.equal(await m.getByLabel('Duration').inputValue(), '1:30');
   assert.equal(await m.getByLabel('Notes').inputValue(), 'Design review');
-  await assertFits(m, 'member error at 390px');
+  await assertFits(m, 'member error at 375px');
   await pool.query('UPDATE companies SET cutoff_lock_date=NULL WHERE id=$1', [companyId]);
   await m.getByRole('button', { name: 'Add entry' }).click();
   await m.locator('.entry-row', { hasText: 'Design review' }).filter({ hasText: '1h 30m' }).waitFor();
   assert.equal(await m.getByLabel('Duration').inputValue(), '');
   await m.getByRole('button', { name: 'Start timer' }).click();
   await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
-  await assertFits(m, 'member timer at 390px');
+  await assertFits(m, 'member timer at 375px');
   await m.waitForTimeout(1500);
   await m.getByRole('button', { name: 'Stop timer' }).click();
   await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
@@ -213,7 +238,7 @@ try {
   assert.equal(disabledStyle.cursor, 'not-allowed');
   assert.ok(disabledStyle.opacity < 1, 'a submitted week shows Submit week as unavailable');
 
-  // Manager at 390 px: a lost permission (403) and a changed week (409) keep the return comment.
+  // Manager at 375 px: a lost permission (403) and a changed week (409) keep the return comment.
   const g = pages.manager;
   await visit(g, '/review', 'Review queues');
   const row = g.locator('.review-row', { hasText: people.member.name });
@@ -228,7 +253,7 @@ try {
   await row.getByRole('button', { name: 'Send back' }).click();
   await g.getByRole('alert').filter({ hasText: 'conflicts with the latest data' }).waitFor();
   assert.equal(await row.getByLabel('What needs to change?').inputValue(), 'Split Tuesday by project');
-  await assertFits(g, 'manager review error at 390px');
+  await assertFits(g, 'manager review error at 375px');
   // The queue reloaded the new version, so sending again succeeds without retyping.
   await row.getByRole('button', { name: 'Send back' }).click();
   await row.waitFor({ state: 'detached' });
@@ -257,7 +282,7 @@ try {
   const link = await g.getByLabel('Invitation link').inputValue();
   assert.match(link, new RegExp(`^${origin}/invite/`));
   await g.locator('.entry-row', { hasText: invitee.email }).waitFor();
-  await assertFits(g, 'manager invitation at 390px');
+  await assertFits(g, 'manager invitation at 375px');
 
   const guest = await browser.newContext({ viewport: phone, timezoneId: 'UTC' });
   const join = await guest.newPage();
@@ -267,19 +292,19 @@ try {
   await join.getByLabel('Your name').fill(invitee.name);
   await join.getByLabel('Email').fill(invitee.email);
   await join.getByLabel('Password').fill(password);
-  await assertFits(join, 'invitation acceptance at 390px');
+  await assertFits(join, 'invitation acceptance at 375px');
   await join.getByRole('button', { name: 'Create account and join' }).click();
   await join.locator('.topbar h1', { hasText: 'Weekly timesheet' }).waitFor();
   await guest.close();
 
-  // Admin at 390 px: demoting the only admin is refused (409) and the unsaved choice stays selected.
+  // Admin at 375 px: demoting the only admin is refused (409) and the unsaved choice stays selected.
   const a = pages.admin;
   await visit(a, '/settings', 'Settings');
   await a.getByLabel(`Role for ${people.admin.name}`).selectOption('member');
   await a.locator('tr', { hasText: people.admin.email }).getByRole('button', { name: 'Save' }).click();
   await a.getByRole('alert').filter({ hasText: 'keep one active admin' }).waitFor();
   assert.equal(await a.getByLabel(`Role for ${people.admin.name}`).inputValue(), 'member');
-  await assertFits(a, 'admin people error at 390px');
+  await assertFits(a, 'admin people error at 375px');
   await a.getByLabel('Name', { exact: true }).fill('Tempo UI Check Ltd');
   await a.getByRole('button', { name: 'Save company settings' }).click();
   await a.getByRole('status').filter({ hasText: /saved/i }).first().waitFor();
@@ -293,11 +318,12 @@ try {
   await approved.waitFor({ state: 'detached' });
 
   mkdirSync('test-results', { recursive: true });
-  await m.screenshot({ path: 'test-results/ui-member-390.png', fullPage: true });
-  await g.screenshot({ path: 'test-results/ui-manager-390.png', fullPage: true });
+  await m.screenshot({ path: 'test-results/ui-member-375.png', fullPage: true });
+  await g.screenshot({ path: 'test-results/ui-manager-375.png', fullPage: true });
   assert.deepEqual(pageErrors, []);
-  console.log('PASS: /setup at 390 px including rejected-key handling and retained fields; admin, manager and member screens at 1280 px and 390 px including admin Backup & restore; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
+  console.log('PASS: /setup at 375 px including rejected-key handling and retained fields; admin, manager and member screens at 1280 px and 375 px including admin Backup & restore; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
 } finally {
+  await identity?.close();
   await browser?.close();
   await pool?.end();
   server?.kill();

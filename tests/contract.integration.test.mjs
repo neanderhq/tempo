@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -682,7 +682,9 @@ test('every API route and method refuses another company: header switching is de
   assert.equal(await count('SELECT count(*)::int AS n FROM project_members WHERE company_id=$1 AND member_id=ANY($2::uuid[])', [aCompany, [bAdmin.id, bWorker.id]]), 0);
 });
 
-test('a revoked Better Auth session gets 401 on the next request', async () => {
+const cookieDigest = cookie => createHash('sha256').update(cookie.split('=')[1]).digest('hex');
+
+test('a revoked Tempo session gets 401 on the next request', async () => {
   const companyId = await company();
   const email = `${randomUUID()}@tempo.test`;
   const password = `Pw-${randomUUID()}`;
@@ -703,8 +705,8 @@ test('a revoked Better Auth session gets 401 on the next request', async () => {
   const listed = await expectStatus(await call(sessionRoute.GET, first, '/api/sessions', { method: 'GET' }), 200);
   const sessions = (await pool.query('SELECT id, token FROM session WHERE user_id=$1', [userId])).rows;
   assert.equal(sessions.length, 2);
-  const secondId = sessions.find((row) => second.cookie.includes(row.token)).id;
-  const firstId = sessions.find((row) => first.cookie.includes(row.token)).id;
+  const secondId = sessions.find((row) => cookieDigest(second.cookie) === row.token).id;
+  const firstId = sessions.find((row) => cookieDigest(first.cookie) === row.token).id;
   assert.ok(JSON.stringify(listed).includes(secondId));
 
   await expectStatus(await call(sessionRoute.POST, first, '/api/sessions', { body: { sessionId: firstId } }), 409);
@@ -893,7 +895,7 @@ test('session revocation only reaches the caller\'s own sessions, and allOther s
   assert.deepEqual(await revoke({ sessionId: colleagueSession.id }), { revoked: [], count: 0 });
   assert.equal(await count('SELECT count(*)::int AS n FROM session WHERE id=$1', [colleagueSession.id]), 1);
 
-  const otherIds = (await ownSessions()).filter((row) => !current.cookie.includes(row.token)).map((row) => row.id);
+  const otherIds = (await ownSessions()).filter((row) => cookieDigest(current.cookie) !== row.token).map((row) => row.id);
   const revoked = await revoke({ allOther: true });
   assert.deepEqual([sorted(revoked.revoked), revoked.count], [sorted(otherIds), 2]);
   for (const actor of others) await expectStatus(await call(meRoute.GET, actor, '/api/me', { method: 'GET' }), 401);

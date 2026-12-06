@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell, ErrorNote, Viewer, addDays, dayLabel, formatHours, localDate } from './app-shell';
 import { ApiError, apiRequest, errorMessage, sendJson } from '../lib/client-api';
@@ -149,6 +150,14 @@ function Week({ viewer }: { viewer: Viewer }) {
 
   const projectOptions = projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>);
   return <>
+    {timesheet && !projects.length && viewer.member.role === 'admin' && <section className="panel setup-next">
+      <h2>Set up your first project</h2>
+      <p>Add a client and project in Settings. Then invite teammates and assign them to the project so they can track time.</p>
+      <div className="button-row">
+        <Link className="start-button" href="/settings#clients-projects">Add a client and project</Link>
+        <Link className="outline-button" href="/invitations">Invite teammates</Link>
+      </div>
+    </section>}
     <ErrorNote message={error} />
     {timerConfirmation && <div className="timer-confirmation" role="alertdialog" aria-modal="true" aria-labelledby="timer-confirm-title" aria-describedby="timer-confirm-copy" tabIndex={-1} ref={confirmationRef}><h2 id="timer-confirm-title">Keep this week submitted?</h2><p id="timer-confirm-copy">This week is submitted for approval. {timerConfirmation === 'stop' ? 'Saving this timer will withdraw it to Draft and you will need to submit it again.' : 'Starting a timer will not change it yet, but saving the timer will withdraw it to Draft.'}</p><div className="button-row">{timerConfirmation === 'stop' ? <><button className="stop-button" disabled={busy} onClick={() => overdueTimer ? void resolveOverdueTimer('stop', true) : void toggleTimer(true)}>Withdraw to Draft and save</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button><button className="quiet-button" disabled={busy} onClick={() => void (overdueTimer ? resolveOverdueTimer('discard') : discardRunningTimer())}>Discard timer</button></> : <><button className="start-button" disabled={busy} onClick={() => void toggleTimer(true)}>Start anyway</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button></>}</div></div>}
     {overdueTimer && <div className="error-message" role="alert"><p>This timer has run for more than 24 hours since {new Date(overdueTimer.startedAt).toLocaleString()}. Save the first 24 hours or discard it.</p><div className="button-row"><button className="outline-button" disabled={busy} onClick={() => void resolveOverdueTimer('stop')}>Save first 24 hours</button><button className="quiet-button" disabled={busy} onClick={() => void resolveOverdueTimer('discard')}>Discard timer</button></div></div>}

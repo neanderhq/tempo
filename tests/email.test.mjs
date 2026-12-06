@@ -1,68 +1,53 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { mailConfigured, providerSend } from '../app/lib/email.ts';
+import { after, before, test } from 'node:test';
+import { managedEmail } from '../app/lib/email.ts';
 import { renderEmail } from '../app/lib/email-template.ts';
+import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
 
-const configured = { RESEND_API_KEY: 're_test_key', EMAIL_FROM: 'Billing <noreply@example.com>', EMAIL_DISPATCH_ENABLED: '1' };
-const message = { to: 'person@example.com', subject: 'Reset your Tempo password', text: 'Plain', html: '<p>Html</p>', key: 'password_reset:user-1:abc' };
-
-function fakeTransport(response) {
-  const calls = [];
-  const transport = async (url, init) => {
-    calls.push({ url, init });
-    if (response instanceof Error) throw response;
-    return response;
-  };
-  return { calls, transport };
-}
-
-test('providerSend posts to Resend with the bearer key, the event key as Idempotency-Key, a timeout and no redirects', async () => {
-  const { calls, transport } = fakeTransport(new Response(JSON.stringify({ id: 're_123' }), { status: 200 }));
-  const result = await providerSend(message, transport, configured);
-  assert.deepEqual(result, { status: 'provider_accepted', detail: 'Accepted by provider; inbox delivery unverified', providerId: 're_123' });
-  assert.equal(calls.length, 1);
-  const [{ url, init }] = calls;
-  assert.equal(url, 'https://api.resend.com/emails');
-  assert.equal(init.method, 'POST');
-  assert.equal(init.redirect, 'error');
-  assert.ok(init.signal instanceof AbortSignal);
-  assert.equal(init.headers.Authorization, 'Bearer re_test_key');
-  assert.equal(init.headers['Idempotency-Key'], message.key);
-  const body = JSON.parse(init.body);
-  assert.equal(body.from, 'Tempo <noreply@example.com>');
-  assert.deepEqual(body.to, ['person@example.com']);
-  assert.equal(body.text, 'Plain');
-  assert.equal(body.html, '<p>Html</p>');
+const message = { to: 'person@example.invalid', subject: 'Reset your Tempo password', text: 'Plain', html: '<p>Html</p>' };
+let fixture;
+before(async () => {
+  fixture = await startManagedEmailFixture();
+  Object.assign(process.env, fixture.environment);
 });
+after(async () => { await fixture.close(); });
 
-test('providerSend reports not_configured without calling the provider when any setting is missing', async () => {
-  for (const missing of ['RESEND_API_KEY', 'EMAIL_FROM', 'EMAIL_DISPATCH_ENABLED']) {
-    const { calls, transport } = fakeTransport(new Response('{}'));
-    const env = { ...configured, [missing]: undefined };
-    assert.equal(mailConfigured(env), false, missing);
-    assert.equal((await providerSend(message, transport, env)).status, 'not_configured', missing);
-    assert.equal(calls.length, 0, missing);
+test('managed sender signs the actual POST and receipt lookup for execute-api', async () => {
+  const key = 'password_reset:user-1:abc';
+  const body = JSON.stringify(message);
+  assert.deepEqual(await managedEmail(key, body), { receipt: { status: 'queued' } });
+  assert.deepEqual(await managedEmail(key), { receipt: { status: 'queued' } });
+  const [post, get] = fixture.calls;
+  assert.equal(post.method, 'POST');
+  assert.equal(post.path, '/v1/send');
+  assert.equal(post.key, key);
+  assert.deepEqual(post.body, message);
+  assert.equal(get.method, 'GET');
+  assert.equal(get.path, '/v1/send/' + encodeURIComponent(key));
+  assert.equal(get.rawBody, '');
+  for (const { authorization } of [post, get]) {
+    assert.match(authorization, /^AWS4-HMAC-SHA256 Credential=tempo-test-key\/\d{8}\/us-east-1\/execute-api\/aws4_request/);
+    assert.match(authorization, /SignedHeaders=[^,]*x-amz-security-token/);
   }
-  const { calls, transport } = fakeTransport(new Response('{}'));
-  assert.equal((await providerSend(message, transport, { ...configured, EMAIL_DISPATCH_ENABLED: '0' })).status, 'not_configured');
-  assert.equal((await providerSend(message, transport, { ...configured, EMAIL_FROM: 'not an address' })).status, 'not_configured');
-  assert.equal(calls.length, 0);
+  assert.match(post.authorization, /SignedHeaders=[^,]*idempotency-key/);
 });
 
-test('providerSend never sends to a .test address, even when fully configured', async () => {
-  const { calls, transport } = fakeTransport(new Response(JSON.stringify({ id: 're_1' })));
-  assert.equal((await providerSend({ ...message, to: 'Someone@Tempo.TEST' }, transport, configured)).status, 'qa_blocked');
-  assert.equal(calls.length, 0);
-});
-
-test('providerSend asks for a retry on provider errors and network failures, and fails on a rejected request', async () => {
-  for (const status of [409, 429, 500, 503]) {
-    const { transport } = fakeTransport(new Response('busy', { status }));
-    assert.deepEqual(await providerSend(message, transport, configured), { status: 'retry', detail: `Provider HTTP ${status}` });
+test('managed sender distinguishes the provisioned binding and protocol errors', async () => {
+  const body = JSON.stringify(message);
+  const count = fixture.calls.length;
+  for (const key of ['AWS_REGION', 'NEANDER_EMAIL_API_URL']) {
+    delete process.env[key];
+    try { assert.deepEqual(await managedEmail('binding', body), { error: 'not_configured' }); }
+    finally { process.env[key] = fixture.environment[key]; }
   }
-  assert.equal((await providerSend(message, fakeTransport(new TypeError('fetch failed')).transport, configured)).status, 'retry');
-  assert.deepEqual(await providerSend(message, fakeTransport(new Response('bad', { status: 422 })).transport, configured), { status: 'failed', detail: 'Provider HTTP 422' });
-  assert.equal((await providerSend(message, fakeTransport(new Response('{}', { status: 200 })).transport, configured)).status, 'uncertain');
+  assert.equal(fixture.calls.length, count);
+  assert.deepEqual(await managedEmail('unknown'), { error: 'unknown_key' });
+  for (const [mode, error] of [['denied', 'not_configured'], ['unavailable', 'unavailable'], ['bad-receipt', 'unavailable'], ['invalid', 'invalid_request']]) {
+    fixture.failNext('POST', mode);
+    assert.deepEqual(await managedEmail('protocol-error', body), { error }, mode);
+  }
+  await managedEmail('conflict', body);
+  assert.deepEqual(await managedEmail('conflict', JSON.stringify({ ...message, subject: 'Different' })), { error: 'key_conflict' });
 });
 
 test('renderEmail escapes user content in HTML and keeps a plain-text version', () => {
@@ -88,9 +73,9 @@ test('each current template sends matching context and one explicit action in bo
     const company = 'Mélice 東京 🪴 <strong>Studio</strong> https://other.example.invalid';
     const text = 'An update from your Tempo workspace.';
     const rendered = renderEmail({ kind, subject: message.subject, text, company, link, templateVersion: 2 });
-    const { calls, transport } = fakeTransport(new Response('{"id":"fixture-accepted"}'));
-    assert.equal((await providerSend({ ...message, ...rendered }, transport, configured)).status, 'provider_accepted');
-    const payload = JSON.parse(calls[0].init.body);
+    const body = JSON.stringify({ ...message, ...rendered });
+    assert.deepEqual(await managedEmail(`template:${kind}`, body), { receipt: { status: 'queued' } });
+    const payload = fixture.calls.at(-1).body;
     assert.match(payload.html, /<html lang="en">/);
     assert.match(payload.html, /data-preview[^>]+>An update from your Tempo workspace\./);
     assert.deepEqual([...payload.html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]), [link]);

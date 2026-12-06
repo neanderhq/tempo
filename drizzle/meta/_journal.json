@@ -85,6 +85,13 @@
       "when": 1795817354659,
       "tag": "0011_colorful_morg",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796213159652,
+      "tag": "0012_managed_email_receipts",
+      "breakpoints": true
     }
   ]
 }

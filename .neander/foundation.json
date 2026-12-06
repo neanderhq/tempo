@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "foundation_id": "shadcn",
+  "foundation_version": "1.0.0",
+  "status": "ready",
+  "profile": "nextjs",
+  "theme": {
+    "accent": "#2f7d68",
+    "mood": "neutral"
+  },
+  "theme_pending": false,
+  "css_seed_sha256": "763de0701253d3510b8916505df7de7e6d8d322b1802c5056c8ff9766795c05d",
+  "adjustments": [
+    "Preserve Tempo\u2019s existing green brand and use its darker green for interactive contrast."
+  ],
+  "foundation_exception": null
+}
