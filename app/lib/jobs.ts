@@ -1,16 +1,20 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { authUser, companies, companyInvitations, deliveryAttempts, deliveryJobs, members, timesheets } from '../db/schema';
 import { getDatabase, type Database } from '../db';
 import { authSecret } from './auth-secret';
-import { providerSend, type SendResult } from './email';
+import { mailConfigured, managedEmail, type ManagedReceipt } from './email';
 import { renderEmail } from './email-template';
 import { weekStartForDate } from './timesheet-calendar';
 import { audit, reviewerFor, type Tx } from './timesheet';
 
-export const maxDeliveryAttempts = 5;
-// Only these states may be queued again by an administrator; uncertain and qa_blocked never are.
-export const retryableStatuses = ['failed', 'not_configured'] as const;
+export function canRetryDelivery(job: { status: string; managedRequest: string | null }) {
+  return !job.managedRequest && (job.status === 'failed' || job.status === 'not_configured');
+}
+
+export function canReissueDelivery(job: { kind: string; status: string; managedRequest: string | null }) {
+  return Boolean(job.managedRequest) && job.kind !== 'password_reset' && (job.status === 'rejected' || job.status === 'expired');
+}
 
 export type MailPayload = {
   to: string;
@@ -23,6 +27,8 @@ export type MailPayload = {
   timesheetId?: string;
   revision?: number;
 };
+
+type StoredMailPayload = MailPayload & { templateVersion?: 2 };
 
 // Payloads carry private links (invitation and reset tokens), so they are encrypted at rest.
 function sealKey() {
@@ -53,7 +59,8 @@ export function appOrigin() {
 // Call inside the transaction that makes the business change. Returns true only when a new job
 // was queued; the event key dedupes repeats.
 export async function queueMail(tx: Tx | Database, input: { companyId: string | null; kind: string; eventKey: string; payload: MailPayload }) {
-  const result = await tx.insert(deliveryJobs).values({ companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(input.payload) }).onConflictDoNothing({ target: deliveryJobs.eventKey });
+  const payload: StoredMailPayload = { ...input.payload, templateVersion: 2 };
+  const result = await tx.insert(deliveryJobs).values({ companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(payload) }).onConflictDoNothing({ target: deliveryJobs.eventKey });
   return (result.rowCount ?? 0) > 0;
 }
 
@@ -104,14 +111,14 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
       const reviewer = await reviewerFor(tx, company.id, sheet.memberId); if (!reviewer) continue;
       const [user] = await tx.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1); if (!user) continue;
       const revision = sheet.submittedRevision ?? sheet.revision;
-      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: user.email, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/`, timesheetId: sheet.id, revision } })) queued += 1;
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: user.email, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) queued += 1;
     }
   }
   return queued;
 }
 
 // Checked right before sending, so a reminder or invitation that no longer applies is cancelled.
-async function stillWanted(db: Database, job: ClaimedJob, payload: MailPayload) {
+async function stillWanted(db: Database | Tx, job: Pick<ClaimedJob, 'companyId' | 'kind'>, payload: MailPayload) {
   if (job.kind === 'invitation' && payload.invitationId) {
     const [invitation] = await db.select().from(companyInvitations).where(eq(companyInvitations.id, payload.invitationId)).limit(1);
     return Boolean(invitation && invitation.status === 'pending' && invitation.expiresAt > new Date());
@@ -129,48 +136,154 @@ async function stillWanted(db: Database, job: ClaimedJob, payload: MailPayload) 
   return true;
 }
 
-type ClaimedJob = { id: string; companyId: string | null; kind: string; eventKey: string; payload: string; attempts: number };
-type Outcome = SendResult | { status: 'cancelled'; detail: string; providerId?: string };
+type ClaimedJob = {
+  id: string;
+  companyId: string | null;
+  kind: string;
+  payload: string;
+  managedRequest: string | null;
+  attempts: number;
+  previousStatus: string;
+  leaseUntil: string;
+};
+type ManagedRequest = { body: string; receiptKnown: boolean };
+type Outcome = {
+  status: 'queued' | 'provider_accepted' | 'rejected' | 'expired' | 'uncertain' | 'failed' | 'not_configured' | 'qa_blocked' | 'cancelled';
+  detail: string;
+  providerId?: string;
+  pollSeconds?: number;
+  receiptKnown?: boolean;
+  posted?: boolean;
+};
 
 async function claimNext(db: Database): Promise<ClaimedJob | null> {
-  // The claim commits before the provider call, so a crash can never roll a sent email back to pending.
-  const { rows } = await db.execute<{ id: string; company_id: string | null; kind: string; event_key: string; payload: string; attempts: number }>(sql`
-    update delivery_jobs set status = 'processing', next_at = now() + interval '10 minutes'
-    where id = (select id from delivery_jobs where status in ('pending', 'retry') and next_at <= now() order by next_at limit 1 for update skip locked)
-    returning id, company_id, kind, event_key, payload, attempts`);
-  const row = rows[0];
-  return row ? { id: row.id, companyId: row.company_id, kind: row.kind, eventKey: row.event_key, payload: row.payload, attempts: Number(row.attempts) } : null;
+  // Persist the lease before doing any work. Only managed requests resume after an expired lease.
+  const { rows } = await db.execute<ClaimedJob>(sql`
+    with candidate as (
+      select id, status from delivery_jobs
+      where next_at <= now() and (
+        status = 'pending' or (managed_request is not null and status in ('processing', 'queued', 'uncertain'))
+      ) order by next_at, id limit 1 for update skip locked
+    )
+    update delivery_jobs as job set status = 'processing', next_at = now() + interval '10 minutes'
+    from candidate where job.id = candidate.id
+    returning job.id, job.company_id as "companyId", job.kind, job.payload,
+      job.managed_request as "managedRequest", job.attempts,
+      candidate.status as "previousStatus", job.next_at::text as "leaseUntil"`);
+  return rows[0] ?? null;
+}
+
+function ownsLease(job: ClaimedJob) {
+  return and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} = ${job.leaseUntil}::timestamptz`);
 }
 
 async function finish(db: Database, job: ClaimedJob, outcome: Outcome) {
-  const counted = ['retry', 'failed', 'uncertain', 'provider_accepted'].includes(outcome.status) ? 1 : 0;
-  const attempts = job.attempts + counted;
-  const status = outcome.status === 'retry' && attempts >= maxDeliveryAttempts ? 'failed' : outcome.status;
-  const detail = status === 'failed' && outcome.status === 'retry' ? `${outcome.detail}; gave up after ${attempts} attempts` : outcome.detail;
   await db.transaction(async (tx) => {
-    // Backoff: 2, 4, 8, 16 minutes, all inside Resend's 24-hour idempotency window.
-    const nextAt = status === 'retry' ? sql`now() + ${2 ** attempts} * interval '1 minute'` : sql`now()`;
-    await tx.update(deliveryJobs).set({ status, attempts, lastError: status === 'provider_accepted' ? null : detail, providerId: outcome.providerId ?? null, nextAt }).where(and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.status, 'processing')));
-    await tx.insert(deliveryAttempts).values({ companyId: job.companyId, jobId: job.id, status, detail });
+    const nextAt = outcome.pollSeconds ? sql`now() + ${outcome.pollSeconds} * interval '1 second'` : sql`now()`;
+    const [updated] = await tx.update(deliveryJobs).set({
+      status: outcome.status, attempts: job.attempts + Number(Boolean(outcome.posted)), nextAt,
+      managedRequest: job.managedRequest,
+      lastError: outcome.status === 'provider_accepted' ? null : outcome.detail,
+      providerId: outcome.providerId ?? null,
+    }).where(ownsLease(job)).returning({ id: deliveryJobs.id });
+    // A receipt poll with no state change is operational work, not another send attempt.
+    if (updated && (outcome.posted || outcome.status !== job.previousStatus)) {
+      await tx.insert(deliveryAttempts).values({ companyId: job.companyId, jobId: job.id, status: outcome.status, detail: outcome.detail });
+    }
   });
 }
 
-async function deliver(db: Database, job: ClaimedJob, transport: typeof fetch): Promise<Outcome> {
-  let payload: MailPayload;
-  try { payload = unseal(job.payload); } catch { return { status: 'failed', detail: 'Queued payload could not be decrypted (BETTER_AUTH_SECRET changed?)' }; }
-  if (!await stillWanted(db, job, payload)) return { status: 'cancelled', detail: 'No longer needed' };
-  const [company] = job.companyId ? await db.select({ name: companies.name }).from(companies).where(eq(companies.id, job.companyId)).limit(1) : [];
-  const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name });
-  return providerSend({ to: payload.to, subject: payload.subject, text: message.text, html: message.html, key: job.eventKey }, transport);
+function receiptOutcome(receipt: ManagedReceipt): Outcome {
+  switch (receipt.status) {
+    case 'queued':
+      return { status: 'queued', detail: 'Neander queued the email for SES.', receiptKnown: true, pollSeconds: 60 };
+    case 'accepted':
+      return { status: 'provider_accepted', detail: 'Accepted by SES. Inbox delivery is unconfirmed.', providerId: receipt.providerId };
+    case 'rejected':
+      return { status: 'rejected', detail: `SES rejected the email (${receipt.code}).` };
+    case 'expired':
+      return { status: 'expired', detail: 'The managed send window closed before submission.' };
+    case 'uncertain':
+      return {
+        status: 'uncertain', detail: 'SES acceptance is unconfirmed. Tempo will check the receipt without submitting another email.',
+        receiptKnown: true,
+        pollSeconds: receipt.retryAt === undefined ? 3600 : Math.min(3600, Math.max(60, receipt.retryAt - Math.floor(Date.now() / 1000))),
+      };
+  }
 }
 
-export async function runJobs(options: { db?: Database; transport?: typeof fetch; now?: Date; limit?: number } = {}) {
+async function deliver(db: Database, job: ClaimedJob): Promise<Outcome> {
+  let request: ManagedRequest | null;
+  try { request = job.managedRequest ? unseal<ManagedRequest>(job.managedRequest) : null; }
+  catch { return { status: 'uncertain', detail: 'The saved managed email request could not be decrypted.', pollSeconds: 3600 }; }
+
+  // After a known receipt, poll it even if the original invitation or reminder no longer applies.
+  let body: string | undefined;
+  if (!request?.receiptKnown) {
+    let payload: StoredMailPayload;
+    try { payload = unseal<StoredMailPayload>(job.payload); }
+    catch {
+      return request
+        ? { status: 'uncertain', detail: 'The queued payload could not be decrypted. Check the saved receipt.', pollSeconds: 3600 }
+        : { status: 'failed', detail: 'Queued payload could not be decrypted (BETTER_AUTH_SECRET changed?)' };
+    }
+
+    if (await stillWanted(db, job, payload)) {
+      if (!request) {
+        if (payload.to.toLowerCase().endsWith('.test')) return { status: 'qa_blocked', detail: 'Not sent: .test address' };
+        if (!mailConfigured()) return { status: 'not_configured', detail: 'Neander managed email is unavailable.' };
+        const [company] = job.companyId ? await db.select({ name: companies.name }).from(companies).where(eq(companies.id, job.companyId)).limit(1) : [];
+        const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name, templateVersion: payload.templateVersion });
+        request = { body: JSON.stringify({ to: payload.to, subject: payload.subject, text: message.text, html: message.html }), receiptKnown: false };
+        const managedRequest = seal(request);
+        const [saved] = await db.update(deliveryJobs).set({ managedRequest }).where(ownsLease(job)).returning({ id: deliveryJobs.id });
+        if (!saved) return { status: 'uncertain', detail: 'The email worker lost its lease before submission.' };
+        job.managedRequest = managedRequest;
+      }
+      body = request.body;
+    } else if (!request) {
+      return { status: 'cancelled', detail: 'No longer needed' };
+    }
+  }
+
+  // The job's UUID identifies one logical message. A lost POST must replay these exact saved bytes.
+  const reply = await managedEmail(job.id, body);
+  if ('receipt' in reply) {
+    const outcome = receiptOutcome(reply.receipt);
+    if (outcome.receiptKnown && request && !request.receiptKnown) {
+      job.managedRequest = seal({ ...request, receiptKnown: true });
+    }
+    return { ...outcome, posted: body !== undefined };
+  }
+
+  if (reply.error === 'invalid_request' || reply.error === 'key_conflict') {
+    return { status: 'failed', posted: true, detail: reply.error === 'key_conflict'
+      ? 'Neander rejected a conflicting request for this job ID. Review the job before creating another email.'
+      : 'Neander rejected the request before queuing the email.' };
+  }
+  if (request?.receiptKnown) {
+    return {
+      status: job.previousStatus === 'queued' ? 'queued' : 'uncertain',
+      detail: 'Neander could not refresh the saved email receipt. Tempo will check again.',
+      pollSeconds: 300,
+    };
+  }
+  return {
+    status: 'uncertain',
+    detail: body === undefined
+      ? 'The email is no longer needed. Tempo will only look for a receipt for its earlier attempt.'
+      : 'Neander did not confirm whether it queued the email. Tempo will retry this same request when applicable.',
+    pollSeconds: body === undefined ? 3600 : 60,
+    posted: body !== undefined && reply.error !== 'not_configured',
+  };
+}
+
+export async function runJobs(options: { db?: Database; now?: Date; limit?: number } = {}) {
   const db = options.db ?? getDatabase().db;
-  const transport = options.transport ?? fetch;
-  // A job still processing past its lease may already have reached the provider: never resend it automatically.
+  // Legacy providers have no managed receipt key for an in-flight send.
   const stale = await db.transaction(async (tx) => {
-    const rows = await tx.update(deliveryJobs).set({ status: 'uncertain', lastError: 'Worker interrupted; check Resend before any resend' }).where(and(eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} < now()`)).returning({ id: deliveryJobs.id, companyId: deliveryJobs.companyId });
-    if (rows.length) await tx.insert(deliveryAttempts).values(rows.map((row) => ({ companyId: row.companyId, jobId: row.id, status: 'uncertain', detail: 'Worker interrupted while sending' })));
+    const rows = await tx.update(deliveryJobs).set({ status: 'uncertain', lastError: 'The earlier provider may have accepted this email. Check the previous provider before sending again.' }).where(and(eq(deliveryJobs.status, 'processing'), isNull(deliveryJobs.managedRequest), sql`${deliveryJobs.nextAt} <= now()`)).returning({ id: deliveryJobs.id, companyId: deliveryJobs.companyId });
+    if (rows.length) await tx.insert(deliveryAttempts).values(rows.map((row) => ({ companyId: row.companyId, jobId: row.id, status: 'uncertain', detail: 'Legacy worker interrupted while sending' })));
     return rows.length;
   });
   // Transaction-scoped lock, so only one runner schedules reminders and the lock is released at commit.
@@ -183,25 +296,47 @@ export async function runJobs(options: { db?: Database; transport?: typeof fetch
     const job = await claimNext(db);
     if (!job) break;
     let outcome: Outcome;
-    try { outcome = await deliver(db, job, transport); } catch (error) { outcome = { status: 'uncertain', detail: `Worker error while sending: ${error instanceof Error ? error.message : 'unknown'}` }; }
+    try {
+      outcome = await deliver(db, job);
+    } catch {
+      outcome = { status: 'uncertain', detail: 'The worker could not finish checking this email.', pollSeconds: job.managedRequest ? 60 : undefined };
+    }
     try {
       await finish(db, job, outcome);
     } catch {
-      outcome = { status: 'uncertain', detail: 'Worker could not record the result; check Resend before any resend' };
-      await db.update(deliveryJobs).set({ status: 'uncertain', lastError: outcome.detail }).where(eq(deliveryJobs.id, job.id)).catch(() => undefined);
+      // Leave the lease in place. The next worker recovers persisted managed requests after expiry.
+      outcome = { status: 'uncertain', detail: 'The worker could not record the result.' };
     }
     results.push({ id: job.id, status: outcome.status });
   }
   return { stale, reminders, processed: results.length, results };
 }
 
-// Retries a failed or unconfigured delivery for one company. Returns null when the job does not exist.
-export async function retryDelivery(db: Database, companyId: string, actorId: string, jobId: string) {
+// A retry requeues an unsent job. A deliberate reissue after a definitive result creates one new job.
+export async function retryDelivery(db: Database, companyId: string, actorId: string, jobId: string, action: 'retry' | 'reissue') {
   return db.transaction(async (tx) => {
     const [job] = await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.id, jobId))).for('update');
     if (!job) return null;
-    if (!(retryableStatuses as readonly string[]).includes(job.status)) return { job, retried: false as const };
-    const [updated] = await tx.update(deliveryJobs).set({ status: 'pending', attempts: 0, nextAt: sql`now()`, lastError: null }).where(and(eq(deliveryJobs.id, job.id), inArray(deliveryJobs.status, [...retryableStatuses]))).returning();
+    if (action === 'reissue') {
+      if (!canReissueDelivery(job)) return { job, retried: false as const };
+      const eventKey = `reissue:${job.id}`;
+      const [existing] = await tx.select().from(deliveryJobs).where(eq(deliveryJobs.eventKey, eventKey)).limit(1);
+      if (existing) return { job: existing, retried: true as const };
+      let payload: MailPayload;
+      try { payload = unseal(job.payload); }
+      catch { return { job, retried: false as const }; }
+      if (!await stillWanted(tx, job, payload)) return { job, retried: false as const };
+      const [replacement] = await tx.insert(deliveryJobs).values({
+        companyId, kind: job.kind, eventKey, payload: job.payload,
+      }).returning();
+      await tx.insert(deliveryAttempts).values({
+        companyId, jobId: job.id, status: 'reissued', detail: 'Administrator queued a replacement after a definitive outcome.',
+      });
+      await audit(tx, companyId, actorId, 'delivery_reissued', job.id, { kind: job.kind, previousStatus: job.status, replacementId: replacement.id });
+      return { job: replacement, retried: true as const };
+    }
+    if (!canRetryDelivery(job)) return { job, retried: false as const };
+    const [updated] = await tx.update(deliveryJobs).set({ status: 'pending', attempts: 0, nextAt: sql`now()`, lastError: null }).where(eq(deliveryJobs.id, job.id)).returning();
     await tx.insert(deliveryAttempts).values({ companyId, jobId: job.id, status: 'pending', detail: `Retry requested by an administrator (was ${job.status})` });
     await audit(tx, companyId, actorId, 'delivery_retried', job.id, { kind: job.kind, previousStatus: job.status });
     return { job: updated, retried: true as const };

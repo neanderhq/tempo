@@ -23,7 +23,7 @@ test('server startup exits with status 1 when the production secret is missing',
 
 test('the auth configuration has no hard-coded fallback secret and startup checks it', () => {
   const source = readFileSync(new URL('../app/lib/auth.ts', import.meta.url), 'utf8');
-  assert.match(source, /secret: authSecret\(\)/);
+  assert.match(source, /createHmac\('sha256', authSecret\(\)!\)/);
   assert.doesNotMatch(source, /BETTER_AUTH_SECRET\s*\?\?|secret:\s*['"`]/);
   const instrumentation = readFileSync(new URL('../instrumentation.ts', import.meta.url), 'utf8');
   assert.match(instrumentation, /export async function register\(\)[\s\S]*requireAuthSecretAtStartup\(\)/);

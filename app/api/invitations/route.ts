@@ -39,12 +39,19 @@ export async function POST(request: Request) {
       if (!session || !body.token) return jsonError('Sign in and invitation token are required.', 401);
       const { db } = getDatabase();
       const invitationHash = hashToken(body.token);
-      const [invitation] = await db.select().from(companyInvitations).where(and(eq(companyInvitations.tokenHash, invitationHash), eq(companyInvitations.status, 'pending'))).limit(1);
-      if (!invitation || invitation.expiresAt < new Date()) return jsonError('Invitation is invalid or expired.', 410);
-      if (invitation.email.toLowerCase() !== session.user.email.toLowerCase()) return jsonError('This invitation was issued to a different email address.', 403);
-      const [member] = await db.insert(members).values({ companyId: invitation.companyId, userId: session.user.id, role: invitation.role, managerId: invitation.managerId, teamId: invitation.teamId, invitedAt: new Date() }).onConflictDoNothing().returning();
-      await db.update(companyInvitations).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(companyInvitations.id, invitation.id));
-      return jsonOk({ member }, 201);
+      return db.transaction(async (tx) => {
+        const [invitation] = await tx.select().from(companyInvitations).where(and(
+          eq(companyInvitations.tokenHash, invitationHash), eq(companyInvitations.status, 'pending'),
+        )).for('update').limit(1);
+        if (!invitation || invitation.expiresAt < new Date()) return jsonError('Invitation is invalid or expired.', 410);
+        if (invitation.email.toLowerCase() !== session.user.email.toLowerCase()) return jsonError('This invitation was issued to a different email address.', 403);
+        const [member] = await tx.insert(members).values({
+          companyId: invitation.companyId, userId: session.user.id, role: invitation.role,
+          managerId: invitation.managerId, teamId: invitation.teamId, invitedAt: new Date(),
+        }).onConflictDoNothing().returning();
+        await tx.update(companyInvitations).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(companyInvitations.id, invitation.id));
+        return jsonOk({ member }, 201);
+      });
     }
     const { db, actor } = await requireActor(request);
     requireRole(actor, ['admin', 'manager']);

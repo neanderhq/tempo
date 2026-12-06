@@ -1,5 +1,7 @@
 'use client';
 
+import { Card } from '@/components/ui/card';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ReactNode, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -18,11 +20,11 @@ function Brand() {
 }
 
 export function AuthCard({ children }: { children: ReactNode }) {
-  return <main className="auth-shell"><section className="auth-card"><Brand />{children}</section></main>;
+  return <main className="auth-shell"><Card className="auth-card"><Brand />{children}</Card></main>;
 }
 
 export function ErrorNote({ message }: { message: string }) {
-  return message ? <p className="error-message" role="alert">{message}</p> : null;
+  return message ? <Alert className="error-message" variant="destructive"><AlertDescription>{message}</AlertDescription></Alert> : null;
 }
 
 const pages: { id: Page; href: string; icon: string; label: string; show: (viewer: Viewer) => boolean }[] = [
@@ -42,6 +44,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'login' | 'setup' | 'choose' | 'error'>('loading');
   const [error, setError] = useState('');
+  const [setupOpen, setSetupOpen] = useState(false);
   const [memberships, setMemberships] = useState<Membership[]>([]);
   const router = useRouter();
 
@@ -57,7 +60,11 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
         const code = caught instanceof ApiError ? caught.status : 0;
         // A remembered company the person no longer belongs to: forget it and ask again without it.
         if (code === 403 && attempt === 0 && localStorage.getItem(companyStorageKey)) { localStorage.removeItem(companyStorageKey); continue; }
-        if (code === 401) setStatus('login');
+        if (code === 401) {
+          try { setSetupOpen((await apiRequest<{ setupOpen: boolean }>('/api/setup/status')).setupOpen); }
+          catch { setSetupOpen(false); }
+          setStatus('login');
+        }
         else if (code === 403) setStatus('setup');
         else if (code === 400 && /multiple active company/i.test(caught instanceof Error ? caught.message : '')) {
           try { setMemberships(await apiRequest<Membership[]>('/api/companies')); setStatus('choose'); }
@@ -80,7 +87,12 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
   }
 
   if (status === 'loading') return <AuthCard><p className="muted">Loading your workspace…</p></AuthCard>;
-  if (status === 'login') return <AuthCard><h1>Sign in to Tempo</h1><p className="muted">Your session is not active.</p><a className="start-button" href="/login">Open sign in</a></AuthCard>;
+  if (status === 'login') return <AuthCard>
+    <h1>{setupOpen ? 'Set up your Tempo workspace' : 'Sign in to Tempo'}</h1>
+    <p className="muted">{setupOpen ? 'Create the first company and administrator with your workspace setup key.' : 'Sign in to track time and review your timesheets.'}</p>
+    <a className="start-button" href={setupOpen ? '/setup' : '/login'}>{setupOpen ? 'Set up Tempo' : 'Open sign in'}</a>
+    {setupOpen && <Link className="text-button setup-sign-in" href="/login">Sign in</Link>}
+  </AuthCard>;
   if (status === 'setup') return <AuthCard><h1>Company setup required</h1><p className="muted">Your account needs an active company membership before the workspace can load. If you received an invitation, open its link.</p><a className="start-button" href="/login">Return to sign in</a></AuthCard>;
   if (status === 'choose') return <AuthCard><h1>Choose a company</h1><p className="muted">You belong to more than one Tempo company.</p><div className="choice-list">{memberships.map((row) => <button key={row.company.id} className="outline-button" onClick={() => chooseCompany(row.company.id)}>{row.company.name} <small>({row.membership.role})</small></button>)}</div></AuthCard>;
   if (status === 'error' || !viewer) return <AuthCard><h1>Tempo could not load</h1><ErrorNote message={error} /><button className="start-button" onClick={() => void load()}>Retry</button></AuthCard>;

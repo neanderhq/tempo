@@ -268,7 +268,7 @@ export const auditEvents = pgTable('audit_events', {
 
 // Durable email delivery. event_key dedupes repeats; payload is sealed because it carries private links.
 // company_id is empty only for a password reset requested by someone without a company membership.
-export const deliveryStatuses = ['pending', 'processing', 'retry', 'provider_accepted', 'failed', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled'] as const;
+export const deliveryStatuses = ['pending', 'processing', 'retry', 'queued', 'provider_accepted', 'failed', 'rejected', 'expired', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled'] as const;
 
 export const deliveryJobs = pgTable('delivery_jobs', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -277,13 +277,14 @@ export const deliveryJobs = pgTable('delivery_jobs', {
   eventKey: text('event_key').notNull().unique(),
   status: text('status').notNull().default('pending'),
   payload: text('payload').notNull(),
+  managedRequest: text('managed_request'),
   attempts: integer('attempts').notNull().default(0),
   nextAt: timestamp('next_at', { withTimezone: true }).notNull().defaultNow(),
   lastError: text('last_error'),
   providerId: text('provider_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
-  check('delivery_jobs_status_check', sql`${table.status} in ('pending', 'processing', 'retry', 'provider_accepted', 'failed', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled')`),
+  check('delivery_jobs_status_check', sql`${table.status} in ('pending', 'processing', 'retry', 'queued', 'provider_accepted', 'failed', 'rejected', 'expired', 'uncertain', 'not_configured', 'qa_blocked', 'cancelled')`),
   index('delivery_jobs_due_index').on(table.status, table.nextAt),
   index('delivery_jobs_company_created_index').on(table.companyId, table.createdAt),
 ]);

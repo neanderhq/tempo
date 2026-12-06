@@ -1,43 +1,84 @@
-import { PRODUCT_NAME } from './email-template';
+import { defaultProvider } from '@aws-sdk/credential-provider-node';
+import { Sha256Node } from '@smithy/core/checksum';
+import { HttpRequest } from '@smithy/core/transport';
+import { SignatureV4 } from '@smithy/signature-v4';
 
-export type SendResult = { status: 'provider_accepted' | 'retry' | 'failed' | 'uncertain' | 'not_configured' | 'qa_blocked'; detail: string; providerId?: string };
+export type ManagedReceipt =
+  | { status: 'queued' | 'expired' }
+  | { status: 'accepted'; providerId: string }
+  | { status: 'rejected'; code: string }
+  | { status: 'uncertain'; retryAt?: number };
 
-export function mailProvider(env: Record<string, string | undefined> = process.env) {
-  return env.RESEND_API_KEY ? 'resend' as const : null;
+type Reply =
+  | { receipt: ManagedReceipt }
+  | { error: 'not_configured' | 'unavailable' | 'unknown_key' | 'invalid_request' | 'key_conflict' };
+
+const credentials = defaultProvider();
+
+function mailConfig() {
+  const region = process.env.AWS_REGION;
+  const apiUrl = process.env.NEANDER_EMAIL_API_URL;
+  if (!region || !apiUrl) return null;
+  const url = URL.parse(apiUrl);
+  const localFixture = url?.protocol === 'http:' && url.hostname === '127.0.0.1';
+  if (!url || (url.protocol !== 'https:' && !localFixture) || url.username || url.password || url.search || url.hash) return null;
+  return { region, url };
 }
 
-// EMAIL_FROM may be a bare address or "Name <address>"; Tempo always sends as "Tempo <address>".
-function senderAddress(env: Record<string, string | undefined>) {
-  const raw = env.EMAIL_FROM?.trim() ?? '';
-  const address = (raw.match(/<([^<>]+)>\s*$/)?.[1] ?? raw).trim();
-  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address) ? address : null;
+export function mailConfigured() {
+  return Boolean(mailConfig());
 }
 
-export function mailConfigured(env: Record<string, string | undefined> = process.env) {
-  return Boolean(mailProvider(env) && senderAddress(env) && env.EMAIL_DISPATCH_ENABLED === '1');
-}
+export async function managedEmail(key: string, body?: string): Promise<Reply> {
+  const config = mailConfig();
+  if (!config) return { error: 'not_configured' };
 
-export async function providerSend(input: { to: string; subject: string; text: string; html: string; key: string }, transport: typeof fetch = fetch, env: Record<string, string | undefined> = process.env): Promise<SendResult> {
-  // Synthetic QA addresses never leave the app, whatever the configuration.
-  if (input.to.toLowerCase().endsWith('.test')) return { status: 'qa_blocked', detail: 'Not sent: .test address' };
-  if (!mailConfigured(env)) return { status: 'not_configured', detail: 'Not sent: RESEND_API_KEY, EMAIL_FROM or EMAIL_DISPATCH_ENABLED=1 is missing' };
+  const { region, url } = config;
+  url.pathname = url.pathname.replace(/\/$/, '') + (body === undefined ? '/v1/send/' + encodeURIComponent(key) : '/v1/send');
+  const request = new HttpRequest({
+    method: body === undefined ? 'GET' : 'POST',
+    protocol: url.protocol, hostname: url.hostname, path: url.pathname,
+    headers: body === undefined ? { host: url.host } : {
+      host: url.host, 'content-type': 'application/json', 'idempotency-key': key,
+    },
+    body,
+  });
+
   try {
-    // Resend keeps the Idempotency-Key for 24 hours, so a retried job cannot send the same email twice.
-    const response = await transport('https://api.resend.com/emails', {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json', 'Idempotency-Key': input.key },
-      body: JSON.stringify({ from: `${PRODUCT_NAME} <${senderAddress(env)}>`, to: [input.to], subject: input.subject, text: input.text, html: input.html }),
+    const signer = new SignatureV4({ service: 'execute-api', region, credentials, sha256: Sha256Node });
+    const signed = await signer.sign(request);
+    const response = await fetch(url, {
+      method: signed.method, headers: signed.headers, body,
+      redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
-    if (response.ok) {
-      const value = await response.json().catch(() => null) as { id?: unknown } | null;
-      if (!value?.id) return { status: 'uncertain', detail: 'Provider accepted without a message id; check Resend before any resend' };
-      return { status: 'provider_accepted', detail: 'Accepted by provider; inbox delivery unverified', providerId: String(value.id) };
+    if (response.status === 404 && body === undefined) return { error: 'unknown_key' };
+    if (response.status === 409 && body !== undefined) return { error: 'key_conflict' };
+    if (response.status === 400 && body !== undefined) return { error: 'invalid_request' };
+    if (response.status === 401 || response.status === 403) return { error: 'not_configured' };
+    if (!response.ok) return { error: 'unavailable' };
+
+    const value = await response.json() as { status?: unknown; provider_message_id?: unknown; error_code?: unknown; retry_at?: unknown } | null;
+    switch (value?.status) {
+      case 'queued':
+      case 'expired':
+        return { receipt: { status: value.status } };
+      case 'accepted':
+        if (typeof value.provider_message_id === 'string' && value.provider_message_id) {
+          return { receipt: { status: 'accepted', providerId: value.provider_message_id } };
+        }
+        break;
+      case 'rejected':
+        if (typeof value.error_code === 'string' && /^[\w.:-]{1,100}$/.test(value.error_code)) {
+          return { receipt: { status: 'rejected', code: value.error_code } };
+        }
+        break;
+      case 'uncertain':
+        return { receipt: {
+          status: 'uncertain', retryAt: typeof value.retry_at === 'number' && Number.isFinite(value.retry_at) ? value.retry_at : undefined,
+        } };
     }
-    return { status: response.status === 409 || response.status === 429 || response.status >= 500 ? 'retry' : 'failed', detail: `Provider HTTP ${response.status}` };
+    return { error: 'unavailable' };
   } catch (error) {
-    // Network errors and timeouts retry under the same Idempotency-Key, which Resend deduplicates.
-    return { status: 'retry', detail: `Provider unreachable: ${error instanceof Error ? error.name : 'error'}` };
+    return { error: error instanceof Error && error.name === 'CredentialsProviderError' ? 'not_configured' : 'unavailable' };
   }
 }
