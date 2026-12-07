@@ -1,5 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import { companies, members, projects, tasks, timeEntries, timers, timesheets } from '../../db/schema';
+import type { Database } from '../../db';
+import { companies, members, tasks, timeEntries, timers, timesheets } from '../../db/schema';
 import { splitByLocalDate, validateCapturedInterval } from '../../lib/time';
 import { audit, assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, weekStartForDate } from '../../lib/timesheet';
 import { jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
@@ -54,7 +55,7 @@ export async function POST(request: Request) {
   });
 }
 
-async function stopTimer(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
+async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
   const stopRequestId = body.stopRequestId;
   if (!stopRequestId || stopRequestId.length > 128) return jsonError('stopRequestId is required.');
   const previousStop = async () => {
@@ -79,14 +80,17 @@ async function stopTimer(db: Parameters<typeof requireProjectAccess>[0], actor: 
     const locked = await lockMutationWeeks(tx, actor.companyId, actor.memberId, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
     const [running] = await tx.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id), isNull(timers.stoppedAt))).for('update');
     if (!running) return null;
+    const project = await requireProjectAccess(tx, actor, running.projectId, true, 'share');
+    if (project.archivedAt) throw jsonError('Archived projects cannot receive new time.', 409);
+    const [task] = running.taskId ? await tx.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, running.taskId), eq(tasks.projectId, running.projectId))).limit(1).for('share') : [];
+    if (running.taskId && !task) throw jsonError('Task does not belong to the project.', 400);
+    if (task?.archivedAt) throw jsonError('Archived tasks cannot receive new time.', 409);
     const submittedWeeks = locked.filter((week) => week.state === 'submitted');
     if (submittedWeeks.length && !body.confirmWithdrawSubmitted) throw Response.json({ error: 'This week is submitted for approval.', code: 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED', weekStarts: submittedWeeks.map((week) => week.weekStartDate) }, { status: 409 });
     await assertNoOverlap(tx, actor.companyId, actor.memberId, timer.startedAt, endedAt);
     await assertDailyTotals(tx, actor.companyId, actor.memberId, segments.map((segment) => ({ date: segment.workDate, seconds: segment.seconds })));
     const [stopped] = await tx.update(timers).set({ stoppedAt: endedAt, stopRequestId }).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id))).returning();
-    const [project] = await tx.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, timer.projectId))).limit(1);
-    const [task] = timer.taskId ? await tx.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, timer.taskId))).limit(1) : [];
-    const entries = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: actor.memberId, projectId: timer.projectId, taskId: timer.taskId, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes: timer.notes, billable: task?.billable ?? project?.billableDefault ?? false, source: 'timer' as const, timerId: timer.id, createdBy: actor.memberId }))).returning();
+    const entries = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: actor.memberId, projectId: running.projectId, taskId: running.taskId, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes: timer.notes, billable: task?.billable ?? project.billableDefault, source: 'timer' as const, timerId: timer.id, createdBy: actor.memberId }))).returning();
     await invalidateSubmitted(tx, actor.memberId, locked);
     return { timer: stopped, entries };
   });
@@ -95,7 +99,7 @@ async function stopTimer(db: Parameters<typeof requireProjectAccess>[0], actor: 
   return (await previousStop()) ?? jsonError('The timer was already stopped by another request.', 409);
 }
 
-async function discardTimer(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
+async function discardTimer(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
   const stopRequestId = body.stopRequestId;
   if (!stopRequestId || stopRequestId.length > 128) return jsonError('stopRequestId is required.');
   return db.transaction(async (tx) => {

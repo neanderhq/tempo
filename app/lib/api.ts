@@ -4,6 +4,7 @@ import { auth } from './auth';
 import { ValidationError } from './validation';
 import { getDatabase, type Database } from '../db';
 import { members, projectMembers, projects, teams } from '../db/schema';
+import type { Tx } from './timesheet';
 export { canManageMember } from './policy';
 
 export type Role = 'admin' | 'manager' | 'member';
@@ -74,15 +75,17 @@ export function requireRole(actor: Actor, roles: Role[]) {
   if (!roles.includes(actor.role)) throw new Response('Insufficient role', { status: 403 });
 }
 
-export async function requireProjectAccess(db: Database, actor: Actor, projectId: string, write = false) {
-  const [project] = await db.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, projectId))).limit(1);
+export async function requireProjectAccess(db: Database | Tx, actor: Actor, projectId: string, write = false, lock?: 'share') {
+  const projectQuery = db.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, projectId))).limit(1);
+  const [project] = await (lock ? projectQuery.for(lock) : projectQuery);
   if (!project) throw new Response('Project not found', { status: 404 });
   if (actor.role === 'admin' || actor.role === 'manager') return project;
-  const [membership] = await db.select().from(projectMembers).where(and(
+  const membershipQuery = db.select().from(projectMembers).where(and(
     eq(projectMembers.companyId, actor.companyId),
     eq(projectMembers.projectId, projectId),
     eq(projectMembers.memberId, actor.memberId),
   )).limit(1);
+  const [membership] = await (lock ? membershipQuery.for(lock) : membershipQuery);
   if (!membership) throw new Response(write ? 'Project membership required' : 'Project not found', { status: write ? 403 : 404 });
   return project;
 }

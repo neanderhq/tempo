@@ -102,6 +102,35 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 404);
 });
 
+test('a timer with an unavailable target can be discarded by its owner', async (t) => {
+  const companyId = await company();
+  const cases = [
+    ['assignment removed', 'DELETE FROM project_members WHERE company_id=$1 AND project_id=$2', 403],
+    ['project archived', 'UPDATE projects SET archived_at=now() WHERE company_id=$1 AND id=$2', 409],
+    ['task archived', 'UPDATE tasks SET archived_at=now() WHERE company_id=$1 AND project_id=$2', 409],
+  ];
+  for (const [name, changeTarget, status] of cases) {
+    await t.test(name, async () => {
+      const worker = await person(companyId, 'member');
+      const { id: projectId } = await project(companyId, [worker.id]);
+      const { rows: [task] } = await pool.query("INSERT INTO tasks (company_id, project_id, name, billable) VALUES ($1,$2,'Timer task',true) RETURNING id", [companyId, projectId]);
+      const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, taskId: task.id, clientRequestId: randomUUID() } }), 201);
+      const { rows: [timer] } = await pool.query("UPDATE timers SET started_at=date_trunc('second', now() - interval '1 minute') WHERE id=$1 RETURNING started_at", [started.id]);
+      await pool.query(changeTarget, [companyId, projectId]);
+
+      const stopRequestId = randomUUID();
+      const endedAt = new Date(timer.started_at.getTime() + 30_000).toISOString();
+      await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } }), status);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
+
+      const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+      assert.equal(discarded.timer.id, started.id);
+      assert.ok(discarded.timer.discardedAt);
+      assert.deepEqual(discarded.entries, []);
+    });
+  }
+});
+
 test('D3 a timer running for more than 24 hours returns 409 with startedAt; a capped end time saves exactly 24 hours', async () => {
   const companyId = await company();
   const worker = await person(companyId, 'member');
