@@ -56,6 +56,25 @@ test('people lists, reports and projects name people and show assignments to adm
   assert.equal(own.find((item) => item.id === alpha.id).memberIds, undefined);
 });
 
+test('managers can change project assignments for their direct reports', async () => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const report = await person(companyId, 'member', { managerId: manager.id });
+  const assigned = await person(companyId, 'member');
+  const unassigned = await person(companyId, 'member');
+  const target = await project(companyId, [assigned.id]);
+  const update = (memberIds) => call(projectRoute.PATCH, manager, '/api/projects', { method: 'PATCH', body: { id: target.id, memberIds } });
+  const assignedIds = async () => (await get(projectRoute.GET, manager, '/api/projects')).find((row) => row.id === target.id).memberIds.sort();
+
+  await expectStatus(await update([assigned.id, report.id]), 200);
+  assert.deepEqual(await assignedIds(), [assigned.id, report.id].sort());
+  await expectStatus(await update([]), 200);
+  await expectStatus(await update([unassigned.id]), 400);
+  assert.deepEqual(await assignedIds(), [assigned.id]);
+
+  await expectStatus(await call(projectRoute.POST, manager, '/api/projects', { body: { name: 'New project', code: 'NEW', clientId: target.clientId, memberIds: [unassigned.id] } }), 400);
+});
+
 test('tasks can be created for a project and appear as a by-task report row', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
