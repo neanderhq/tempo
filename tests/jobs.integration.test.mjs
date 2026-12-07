@@ -446,3 +446,21 @@ test('the scheduler tick needs the Bearer JOB_TICK_SECRET', async () => {
   process.env.JOB_TICK_SECRET = 'too-short';
   try { assert.equal((await tick('Bearer too-short')).status, 401); } finally { process.env.JOB_TICK_SECRET = saved; }
 });
+
+test('an unsupported company timezone leaves other reminders and pending deliveries eligible', async () => {
+  const invalidCompany = await company({ timezone: 'Invalid/Timezone' });
+  const member = await person(await company(), 'member');
+  const pendingKey = await queued(invalidCompany, undefined, 'person@tempo.test');
+  await dueNow((await job(pendingKey)).id);
+
+  const now = new Date('2026-11-30T18:00:00Z');
+  await run({ now });
+  assert.equal((await job(pendingKey)).status, 'qa_blocked');
+
+  const reminderKey = `reminder:member:${member.id}:submission_due:2026-11-30`;
+  const reminder = await job(reminderKey);
+  assert.ok(reminder);
+  await dueNow(reminder.id);
+  await run({ now });
+  assert.equal((await job(reminderKey)).status, 'qa_blocked');
+});

@@ -162,3 +162,16 @@ test('a backup that is not a Tempo backup is refused with 400', async () => {
   assert.match((await expectStatus(await restore(admin, { company: { name: 'x' } }), 400)).error, /not a Tempo backup/);
   assert.match((await expectStatus(await restore(admin, undefined), 400)).error, /not a Tempo backup/);
 });
+
+test('a backup with an unsupported company timezone creates no restored company', async () => {
+  const name = 'Backup timezone fixture';
+  const companyId = await company({ name, timezone: 'Invalid/Timezone' });
+  const admin = await person(companyId, 'admin');
+  const backup = await backupOf(admin);
+  const rejected = await expectStatus(await restore(admin, backup), 400);
+  assert.match(rejected.error, /invalid timezone/);
+  assert.equal(rejected.sha256.length, backupTables.length);
+  assert.ok(rejected.sha256.every(({ ok }) => ok));
+  const { rowCount } = await pool.query('SELECT id FROM companies WHERE name LIKE $1', [`${name} (restored%`]);
+  assert.equal(rowCount, 0);
+});
