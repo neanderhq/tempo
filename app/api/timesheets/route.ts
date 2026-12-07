@@ -36,6 +36,7 @@ export async function POST(request: Request) {
     if (!body.action) return jsonError('Action is required.');
     if (['approve', 'return', 'reopen', 'withdraw'].includes(body.action) && (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1)) return jsonError('expectedVersion is required.');
     const member = await accessibleMember(db, actor, body.memberId ?? actor.memberId);
+    if ((body.action === 'submit' || body.action === 'resubmit') && member.id !== actor.memberId) return jsonError('Only the owner can submit this timesheet.', 403);
     const company = await companyFor(db, actor.companyId);
     const week = weekStartForDate(body.weekStartDate ?? body.workDate ?? new Date().toISOString().slice(0, 10), company.weekStart);
     const result = await db.transaction(async (tx) => {
