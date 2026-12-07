@@ -409,6 +409,36 @@ test('imports are idempotent per key and file, and a re-sent file cannot create 
   assert.equal(await count('SELECT count(*)::int AS n FROM import_batches WHERE company_id=$1', [companyId]), 3);
 });
 
+test('CSV import rejects invalid headers and dimensions before saving a preview', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const send = (kind, csv) => call(importRoute.POST, admin, '/api/imports', { body: { kind, csv, dryRun: true, idempotencyKey: randomUUID() } });
+  const header = 'client,project,code,billable,task,TaskBillable';
+  const row = '"Studio, North",Draft,P,true,Research,false';
+  const atLimit = [header, ...Array(1_000).fill(row)].join('\r\n');
+
+  for (const [kind, csv, error] of [
+    ['people', 'email,Email\nmember@tempo.test,member@tempo.test', 'CSV header contains a duplicate column.'],
+    ['time', 'email,date,seconds,code,timezone\nmember@tempo.test,2026-07-06,120,P,UTC', 'CSV header contains an unexpected column.'],
+    ['projects', `client,project\n${row}`, 'CSV row contains too many columns.'],
+    ['projects', `${atLimit}\r\n${row}`, 'CSV must contain at most 1000 data rows.'],
+  ]) {
+    assert.ok(Buffer.byteLength(csv) < 128_000);
+    assert.deepEqual(await expectStatus(await send(kind, csv), 400), { error });
+  }
+  assert.equal(await count('SELECT count(*)::int AS n FROM import_batches WHERE company_id=$1', [companyId]), 0);
+  assert.equal(await count('SELECT count(*)::int AS n FROM import_rows WHERE company_id=$1', [companyId]), 0);
+
+  const preview = await expectStatus(await send('projects', atLimit), 200);
+  assert.deepEqual(preview.errors, []);
+  assert.equal(preview.preview.length, 1_000);
+  assert.deepEqual(preview.preview.at(-1), {
+    row: 1_001,
+    data: { client: 'Studio, North', project: 'Draft', code: 'P', billable: 'true', task: 'Research', taskBillable: 'false' },
+    error: null,
+  });
+});
+
 test('people import dry-run rejects addresses without a Tempo account before apply', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
