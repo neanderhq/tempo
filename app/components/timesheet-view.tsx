@@ -10,7 +10,7 @@ type Project = { id: string; name: string; code: string; clientId: string; billa
 type Task = { id: string; projectId: string; name: string; archivedAt: string | null };
 type Entry = { id: string; projectId: string; taskId: string | null; workDate: string; seconds: number; notes: string; billable: boolean; version: number };
 type Timer = { id: string; projectId: string; taskId: string | null; startedAt: string; notes: string } | null;
-type Timesheet = { id: string; weekStartDate: string; state: 'draft' | 'submitted' | 'changes_requested' | 'approved'; revision: number; version: number };
+type Timesheet = { id: string | null; weekStartDate: string; state: 'draft' | 'submitted' | 'changes_requested' | 'approved'; revision: number; version: number };
 
 const stateLabel: Record<Timesheet['state'], string> = { draft: 'Draft', submitted: 'Submitted', changes_requested: 'Returned for changes', approved: 'Approved' };
 
