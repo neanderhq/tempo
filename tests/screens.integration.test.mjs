@@ -63,14 +63,20 @@ test('managers can change project assignments for their direct reports', async (
   const assigned = await person(companyId, 'member');
   const unassigned = await person(companyId, 'member');
   const target = await project(companyId, [assigned.id]);
-  const update = (memberIds) => call(projectRoute.PATCH, manager, '/api/projects', { method: 'PATCH', body: { id: target.id, memberIds } });
-  const assignedIds = async () => (await get(projectRoute.GET, manager, '/api/projects')).find((row) => row.id === target.id).memberIds.sort();
+  const update = (memberIds, changes = {}) => call(projectRoute.PATCH, manager, '/api/projects', { method: 'PATCH', body: { id: target.id, memberIds, ...changes } });
+  const readProject = async () => (await get(projectRoute.GET, manager, '/api/projects')).find((row) => row.id === target.id);
 
-  await expectStatus(await update([assigned.id, report.id]), 200);
-  assert.deepEqual(await assignedIds(), [assigned.id, report.id].sort());
+  await expectStatus(await update([report.id]), 200);
+  const updated = await readProject();
+  assert.deepEqual(updated.memberIds.sort(), [assigned.id, report.id].sort());
+
+  await expectStatus(await update([unassigned.id], { name: `${updated.name} (renamed)` }), 400);
+  const afterRejection = await readProject();
+  assert.deepEqual(afterRejection.memberIds.sort(), [assigned.id, report.id].sort());
+  assert.equal(afterRejection.name, updated.name);
+
   await expectStatus(await update([]), 200);
-  await expectStatus(await update([unassigned.id]), 400);
-  assert.deepEqual(await assignedIds(), [assigned.id]);
+  assert.deepEqual((await readProject()).memberIds, [assigned.id]);
 
   await expectStatus(await call(projectRoute.POST, manager, '/api/projects', { body: { name: 'New project', code: 'NEW', clientId: target.clientId, memberIds: [unassigned.id] } }), 400);
 });
