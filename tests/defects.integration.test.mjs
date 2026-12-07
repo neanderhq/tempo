@@ -281,6 +281,7 @@ test('D10 the last active admin cannot be demoted or deactivated; once another a
   await pool.query('UPDATE members SET active=false WHERE id=$1', [former.id]);
   const update = (actor, body) => call(memberRoute.PATCH, actor, '/api/members', { method: 'PATCH', body });
   const state = async (id) => (await pool.query('SELECT role, active, deactivated_at FROM members WHERE id=$1', [id])).rows[0];
+  await expectStatus(await update(admin, { id: admin.id, role: 'member', active: 'invalid' }), 400);
   for (const body of [{ role: 'manager' }, { role: 'member' }, { active: false }, { role: 'member', active: false }]) {
     assert.equal((await expectStatus(await update(admin, { id: admin.id, ...body }), 409)).error, 'The company must keep one active admin.', JSON.stringify(body));
   }
@@ -292,6 +293,31 @@ test('D10 the last active admin cannot be demoted or deactivated; once another a
   // The promoted admin is now the last one and is refused in turn.
   await expectStatus(await update(manager, { id: manager.id, role: 'member' }), 409);
   assert.deepEqual(await state(manager.id), { role: 'admin', active: true, deactivated_at: null });
+});
+
+test('members and managers can update timezone only', async () => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: manager.id });
+  const former = await person(companyId, 'member', { managerId: manager.id });
+  await pool.query('UPDATE members SET active=false, deactivated_at=now() WHERE id=$1', [former.id]);
+  const update = (actor, id, changes) => call(memberRoute.PATCH, actor, '/api/members', { method: 'PATCH', body: { id, ...changes } });
+  const membership = async () => (await pool.query('SELECT * FROM members WHERE company_id=$1 ORDER BY id', [companyId])).rows;
+  const auditEvents = async () => (await pool.query('SELECT * FROM audit_events WHERE company_id=$1 ORDER BY id', [companyId])).rows;
+  const before = await membership();
+  const auditBefore = await auditEvents();
+
+  await expectStatus(await update(manager, former.id, { active: true }), 403);
+  for (const actor of [worker, manager]) {
+    for (const changes of [{ managerId: null }, { teamId: null }, { active: 'invalid' }]) {
+      await expectStatus(await update(actor, worker.id, { timezone: 'Europe/Paris', ...changes }), 403);
+    }
+  }
+  assert.deepEqual(await membership(), before);
+  assert.deepEqual(await auditEvents(), auditBefore);
+
+  assert.equal((await expectStatus(await update(worker, worker.id, { timezone: 'Europe/Paris' }), 200)).timezone, 'Europe/Paris');
+  assert.equal((await expectStatus(await update(manager, worker.id, { timezone: null }), 200)).timezone, null);
 });
 
 test('D11 the entries export streams every row from one snapshot, appends exact totals and releases its connection', async () => {
