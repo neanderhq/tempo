@@ -163,6 +163,45 @@ test('a scheduled reminder recovers a failure before SES acceptance through rece
   assert.equal((await pool.query('SELECT count(*)::int AS count FROM delivery_jobs WHERE event_key=$1', [eventKey])).rows[0].count, 1);
 });
 
+for (const change of ['reassignment', 'deactivation']) {
+  test(`review reminders cancel stale recipients after ${change} and still check submitted requests`, async () => {
+    const companyId = await company();
+    const reviewer = await person(companyId, 'manager');
+    const member = await person(companyId, 'member', { managerId: reviewer.id });
+    const recipient = `${randomUUID()}@example.invalid`;
+    await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [recipient, reviewer.userId]);
+    const keys = [];
+    for (const week of ['2026-11-23', '2026-11-30']) {
+      const sheet = await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', { body: { action: 'submit', weekStartDate: week } }), 200);
+      keys.push(`reminder:timesheet:${sheet.id}:review_due:${sheet.submittedRevision}`);
+    }
+    await run({ limit: 0 });
+    const [submitted, pending] = await Promise.all(keys.map(job));
+    await dueNow(submitted.id);
+    if (change === 'reassignment') mail.failNext('POST', 'after-save');
+    await run();
+    assert.equal((await job(submitted.event_key)).status, change === 'reassignment' ? 'uncertain' : 'queued');
+    assert.equal(providerCalls(submitted.id)[0].body.to, recipient);
+
+    if (change === 'reassignment') {
+      const replacement = await person(companyId, 'manager');
+      await pool.query('UPDATE members SET manager_id=$1 WHERE id=$2', [replacement.id, member.id]);
+    } else {
+      await pool.query('UPDATE members SET active=false WHERE id=$1', [reviewer.id]);
+    }
+    await dueNow(pending.id);
+    await run();
+    assert.equal((await job(pending.event_key)).status, 'cancelled');
+    assert.deepEqual(providerCalls(pending.id), []);
+
+    assert.equal(mail.attempt(submitted.id, 'accepted'), true);
+    await dueNow(submitted.id);
+    await run();
+    assert.equal((await job(submitted.event_key)).status, 'provider_accepted');
+    assert.deepEqual(providerCalls(submitted.id).map(({ method }) => method), ['POST', 'GET']);
+  });
+}
+
 for (const late of [false, true]) {
   test(`after SES acceptance with ${late ? 'late' : 'timely'} feedback, Tempo polls and the fixture permits ${late ? 'two copies' : 'one copy'}`, async () => {
     const companyId = await company();

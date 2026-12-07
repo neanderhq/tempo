@@ -91,6 +91,13 @@ export function reminderDueAt(weekStartDate: string, weekStart: number, weekday:
   return localDateTimeToUtc(addDays(weekStartDate, (weekday - weekStart + 7) % 7), hour, minute, timeZone);
 }
 
+async function reviewRecipient(db: Database | Tx, companyId: string, memberId: string) {
+  const reviewer = await reviewerFor(db, companyId, memberId);
+  if (!reviewer) return null;
+  const [user] = await db.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1);
+  return user?.email ?? null;
+}
+
 // Queues submission-due and review-due reminders that have reached their due time.
 export async function enqueueDueReminders(tx: Tx, now = new Date()) {
   let queued = 0;
@@ -108,10 +115,10 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
     const waiting = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
     for (const sheet of waiting) {
       if (now < reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone, company.reminderReviewMinute)) continue;
-      const reviewer = await reviewerFor(tx, company.id, sheet.memberId); if (!reviewer) continue;
-      const [user] = await tx.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1); if (!user) continue;
+      const recipient = await reviewRecipient(tx, company.id, sheet.memberId);
+      if (recipient === null) continue;
       const revision = sheet.submittedRevision ?? sheet.revision;
-      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: user.email, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) queued += 1;
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: recipient, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) queued += 1;
     }
   }
   return queued;
@@ -129,9 +136,11 @@ async function stillWanted(db: Database | Tx, job: Pick<ClaimedJob, 'companyId' 
     const [sheet] = await db.select({ state: timesheets.state }).from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.memberId, payload.memberId), eq(timesheets.weekStartDate, payload.weekStartDate))).limit(1);
     return !sheet || (sheet.state !== 'submitted' && sheet.state !== 'approved');
   }
-  if (job.kind === 'review_due' && job.companyId && payload.timesheetId) {
+  if (job.kind === 'review_due') {
+    if (!job.companyId || !payload.timesheetId) return false;
     const [sheet] = await db.select().from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.id, payload.timesheetId))).limit(1);
-    return Boolean(sheet && sheet.state === 'submitted' && (sheet.submittedRevision ?? sheet.revision) === payload.revision);
+    if (!sheet || sheet.state !== 'submitted' || (sheet.submittedRevision ?? sheet.revision) !== payload.revision) return false;
+    return await reviewRecipient(db, job.companyId, sheet.memberId) === payload.to;
   }
   return true;
 }
