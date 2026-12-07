@@ -88,9 +88,13 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  return updateEntry(request);
+}
+
+async function updateEntry(request: Request, parsedBody?: EntryBody) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
-    const body = await readJson<EntryBody>(request);
+    const body = parsedBody ?? await readJson<EntryBody>(request);
     if (!body.id) return jsonError('Entry id is required.');
     if (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1) return jsonError('expectedVersion is required.');
     const [entry] = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, body.id), isNull(timeEntries.deletedAt))).limit(1);
@@ -144,6 +148,6 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   return runRoute(async () => {
     const body = await readJson<EntryBody>(request);
-    return PATCH(new Request(request.url, { method: 'PATCH', headers: request.headers, body: JSON.stringify({ ...body, deleted: true }) }));
+    return updateEntry(request, { ...body, deleted: true });
   });
 }
