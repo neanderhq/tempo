@@ -76,9 +76,16 @@ test('managers can change project assignments for their direct reports', async (
   assert.equal(afterRejection.name, updated.name);
 
   await expectStatus(await update([]), 200);
-  assert.deepEqual((await readProject()).memberIds, [assigned.id]);
+  const remaining = await readProject();
+  assert.deepEqual(remaining.memberIds, [assigned.id]);
 
-  await expectStatus(await call(projectRoute.POST, manager, '/api/projects', { body: { name: 'New project', code: 'NEW', clientId: target.clientId, memberIds: [unassigned.id] } }), 400);
+  await expectStatus(await update([...remaining.memberIds, report.id]), 200);
+  assert.deepEqual((await readProject()).memberIds.sort(), [assigned.id, report.id].sort());
+
+  const rejectedCode = 'NEW';
+  await expectStatus(await call(projectRoute.POST, manager, '/api/projects', { body: { name: 'New project', code: rejectedCode, clientId: target.clientId, memberIds: [unassigned.id] } }), 400);
+  const projects = await get(projectRoute.GET, manager, '/api/projects');
+  assert.equal(projects.some((row) => row.code === rejectedCode), false);
 });
 
 test('tasks can be created for a project and appear as a by-task report row', async () => {
