@@ -1,5 +1,6 @@
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { importTenantPasswordUser, TenantPasswordEnrollmentError } from './tenant-password-enrollment';
 
 function config() {
   const projectId = process.env.NEANDER_AUTH_PROJECT_ID;
@@ -59,11 +60,22 @@ export async function authenticateIdentity(identity: Identity, password: string)
 }
 
 export async function enrollIdentity(identity: Identity, password: string) {
+  const configuration = config();
+  const user = { uid: identity.id, email: identity.email, displayName: identity.name, password };
+  let uncertainImport = false;
   try {
-    await managedAuth().createUser({ uid: identity.id, email: identity.email, displayName: identity.name, password });
+    if (configuration.emulator) {
+      await managedAuth().createUser(user);
+    } else {
+      await importTenantPasswordUser(configuration, user, async () => (await applicationDefault().getAccessToken()).access_token);
+    }
   } catch (error) {
-    if (!['auth/uid-already-exists', 'auth/email-already-exists'].includes(String(errorCode(error)))) throw error;
-    // The same enrollment may have committed remotely before its local transaction finished.
-    if (!await authenticateIdentity(identity, password)) throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
+    uncertainImport = error instanceof TenantPasswordEnrollmentError;
+    if (!uncertainImport && !['auth/uid-already-exists', 'auth/email-already-exists'].includes(String(errorCode(error)))) throw error;
   }
+  // The same enrollment may have committed remotely before its local transaction finished.
+  const token = await authenticateIdentity(identity, password);
+  if (token) return token;
+  if (uncertainImport) throw new Response('Managed sign-in is unavailable.', { status: 503 });
+  throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
 }
