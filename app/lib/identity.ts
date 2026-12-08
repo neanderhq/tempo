@@ -1,5 +1,6 @@
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { createTenantPasswordUser, TenantEnrollmentError } from './tenant-password-user';
 
 function config() {
   const projectId = process.env.NEANDER_AUTH_PROJECT_ID;
@@ -59,8 +60,26 @@ export async function authenticateIdentity(identity: Identity, password: string)
 }
 
 export async function enrollIdentity(identity: Identity, password: string) {
+  const user = { uid: identity.id, email: identity.email, displayName: identity.name, password };
+  if (!config().emulator) {
+    const credential = applicationDefault();
+    try {
+      await createTenantPasswordUser(user, async () => (await credential.getAccessToken()).access_token);
+    } catch (error) {
+      if (error instanceof TenantEnrollmentError) {
+        // A lost response or duplicate can only reuse the expected tenant user.
+        if (await authenticateIdentity(identity, password)) return;
+        if (error.code === 'rejected') {
+          throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
+        }
+      }
+      throw new Response('Managed sign-in is unavailable.', { status: 503 });
+    }
+    return;
+  }
+
   try {
-    await managedAuth().createUser({ uid: identity.id, email: identity.email, displayName: identity.name, password });
+    await managedAuth().createUser(user);
   } catch (error) {
     if (!['auth/uid-already-exists', 'auth/email-already-exists'].includes(String(errorCode(error)))) throw error;
     // The same enrollment may have committed remotely before its local transaction finished.
