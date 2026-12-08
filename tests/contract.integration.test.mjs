@@ -344,6 +344,24 @@ test('time crossing local midnight and DST changes splits into per-day totals th
   assert.equal((await dbTotals(utcCompany, '2026-03-28', '2026-03-29', [londonWorker.id])).seconds, 10800);
 });
 
+test('an interval extending past the target member’s date window creates no time entries', async (t) => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const worker = await person(companyId, 'member', { timezone: 'America/New_York' });
+  const target = await project(companyId, [worker.id]);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-10T02:00:00Z') });
+
+  const error = await expectStatus(await addEntry(admin, {
+    memberId: worker.id,
+    projectId: target.id,
+    workDate: '2026-01-10',
+    startedAt: '2026-01-11T04:30:00Z',
+    endedAt: '2026-01-11T05:30:00Z',
+  }), 400);
+  assert.equal(error.error, 'Work date cannot be more than one day in the future.');
+  assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1', [companyId]), 0);
+});
+
 test('both CSV exports reconcile exactly with the database across people and approved weeks', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
