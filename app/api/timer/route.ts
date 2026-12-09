@@ -80,7 +80,14 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
     const locked = await lockMutationWeeks(tx, actor.companyId, actor.memberId, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
     const [running] = await tx.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id), isNull(timers.stoppedAt))).for('update');
     if (!running) return null;
-    const project = await requireProjectAccess(tx, actor, running.projectId, true, 'share');
+    const [currentMembership] = await tx.select({ role: members.role }).from(members).where(and(
+      eq(members.companyId, actor.companyId),
+      eq(members.id, actor.memberId),
+      eq(members.userId, actor.userId),
+      eq(members.active, true),
+    )).limit(1).for('share');
+    if (!currentMembership) throw new Response('Active company membership required', { status: 403 });
+    const project = await requireProjectAccess(tx, { ...actor, role: currentMembership.role }, running.projectId, true, 'share');
     if (project.archivedAt) throw jsonError('Archived projects cannot receive new time.', 409);
     const [task] = running.taskId ? await tx.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, running.taskId), eq(tasks.projectId, running.projectId))).limit(1).for('share') : [];
     if (running.taskId && !task) throw jsonError('Task does not belong to the project.', 400);

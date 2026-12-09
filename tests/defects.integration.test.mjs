@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { call, company, db, dbTotals, entry, entryCsv, expectStatus, exportText, person, pool, project } from './support/fixtures.mjs';
 
 // Route-level checks for review defects D2-D14, run against the real handlers and the isolated test database.
@@ -102,25 +103,63 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 404);
 });
 
-test('a timer with an unavailable target can be discarded by its owner', async (t) => {
+test('timer stops wait for pending access and archive changes and leave rejected timers available to discard', async (t) => {
   const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const demote = "UPDATE members SET role='member' WHERE company_id=$1 AND id=$2";
   const cases = [
     ['assignment removed', 'DELETE FROM project_members WHERE company_id=$1 AND project_id=$2', 403],
     ['project archived', 'UPDATE projects SET archived_at=now() WHERE company_id=$1 AND id=$2', 409],
     ['task archived', 'UPDATE tasks SET archived_at=now() WHERE company_id=$1 AND project_id=$2', 409],
+    ['admin demoted', demote, 403, 'admin'],
+    ['manager demoted', demote, 403, 'manager'],
   ];
-  for (const [name, changeTarget, status] of cases) {
+  for (const [name, changeTarget, status, role = 'member'] of cases) {
     await t.test(name, async () => {
-      const worker = await person(companyId, 'member');
-      const { id: projectId } = await project(companyId, [worker.id]);
+      const worker = await person(companyId, role);
+      const { id: projectId } = await project(companyId, [role === 'member' ? worker.id : admin.id]);
       const { rows: [task] } = await pool.query("INSERT INTO tasks (company_id, project_id, name, billable) VALUES ($1,$2,'Timer task',true) RETURNING id", [companyId, projectId]);
       const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, taskId: task.id, clientRequestId: randomUUID() } }), 201);
       const { rows: [timer] } = await pool.query("UPDATE timers SET started_at=date_trunc('second', now() - interval '1 minute') WHERE id=$1 RETURNING started_at", [started.id]);
-      await pool.query(changeTarget, [companyId, projectId]);
 
       const stopRequestId = randomUUID();
       const endedAt = new Date(timer.started_at.getTime() + 30_000).toISOString();
-      await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } }), status);
+      const client = await pool.connect();
+      let stop;
+      let waiting = false;
+      try {
+        await client.query('BEGIN');
+        const changed = await client.query(changeTarget, [companyId, role === 'member' ? projectId : worker.id]);
+        assert.equal(changed.rowCount, 1);
+
+        stop = call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } });
+        let settled = false;
+        const markSettled = () => { settled = true; };
+        void stop.then(markSettled, markSettled);
+        const deadline = Date.now() + 10_000;
+        // Observe the stop waiting for this transaction before allowing the change to commit.
+        while (!settled && Date.now() < deadline) {
+          const { rows: [lock] } = await client.query(`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE NOT granted AND pid IS NOT NULL AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+            ) AS waiting
+          `);
+          waiting = lock.waiting;
+          if (waiting) break;
+          await delay(10);
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+
+      const response = await stop;
+      assert.ok(waiting, 'stop must wait for the pending change to commit');
+      await expectStatus(response, status);
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
 
       const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
