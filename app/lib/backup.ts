@@ -5,6 +5,7 @@ import { backups } from '../db/schema';
 import type { Actor } from './api';
 import { requireRole } from './api';
 import { audit } from './timesheet';
+import { isValidTimezone } from './validation';
 
 // Company backup and isolated restore. A backup is every company-scoped table as JSON plus a manifest of
 // {table, count, sha256}; a restore always creates a new company with fresh ids and never touches the source.
@@ -108,6 +109,7 @@ export function verifyBackup(input: unknown) {
 
   const [company] = tables.companies;
   if (tables.companies.length !== 1 || typeof company?.id !== 'string') throw new BackupRejected('Backup must contain exactly one company.', checks);
+  if (!isValidTimezone(company.timezone)) throw new BackupRejected('Backup company has an invalid timezone.', checks);
   const ids = new Set<string>();
   for (const { table } of backupTables) {
     for (const row of tables[table]) {
