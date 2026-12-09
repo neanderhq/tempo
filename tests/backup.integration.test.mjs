@@ -5,6 +5,7 @@ import { call, company, entry, expectStatus, origin, person, pool, project, trac
 // Backup and isolated restore against the real test database: admin-only access, a manifest that catches
 // tampering, a restore into a new company that leaves the source untouched, and audit rows for each step.
 const backupRoute = await import('../app/api/backups/route.ts');
+const companyRoute = await import('../app/api/company/route.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
 const { backupTables } = await import('../app/lib/backup.ts');
 
@@ -167,4 +168,30 @@ test('a backup that is not a Tempo backup is refused with 400', async () => {
   const admin = await person(companyId, 'admin');
   assert.match((await expectStatus(await restore(admin, { company: { name: 'x' } }), 400)).error, /not a Tempo backup/);
   assert.match((await expectStatus(await restore(admin, undefined), 400)).error, /not a Tempo backup/);
+});
+
+test('a backup with an unsupported company timezone creates no restored company', async () => {
+  const name = 'Backup timezone fixture';
+  const companyId = await company({ name, timezone: 'Invalid/Timezone' });
+  const admin = await person(companyId, 'admin');
+  const backup = await backupOf(admin);
+  const rejected = await expectStatus(await restore(admin, backup), 400);
+  assert.match(rejected.error, /invalid timezone/);
+  assert.equal(rejected.sha256.length, backupTables.length);
+  assert.ok(rejected.sha256.every(({ ok }) => ok));
+  const { rowCount } = await pool.query('SELECT id FROM companies WHERE name LIKE $1', [`${name} (restored%`]);
+  assert.equal(rowCount, 0);
+});
+
+test('company settings reject a timezone array without changing the stored timezone', async () => {
+  const timezone = 'America/New_York';
+  const companyId = await company({ timezone });
+  const admin = await person(companyId, 'admin');
+  const response = await call(companyRoute.PATCH, admin, '/api/company', {
+    method: 'PATCH',
+    body: { timezone: ['UTC'] },
+  });
+  assert.equal(await expectStatus(response, 400), 'Invalid timezone');
+  const { rows } = await pool.query('SELECT timezone FROM companies WHERE id=$1', [companyId]);
+  assert.equal(rows[0].timezone, timezone);
 });
