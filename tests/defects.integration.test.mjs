@@ -285,6 +285,7 @@ test('D10 the last active admin cannot be demoted or deactivated; once another a
   for (const body of [{ role: 'manager' }, { role: 'member' }, { active: false }, { role: 'member', active: false }]) {
     assert.equal((await expectStatus(await update(admin, { id: admin.id, ...body }), 409)).error, 'The company must keep one active admin.', JSON.stringify(body));
   }
+  await expectStatus(await update(admin, { id: admin.id, active: 'false' }), 400);
   assert.deepEqual(await state(admin.id), { role: 'admin', active: true, deactivated_at: null });
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='member_updated' AND subject=$2", [companyId, admin.id])).rows[0].n, 0);
 
