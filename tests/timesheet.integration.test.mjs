@@ -71,11 +71,23 @@ for (const resubmitAction of ['submit', 'resubmit']) {
       const snapshot = { weekStartDate: '2026-11-16', entries, totals };
       const sha256 = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
       let version = 1;
-      async function transition(action, actor, state, revision, extra = {}) {
-        const response = await POST(new Request(`${origin}/api/timesheets`, {
+      function postAction(action, actor, extra = {}) {
+        return POST(new Request(`${origin}/api/timesheets`, {
           method: 'POST', headers: { cookie: actor.cookie, 'x-company-id': companyId, 'content-type': 'application/json' },
           body: JSON.stringify({ action, memberId, weekStartDate: '2026-11-16', expectedVersion: version, ...extra }),
         }));
+      }
+      async function assertReviewerCannotSubmit(action) {
+        const tables = ['timesheets', 'timesheet_revisions', 'audit_events'];
+        const readRows = () => Promise.all(tables.map(async (table) =>
+          (await pool.query(`SELECT * FROM ${table} WHERE company_id=$1 ORDER BY id`, [companyId])).rows));
+        const before = await readRows();
+        const response = await postAction(action, reviewer);
+        assert.equal(response.status, 403, await response.text());
+        assert.deepEqual(await readRows(), before);
+      }
+      async function transition(action, actor, state, revision, extra = {}) {
+        const response = await postAction(action, actor, extra);
         assert.equal(response.status, 200, await response.clone().text());
         const sheet = await response.json();
         assert.equal(sheet.state, state);
@@ -84,6 +96,7 @@ for (const resubmitAction of ['submit', 'resubmit']) {
         assert.equal(sheet.version, ++version);
         return sheet;
       }
+      await assertReviewerCannotSubmit('submit');
       const submitted = await transition('submit', person, 'submitted', 1);
       const exportRequest = () => new Request(`${origin}/api/exports?kind=approved`, { headers: { cookie: reviewer.cookie, 'x-company-id': companyId } });
       const beforeApproval = await exportApproved(exportRequest());
@@ -95,6 +108,7 @@ for (const resubmitAction of ['submit', 'resubmit']) {
         ['TOTAL', '', '', '', '', '', '', 0, 0],
       ]));
       await transition('return', reviewer, 'changes_requested', 1, { comment: 'Please confirm allocation.' });
+      await assertReviewerCannotSubmit(resubmitAction);
       await transition(resubmitAction, person, 'submitted', 2);
       const approved = await transition('approve', reviewer, 'approved', 2);
       assert.equal(approved.id, submitted.id);

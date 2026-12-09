@@ -74,9 +74,7 @@ async function signUpEmail({ body, headers }: { body: { name?: unknown; email?: 
   // Deterministic, private identity scoped to this project so a failed setup can retry safely.
   const id = createHmac('sha256', authSecret()!).update('tempo:identity:').update(email).digest('hex');
   const identity = { id, email, name };
-  await enrollIdentity(identity, password);
-  const native = await authenticateIdentity(identity, password);
-  if (!native) throw invalidCredentials();
+  const native = await enrollIdentity(identity, password);
   const [user] = await getDatabase().db.insert(authUser).values(identity).onConflictDoNothing().returning();
   if (!user) throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
   return issueSession(localUser(user), native.auth_time, headers);
@@ -111,8 +109,7 @@ async function signInEmail({ body, headers }: { body: { email?: unknown; passwor
     const [legacy] = await getDatabase().db.select({ password: authAccount.password }).from(authAccount)
       .where(and(eq(authAccount.userId, user.id), eq(authAccount.providerId, 'credential'))).limit(1);
     if (legacy?.password && await verifyPassword({ hash: legacy.password, password })) {
-      await enrollIdentity(user, password);
-      native = await authenticateIdentity(user, password);
+      native = await enrollIdentity(user, password);
     }
   }
   if (!native) throw invalidCredentials();

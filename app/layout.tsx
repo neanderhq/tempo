@@ -1,5 +1,3 @@
-import '@fontsource/inter/latin-400.css';
-import '@fontsource/inter/latin-600.css';
 import './globals.css';
 import './style.css';
 import type { Metadata, Viewport } from 'next';
