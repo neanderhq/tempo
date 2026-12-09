@@ -409,6 +409,42 @@ test('imports are idempotent per key and file, and a re-sent file cannot create 
   assert.equal(await count('SELECT count(*)::int AS n FROM import_batches WHERE company_id=$1', [companyId]), 3);
 });
 
+test('stored imports remain retryable after CSV validation changes and key conflicts take precedence', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const idempotencyKey = randomUUID();
+  const csv = 'client,project,legacy\nStudio,Draft,archived';
+  const data = { client: 'Studio', project: 'Draft', legacy: 'archived' };
+  const digest = (value) => createHash('sha256').update(value).digest('hex');
+  const { rows: [{ id: batchId }] } = await pool.query(
+    `INSERT INTO import_batches (company_id, kind, file_sha256, idempotency_key, dry_run, result)
+     VALUES ($1, 'projects', $2, $3, true, $4) RETURNING id`,
+    [companyId, digest(csv), idempotencyKey, { total: 1, errors: [] }],
+  );
+  await pool.query(
+    `INSERT INTO import_rows (company_id, batch_id, row_number, data, row_hash, status)
+     VALUES ($1, $2, 2, $3, $4, 'pending')`,
+    [companyId, batchId, data, digest(JSON.stringify(data))],
+  );
+  const send = (file, dryRun) => call(importRoute.POST, admin, '/api/imports', {
+    body: { kind: 'projects', csv: file, dryRun, idempotencyKey },
+  });
+
+  const preview = await expectStatus(await send(csv, true), 200);
+  assert.equal(preview.batch.id, batchId);
+  assert.deepEqual(preview.preview, [{ row: 2, data, error: null }]);
+  assert.deepEqual(preview.errors, []);
+  assert.deepEqual(await expectStatus(await send(csv.replace('Draft', 'Revision'), true), 409), {
+    error: 'The idempotency key is already used for a different CSV or import kind.',
+  });
+  const applied = await expectStatus(await send(csv, false), 200);
+  assert.equal(applied.batch.id, batchId);
+  assert.deepEqual([applied.applied, applied.errors], [1, []]);
+  assert.equal(await count('SELECT count(*)::int AS n FROM import_batches WHERE company_id=$1', [companyId]), 1);
+  assert.equal(await count('SELECT count(*)::int AS n FROM import_rows WHERE company_id=$1', [companyId]), 1);
+  assert.equal(await count('SELECT count(*)::int AS n FROM projects WHERE company_id=$1 AND name=$2', [companyId, data.project]), 1);
+});
+
 test('CSV import rejects invalid headers and dimensions before saving a preview', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
@@ -420,6 +456,8 @@ test('CSV import rejects invalid headers and dimensions before saving a preview'
   for (const [kind, csv, error] of [
     ['people', 'email,Email\nmember@tempo.test,member@tempo.test', 'CSV header contains a duplicate column.'],
     ['time', 'email,date,seconds,code,timezone\nmember@tempo.test,2026-07-06,120,P,UTC', 'CSV header contains an unexpected column.'],
+    ['people', 'role,timezone\nmember,UTC', 'CSV header must include email.'],
+    ['time', 'date,seconds,code\n2026-07-06,120,P', 'CSV header must include email.'],
     ['projects', `client,project\n${row}`, 'CSV row contains too many columns.'],
     ['projects', `${atLimit}\r\n${row}`, 'CSV must contain at most 1000 data rows.'],
   ]) {

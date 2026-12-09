@@ -16,7 +16,8 @@ const importColumns = {
 };
 const maxImportRows = 1_000;
 
-function parse(input: string, columns: string[]) {
+function parse(input: string, kind: keyof typeof importColumns) {
+  const columns = importColumns[kind];
   const rows: string[][] = []; let row: string[] = []; let field = ''; let quoted = false;
 
   function finishRow(keepBlank = false) {
@@ -27,6 +28,7 @@ function parse(input: string, columns: string[]) {
         row = row.map((name) => name.toLowerCase() === 'taskbillable' ? 'taskBillable' : name.toLowerCase());
         if (row.some((name) => !columns.includes(name))) throw new ValidationError('CSV header contains an unexpected column.');
         if (new Set(row).size !== row.length) throw new ValidationError('CSV header contains a duplicate column.');
+        if ((kind === 'people' || kind === 'time') && !row.includes('email')) throw new ValidationError('CSV header must include email.');
       }
       rows.push(row);
     }
@@ -82,8 +84,6 @@ export async function POST(request: Request) {
     if (!body.kind || typeof body.csv !== 'string' || !body.csv || !body.idempotencyKey) return jsonError('kind, csv and idempotencyKey are required.');
     if (typeof body.kind !== 'string' || !Object.hasOwn(importColumns, body.kind)) return jsonError('Invalid import kind.');
     if (body.csv.length > 2_000_000) return jsonError('CSV is too large.', 413);
-    const [header, ...rows] = parse(body.csv, importColumns[body.kind]);
-    if (!rows.length) return jsonError('CSV must contain a header and at least one row.');
     const fileSha256 = hash(body.csv);
     const [existing] = await db.select().from(importBatches).where(and(eq(importBatches.companyId, actor.companyId), eq(importBatches.idempotencyKey, body.idempotencyKey))).limit(1);
     if (existing) {
@@ -93,6 +93,8 @@ export async function POST(request: Request) {
       const applied = await applyBatch(db, actor.companyId, actor.memberId, existing.id, body.kind, storedRows.map((row) => ({ rowNumber: row.rowNumber, data: row.data as Record<string, string>, error: row.error, status: row.status })));
       return jsonOk(applied);
     }
+    const [header, ...rows] = parse(body.csv, body.kind);
+    if (!rows.length) return jsonError('CSV must contain a header and at least one row.');
     const values = rows.map((row) => Object.fromEntries(header.map((name, i) => [name, row[i] ?? ''])));
     const errors: Array<{ row: number; error: string }> = [];
     for (const [index, row] of values.entries()) {
