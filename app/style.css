@@ -170,7 +170,7 @@ nav { display: grid; gap: 4px; }
 .insight-panel .progress-track { margin: 16px 0 8px; }
 .insight-panel small { color: var(--muted-foreground); }
 .review-row, .jobs-toolbar { overflow-wrap: anywhere; }
-input[type="date"] { min-width: 0; max-width: 100%; }
+input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 
 /* Jobs: status is text in a stock Badge (outline, or destructive for failures). */
 .jobs-toolbar select { margin-left: 8px; }
@@ -272,4 +272,4 @@ input[type="date"] { min-width: 0; max-width: 100%; }
 }
 .start-button svg, .stop-button svg, .quiet-button svg, .outline-button svg, .icon-button svg { flex: 0 0 auto; width: 16px; height: 16px; }
 .panel > .note-field, .panel > .top-actions { margin-top: 16px; }
-.panel > label:not(.note-field) { display: grid; gap: 8px; margin-top: 16px; font-size: 0.875rem; font-weight: 500; }
+.panel > label:not(.note-field) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 16px; font-size: 0.875rem; font-weight: 500; }
