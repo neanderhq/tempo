@@ -208,13 +208,13 @@ function People({ viewer, people, teams, reload }: { viewer: Viewer; people: Per
   const edit = (person: Person, change: Partial<Person>) => setDrafts({ ...drafts, [person.id]: { ...drafts[person.id], ...change } });
   return <section className="panel wide"><p className="eyebrow">People</p><h2>{admin ? 'Everyone in the company' : 'People you manage'}</h2>
     <Messages error={action.error} notice={action.notice} />
-    <div className="scroll-x"><table className="data-table"><thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Manager</th><th scope="col">Team</th><th scope="col">Active</th><th scope="col"><span className="sr-only">Save</span></th></tr></thead>
+    <div className="scroll-x" role="region" aria-label="People" tabIndex={0}><table className="data-table"><thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Manager</th><th scope="col">Team</th><th scope="col">Active</th><th scope="col"><span className="sr-only">Save</span></th></tr></thead>
       <tbody>{people.map((person) => { const value = { ...person, ...drafts[person.id] }; return <tr key={person.id}>
         <td><strong>{personName(person)}</strong><br /><small className="muted">{person.email}</small></td>
         <td><select aria-label={`Role for ${personName(person)}`} disabled={!admin} value={value.role} onChange={(event) => edit(person, { role: event.target.value as Role })}><option value="member">Member</option><option value="manager">Manager</option><option value="admin">Admin</option></select></td>
         <td><select aria-label={`Manager for ${personName(person)}`} disabled={!admin} value={value.managerId ?? ''} onChange={(event) => edit(person, { managerId: event.target.value || null })}><option value="">None</option>{managers.filter((manager) => manager.id !== person.id).map((manager) => <option key={manager.id} value={manager.id}>{personName(manager)}</option>)}</select></td>
         <td><select aria-label={`Team for ${personName(person)}`} disabled={!admin} value={value.teamId ?? ''} onChange={(event) => edit(person, { teamId: event.target.value || null })}><option value="">None</option>{teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></td>
-        <td><input type="checkbox" aria-label={`${personName(person)} is active`} disabled={!admin} checked={value.active} onChange={(event) => edit(person, { active: event.target.checked })} /></td>
+        <td><label className="cell-check"><input type="checkbox" aria-label={`${personName(person)} is active`} disabled={!admin} checked={value.active} onChange={(event) => edit(person, { active: event.target.checked })} /></label></td>
         <td>{drafts[person.id] && <button className="outline-button" disabled={action.busy} onClick={() => void save(person)}>Save</button>}</td>
       </tr>; })}</tbody></table></div>
     {!people.length && <p className="muted">Nobody to show yet. Invite people from the Invitations page.</p>}
