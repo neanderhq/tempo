@@ -3,7 +3,7 @@ import { companies, members, projectMembers, projects, tasks, timeEntries } from
 import { parseDuration, splitByLocalDate, validateCapturedInterval } from '../../lib/time';
 import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
-import { validateEntryTarget } from '../../lib/time-entry-validation';
+import { validateEntryTarget, validateWorkDates } from '../../lib/time-entry-validation';
 import type { Database } from '../../db';
 
 type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown };
@@ -63,9 +63,12 @@ export async function POST(request: Request) {
       if (!body.startedAt || !body.endedAt) return jsonError('Both startedAt and endedAt are required for an interval.');
       const start = new Date(body.startedAt); const end = new Date(body.endedAt);
       validateCapturedInterval(start, end);
-      const segments = splitByLocalDate(start, end, member.timezone ?? company?.timezone ?? 'UTC');
+      const segments = splitByLocalDate(start, end, memberTimezone);
+      const dates = segments.map((segment) => segment.workDate);
+      const dateError = validateWorkDates(dates, memberTimezone);
+      if (dateError) return jsonError(dateError.message, dateError.status);
       const inserted = await db.transaction(async (tx) => {
-        const locked = await lockMutationWeeks(tx, actor.companyId, member.id, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+        const locked = await lockMutationWeeks(tx, actor.companyId, member.id, dates, company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
         await assertNoOverlap(tx, actor.companyId, member.id, start, end);
         await assertDailyTotals(tx, actor.companyId, member.id, segments.map((segment) => ({ date: segment.workDate, seconds: segment.seconds })));
         const rows = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: member.id, projectId: body.projectId!, taskId: body.taskId ?? null, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes, billable, source: 'manual' as const, createdBy: actor.memberId }))).returning();
