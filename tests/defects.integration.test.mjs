@@ -103,7 +103,7 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 404);
 });
 
-test('timer stops wait for pending access and archive changes and leave rejected timers available to discard', async (t) => {
+test('timer stops wait for pending access and archive changes and leave rejected timers running', async (t) => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
   const demote = "UPDATE members SET role='member' WHERE company_id=$1 AND id=$2";
@@ -113,8 +113,9 @@ test('timer stops wait for pending access and archive changes and leave rejected
     ['task archived', 'UPDATE tasks SET archived_at=now() WHERE company_id=$1 AND project_id=$2', 409],
     ['admin demoted', demote, 403, 'admin'],
     ['manager demoted', demote, 403, 'manager'],
+    ['member deactivated', 'UPDATE members SET active=false WHERE company_id=$1 AND id=$2', 403, 'member', true],
   ];
-  for (const [name, changeTarget, status, role = 'member'] of cases) {
+  for (const [name, changeTarget, status, role = 'member', deactivatesMember = false] of cases) {
     await t.test(name, async () => {
       const worker = await person(companyId, role);
       const { id: projectId } = await project(companyId, [role === 'member' ? worker.id : admin.id]);
@@ -129,7 +130,8 @@ test('timer stops wait for pending access and archive changes and leave rejected
       let waiting = false;
       try {
         await client.query('BEGIN');
-        const changed = await client.query(changeTarget, [companyId, role === 'member' ? projectId : worker.id]);
+        const targetId = role === 'member' && !deactivatesMember ? projectId : worker.id;
+        const changed = await client.query(changeTarget, [companyId, targetId]);
         assert.equal(changed.rowCount, 1);
 
         stop = call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } });
@@ -160,8 +162,11 @@ test('timer stops wait for pending access and archive changes and leave rejected
       const response = await stop;
       assert.ok(waiting, 'stop must wait for the pending change to commit');
       await expectStatus(response, status);
+      assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE company_id=$1 AND id=$2', [companyId, started.id])).rows[0].stopped_at, null);
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
 
+      // Discard through the route requires an active company membership.
+      if (deactivatesMember) return;
       const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
       assert.equal(discarded.timer.id, started.id);
       assert.ok(discarded.timer.discardedAt);
