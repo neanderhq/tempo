@@ -5,6 +5,7 @@ import { call, company, entry, expectStatus, person, pool, project, trackCompany
 // Backup and isolated restore against the real test database: admin-only access, a manifest that catches
 // tampering, a restore into a new company that leaves the source untouched, and audit rows for each step.
 const backupRoute = await import('../app/api/backups/route.ts');
+const companyRoute = await import('../app/api/company/route.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
 const { backupTables } = await import('../app/lib/backup.ts');
 
@@ -174,4 +175,17 @@ test('a backup with an unsupported company timezone creates no restored company'
   assert.ok(rejected.sha256.every(({ ok }) => ok));
   const { rowCount } = await pool.query('SELECT id FROM companies WHERE name LIKE $1', [`${name} (restored%`]);
   assert.equal(rowCount, 0);
+});
+
+test('company settings reject a timezone array without changing the stored timezone', async () => {
+  const timezone = 'America/New_York';
+  const companyId = await company({ timezone });
+  const admin = await person(companyId, 'admin');
+  const response = await call(companyRoute.PATCH, admin, '/api/company', {
+    method: 'PATCH',
+    body: { timezone: ['UTC'] },
+  });
+  assert.equal(await expectStatus(response, 400), 'Invalid timezone');
+  const { rows } = await pool.query('SELECT timezone FROM companies WHERE id=$1', [companyId]);
+  assert.equal(rows[0].timezone, timezone);
 });

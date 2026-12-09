@@ -449,6 +449,7 @@ test('the scheduler tick needs the Bearer JOB_TICK_SECRET', async () => {
 
 test('an unsupported company timezone leaves other reminders and pending deliveries eligible', async () => {
   const invalidCompany = await company({ timezone: 'Invalid/Timezone' });
+  const invalidMember = await person(invalidCompany, 'member');
   const member = await person(await company(), 'member');
   const pendingKey = await queued(invalidCompany, undefined, 'person@tempo.test');
   await dueNow((await job(pendingKey)).id);
@@ -456,6 +457,8 @@ test('an unsupported company timezone leaves other reminders and pending deliver
   const now = new Date('2026-11-30T18:00:00Z');
   await run({ now });
   assert.equal((await job(pendingKey)).status, 'qa_blocked');
+  const invalidReminderKey = `reminder:member:${invalidMember.id}:submission_due:2026-11-30`;
+  assert.equal(await job(invalidReminderKey), undefined, 'the scheduler skips reminders for the invalid timezone');
 
   const reminderKey = `reminder:member:${member.id}:submission_due:2026-11-30`;
   const reminder = await job(reminderKey);
