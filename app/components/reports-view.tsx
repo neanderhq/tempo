@@ -14,7 +14,7 @@ export default function ReportsView() {
 
 function Table({ title, rows }: { title: string; rows: Row[] }) {
   return <section className="panel"><h2>{title}</h2>
-    <div className="scroll-x"><table className="data-table"><thead><tr><th scope="col">Name</th><th scope="col">Total</th><th scope="col">Billable</th></tr></thead>
+    <div className="scroll-x" role="region" aria-label={title} tabIndex={0}><table className="data-table"><thead><tr><th scope="col">Name</th><th scope="col">Total</th><th scope="col">Billable</th></tr></thead>
       <tbody>{rows.map((row, index) => <tr key={`${row.name}-${index}`}><td>{row.name}</td><td>{formatHours(Number(row.seconds))}</td><td>{formatHours(Number(row.billableSeconds))}</td></tr>)}</tbody></table></div>
     {!rows.length && <p className="muted">No time in this period.</p>}
   </section>;

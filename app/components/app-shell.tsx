@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ReactNode, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { ArrowUpFromLine, ClipboardCheck, ChartColumn, DatabaseBackup, Mail, ScrollText, Settings, Table2, UserPlus, type LucideIcon } from 'lucide-react';
 import { ApiError, apiRequest, companyStorageKey, errorMessage } from '../lib/client-api';
 
 export type Role = 'admin' | 'manager' | 'member';
@@ -27,16 +28,16 @@ export function ErrorNote({ message }: { message: string }) {
   return message ? <Alert className="error-message" variant="destructive"><AlertDescription>{message}</AlertDescription></Alert> : null;
 }
 
-const pages: { id: Page; href: string; icon: string; label: string; show: (viewer: Viewer) => boolean }[] = [
-  { id: 'timesheet', href: '/', icon: '▦', label: 'Timesheet', show: () => true },
-  { id: 'review', href: '/review', icon: '✓', label: 'Review', show: canReview },
-  { id: 'reports', href: '/reports', icon: '▤', label: 'Reports', show: () => true },
-  { id: 'invitations', href: '/invitations', icon: '+', label: 'Invitations', show: (viewer) => viewer.member.role !== 'member' },
-  { id: 'imports', href: '/imports', icon: '⇧', label: 'Import', show: (viewer) => viewer.member.role === 'admin' },
-  { id: 'settings', href: '/settings', icon: '⚙', label: 'Settings', show: () => true },
-  { id: 'jobs', href: '/jobs', icon: '✉', label: 'Email & jobs', show: (viewer) => viewer.member.role === 'admin' },
-  { id: 'audit', href: '/audit', icon: '≡', label: 'Audit log', show: (viewer) => viewer.member.role === 'admin' },
-  { id: 'backups', href: '/backups', icon: '⇧', label: 'Backup & restore', show: (viewer) => viewer.member.role === 'admin' },
+const pages: { id: Page; href: string; icon: LucideIcon; label: string; show: (viewer: Viewer) => boolean }[] = [
+  { id: 'timesheet', href: '/', icon: Table2, label: 'Timesheet', show: () => true },
+  { id: 'review', href: '/review', icon: ClipboardCheck, label: 'Review', show: canReview },
+  { id: 'reports', href: '/reports', icon: ChartColumn, label: 'Reports', show: () => true },
+  { id: 'invitations', href: '/invitations', icon: UserPlus, label: 'Invitations', show: (viewer) => viewer.member.role !== 'member' },
+  { id: 'imports', href: '/imports', icon: ArrowUpFromLine, label: 'Import', show: (viewer) => viewer.member.role === 'admin' },
+  { id: 'settings', href: '/settings', icon: Settings, label: 'Settings', show: () => true },
+  { id: 'jobs', href: '/jobs', icon: Mail, label: 'Email & jobs', show: (viewer) => viewer.member.role === 'admin' },
+  { id: 'audit', href: '/audit', icon: ScrollText, label: 'Audit log', show: (viewer) => viewer.member.role === 'admin' },
+  { id: 'backups', href: '/backups', icon: DatabaseBackup, label: 'Backup & restore', show: (viewer) => viewer.member.role === 'admin' },
 ];
 
 // Every signed-in screen loads the viewer once, then renders the navigation and its own content.
@@ -101,8 +102,8 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
     <div className="tempo-shell">
       <aside className="sidebar">
         <Brand />
-        <nav aria-label="Main">{pages.filter((item) => item.show(viewer)).map((item) => <Link key={item.id} className={`nav-link${item.id === page ? ' active' : ''}`} href={item.href} aria-current={item.id === page ? 'page' : undefined} title={item.label}><span aria-hidden="true">{item.icon}</span>{item.label}</Link>)}</nav>
-        <div className="sidebar-foot"><div><strong>{viewer.session.user.name}</strong><small>{viewer.member.role} · {viewer.company.name}</small>{memberships.length > 1 && <button className="text-button" onClick={switchCompany}>Switch company</button>}</div><button className="avatar" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>{viewer.session.user.name?.slice(0, 2).toUpperCase()}</button></div>
+        <nav aria-label="Main">{pages.filter((item) => item.show(viewer)).map((item) => <Link key={item.id} className={`nav-link${item.id === page ? ' active' : ''}`} href={item.href} aria-current={item.id === page ? 'page' : undefined} title={item.label}><item.icon aria-hidden="true" /><span className="nav-label">{item.label}</span></Link>)}</nav>
+        <div className="sidebar-foot"><div><strong>{viewer.session.user.name}</strong><small>{viewer.member.role} · {viewer.company.name}</small>{memberships.length > 1 && <button className="text-button" onClick={switchCompany}>Switch company</button>}</div><button className="avatar" title="Sign out" aria-label="Sign out" data-initials={viewer.session.user.name?.slice(0, 2).toUpperCase()} onClick={() => void signOut()} /></div>
       </aside>
       <main className="workspace">
         <header className="topbar"><div><p className="eyebrow">{eyebrow ?? viewer.company.name}</p><h1>{title}</h1>{subtitle && <p className="muted">{subtitle}</p>}</div>{actions && <div className="top-actions">{actions}</div>}</header>
