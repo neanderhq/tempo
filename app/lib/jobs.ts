@@ -118,7 +118,27 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
       const recipient = await reviewRecipient(tx, company.id, sheet.memberId);
       if (recipient === null) continue;
       const revision = sheet.submittedRevision ?? sheet.revision;
-      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: recipient, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) queued += 1;
+      const legacyKey = `reminder:timesheet:${sheet.id}:review_due:${revision}`;
+      const [legacy] = await tx.select({ status: deliveryJobs.status, payload: deliveryJobs.payload }).from(deliveryJobs).where(eq(deliveryJobs.eventKey, legacyKey)).limit(1);
+      if (legacy && legacy.status !== 'cancelled') {
+        // An existing job still covers its original recipient. If its recipient is unknown,
+        // keep that reservation to avoid duplicating a send.
+        try {
+          if (unseal(legacy.payload).to === recipient) continue;
+        } catch {
+          continue;
+        }
+      }
+
+      const eventKey = `${legacyKey}:${createHash('sha256').update(recipient).digest('hex')}`;
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey, payload: { to: recipient, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) {
+        queued += 1;
+        continue;
+      }
+
+      // The same recipient can become eligible again after an unsent reminder was cancelled.
+      const [requeued] = await tx.update(deliveryJobs).set({ status: 'pending', nextAt: sql`now()`, lastError: null }).where(and(eq(deliveryJobs.eventKey, eventKey), eq(deliveryJobs.status, 'cancelled'), isNull(deliveryJobs.managedRequest))).returning({ id: deliveryJobs.id });
+      if (requeued) queued += 1;
     }
   }
   return queued;

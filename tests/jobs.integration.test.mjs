@@ -170,21 +170,36 @@ for (const change of ['reassignment', 'deactivation']) {
     const member = await person(companyId, 'member', { managerId: reviewer.id });
     const recipient = `${randomUUID()}@example.invalid`;
     await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [recipient, reviewer.userId]);
-    const keys = [];
+    const sheets = [];
     for (const week of ['2026-11-23', '2026-11-30']) {
       const sheet = await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', { body: { action: 'submit', weekStartDate: week } }), 200);
-      keys.push(`reminder:timesheet:${sheet.id}:review_due:${sheet.submittedRevision}`);
+      sheets.push(sheet);
     }
+    const reviewJobs = async () => (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId])).rows;
     await run({ limit: 0 });
-    const [submitted, pending] = await Promise.all(keys.map(job));
+    const initialJobs = await reviewJobs();
+    assert.equal(initialJobs.length, sheets.length);
+    const [first, pending] = sheets.map(sheet => initialJobs.find(record => unseal(record.payload).timesheetId === sheet.id));
+    assert.ok(first && pending);
+
+    // Simulate a job persisted before the scheduler began using recipient-specific keys.
+    const legacyKey = `reminder:timesheet:${sheets[0].id}:review_due:${sheets[0].submittedRevision}`;
+    await pool.query('UPDATE delivery_jobs SET event_key=$1 WHERE id=$2', [legacyKey, first.id]);
+    const submitted = await job(legacyKey);
+    await run({ limit: 0 });
+    assert.equal((await reviewJobs()).length, sheets.length);
+
     await dueNow(submitted.id);
     if (change === 'reassignment') mail.failNext('POST', 'after-save');
     await run();
     assert.equal((await job(submitted.event_key)).status, change === 'reassignment' ? 'uncertain' : 'queued');
     assert.equal(providerCalls(submitted.id)[0].body.to, recipient);
 
+    let replacementRecipient;
     if (change === 'reassignment') {
       const replacement = await person(companyId, 'manager');
+      replacementRecipient = `${randomUUID()}@example.invalid`;
+      await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [replacementRecipient, replacement.userId]);
       await pool.query('UPDATE members SET manager_id=$1 WHERE id=$2', [replacement.id, member.id]);
     } else {
       await pool.query('UPDATE members SET active=false WHERE id=$1', [reviewer.id]);
@@ -199,6 +214,20 @@ for (const change of ['reassignment', 'deactivation']) {
     await run();
     assert.equal((await job(submitted.event_key)).status, 'provider_accepted');
     assert.deepEqual(providerCalls(submitted.id).map(({ method }) => method), ['POST', 'GET']);
+
+    if (replacementRecipient) {
+      const replacements = (await reviewJobs()).filter(record => unseal(record.payload).to === replacementRecipient);
+      assert.deepEqual(replacements.map(record => unseal(record.payload).timesheetId).sort(), sheets.map(sheet => sheet.id).sort());
+      for (const replacement of replacements) {
+        await dueNow(replacement.id);
+        await run();
+        assert.equal((await job(replacement.event_key)).status, 'queued');
+      }
+      await run({ limit: 0 });
+      assert.equal((await reviewJobs()).length, initialJobs.length + replacements.length);
+      const posts = mail.calls.filter(call => call.method === 'POST' && call.body.to === replacementRecipient);
+      assert.deepEqual(posts.map(({ key }) => key).sort(), replacements.map(({ id }) => id).sort());
+    }
   });
 }
 
