@@ -27,6 +27,13 @@ test('a returned week carries the reviewer comment to the member until it is res
     assert.deepEqual([timesheet.id, timesheet.state, timesheet.weekStartDate, timesheet.version, returnComment], [null, 'draft', date, 1, null]);
   }
   assert.deepEqual(await readRows(), before);
+
+  const rejected = await expectStatus(await post(member, { action: 'submit', weekStartDate: week, expectedVersion: 2 }), 409);
+  assert.deepEqual(await readRows(), before, 'a rejected transition leaves timesheets, revisions, and audit events unchanged');
+  const { timesheet: draft } = await get(timesheetRoute.GET, member, `/api/timesheets?workDate=${week}`);
+  assert.equal(draft.id, null);
+  assert.deepEqual(rejected.currentData, draft);
+
   const submitted = await expectStatus(await post(member, { action: 'submit', weekStartDate: week, expectedVersion: 1 }), 200);
   assert.ok(submitted.id);
   const returned = await expectStatus(await post(manager, { action: 'return', memberId: member.id, weekStartDate: week, expectedVersion: submitted.version, comment: 'Split Tuesday by project' }), 200);
