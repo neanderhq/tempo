@@ -7,6 +7,7 @@ import { mailConfigured, managedEmail, type ManagedReceipt } from './email';
 import { renderEmail } from './email-template';
 import { weekStartForDate } from './timesheet-calendar';
 import { audit, reviewerFor, type Tx } from './timesheet';
+import { isValidTimezone } from './validation';
 
 export function canRetryDelivery(job: { status: string; managedRequest: string | null }) {
   return !job.managedRequest && (job.status === 'failed' || job.status === 'not_configured');
@@ -95,6 +96,7 @@ export function reminderDueAt(weekStartDate: string, weekStart: number, weekday:
 export async function enqueueDueReminders(tx: Tx, now = new Date()) {
   let queued = 0;
   for (const company of await tx.select().from(companies)) {
+    if (!isValidTimezone(company.timezone)) continue;
     const week = weekStartForDate(localNow(now, company.timezone).date, company.weekStart);
     const dueSubmitAt = reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, company.timezone, company.reminderSubmitMinute);
     if (now >= dueSubmitAt) {
