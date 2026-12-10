@@ -915,10 +915,29 @@ test('timer start and stop require explicit confirmation before withdrawing a su
     count('SELECT count(*)::int AS n FROM timesheet_revisions WHERE company_id=$1', [companyId]),
     count('SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1', [companyId]),
   ]), beforeRefused);
-  const saved = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, confirmWithdrawSubmitted: true } }), 200);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'discard', timerId: timer.id, stopRequestId: randomUUID(),
+  } }), 200);
+  const active = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    ...startBody, clientRequestId: randomUUID(), confirmWithdrawSubmitted: true,
+  } }), 201);
+  await pool.query("UPDATE timers SET started_at=now() - interval '1 minute' WHERE id=$1", [active.id]);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'stop', stopRequestId, confirmWithdrawSubmitted: true,
+  } }), 409);
+  assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE id=$1', [active.id])).rows[0].stopped_at, null);
+  assert.equal((await pool.query('SELECT state FROM timesheets WHERE company_id=$1 AND member_id=$2 AND week_start_date=$3',
+    [companyId, worker.id, startDate])).rows[0].state, 'submitted');
+  assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND member_id=$2',
+    [companyId, worker.id]), beforeRefused[0]);
+  const saved = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'stop', timerId: active.id, stopRequestId, confirmWithdrawSubmitted: true,
+  } }), 200);
   assert.equal(saved.timer.stopRequestId, stopRequestId);
   assert.equal((await pool.query('SELECT state FROM timesheets WHERE company_id=$1 AND member_id=$2 AND week_start_date=$3', [companyId, worker.id, startDate])).rows[0].state, 'draft');
-  const replay = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId } }), 200);
+  const replay = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'stop', stopRequestId, confirmWithdrawSubmitted: true,
+  } }), 200);
   assert.deepEqual(replay.entries.map((row) => row.id), saved.entries.map((row) => row.id));
 });
 
@@ -936,7 +955,7 @@ test('an overdue capped timer stop still requires confirmation for a submitted w
   await submit(worker, monday.toISOString().slice(0, 10));
   const required = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } }), 409);
   assert.equal(required.code, 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED');
-  const saved = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt, confirmWithdrawSubmitted: true } }), 200);
+  const saved = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', timerId: timer.id, stopRequestId, endedAt, confirmWithdrawSubmitted: true } }), 200);
   assert.equal(saved.timer.stoppedAt, endedAt);
 });
 
@@ -952,7 +971,7 @@ test('timer stop protects a submitted week created after start and reports only 
   assert.equal(refused.code, 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED');
   assert.deepEqual(refused.weekStarts, ['2026-10-26']);
   assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE id=$1', [timer.id])).rows[0].stopped_at, null);
-  const confirmed = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt: '2026-10-26T00:30:00Z', confirmWithdrawSubmitted: true } }), 200);
+  const confirmed = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', timerId: timer.id, stopRequestId, endedAt: '2026-10-26T00:30:00Z', confirmWithdrawSubmitted: true } }), 200);
   assert.equal(confirmed.entries.length, 2);
   assert.equal((await pool.query("SELECT state FROM timesheets WHERE company_id=$1 AND member_id=$2 AND week_start_date='2026-10-26'", [companyId, worker.id])).rows[0].state, 'draft');
 });

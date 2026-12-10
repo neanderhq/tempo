@@ -71,6 +71,9 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
   };
   const retried = await previousStop();
   if (retried) return retried;
+  if (body.confirmWithdrawSubmitted && !expectedTimer) {
+    return jsonError('Refresh your timesheet and confirm the current timer before saving.', 409);
+  }
   const [timer] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
   if (expectedTimer && timer?.id !== expectedTimer) return jsonError('This timer is no longer running. Review the current timer before saving.', 409);
   if (!timer) return jsonError('No running timer.', 404);
