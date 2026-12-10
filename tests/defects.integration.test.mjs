@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { call, company, db, dbTotals, entry, entryCsv, expectStatus, exportText, person, pool, project } from './support/fixtures.mjs';
 
 // Route-level checks for review defects D2-D14, run against the real handlers and the isolated test database.
@@ -14,6 +15,7 @@ const entryRoute = await import('../app/api/time-entries/route.ts');
 const importRoute = await import('../app/api/imports/route.ts');
 const companyRoute = await import('../app/api/company/route.ts');
 const memberRoute = await import('../app/api/members/route.ts');
+const projectRoute = await import('../app/api/projects/route.ts');
 const exportRoute = await import('../app/api/exports/route.ts');
 const reportRoute = await import('../app/api/reports/route.ts');
 const meRoute = await import('../app/api/me/route.ts');
@@ -88,18 +90,146 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   const { id: projectId } = await project(companyId, [worker.id]);
   const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, clientRequestId: randomUUID() } }), 201);
   const stopRequestId = randomUUID();
-  const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+  const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: started.id, stopRequestId } }), 200);
   assert.equal(discarded.timer.id, started.id);
   assert.ok(discarded.timer.stoppedAt);
   assert.equal(discarded.timer.discardedAt, discarded.timer.stoppedAt);
   assert.deepEqual(discarded.entries, []);
   // A retried discard returns the original result.
-  const retried = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+  const retried = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: started.id, stopRequestId } }), 200);
   assert.equal(retried.timer.id, started.id);
+  const saveAfterDiscard = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'stop', timerId: started.id, stopRequestId,
+  } }), 409);
+  assert.deepEqual(saveAfterDiscard, { error: 'This timer was discarded without saving time.' });
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='timer_discarded' AND subject=$2", [companyId, started.id])).rows[0].n, 1);
   assert.equal(await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200), null);
-  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 404);
+  const replacement = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, clientRequestId: randomUUID() } }), 201);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'discard', timerId: started.id, stopRequestId: randomUUID(),
+  } }), 409);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'stop', timerId: started.id, stopRequestId: randomUUID(), confirmWithdrawSubmitted: true,
+  } }), 409);
+  const running = await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200);
+  assert.equal(running.id, replacement.id);
+  assert.equal(running.stoppedAt, null);
+});
+
+test('timer stops wait for pending access and archive changes and leave rejected timers running', async (t) => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const demote = "UPDATE members SET role='member' WHERE company_id=$1 AND id=$2";
+  const cases = [
+    ['assignment removed', 'DELETE FROM project_members WHERE company_id=$1 AND project_id=$2', 403],
+    ['project archived', 'UPDATE projects SET archived_at=now() WHERE company_id=$1 AND id=$2', 409],
+    ['task archived', 'UPDATE tasks SET archived_at=now() WHERE company_id=$1 AND project_id=$2', 409],
+    ['admin demoted', demote, 403, 'admin'],
+    ['manager demoted', demote, 403, 'manager'],
+    ['member deactivated', 'UPDATE members SET active=false WHERE company_id=$1 AND id=$2', 403, 'member', true],
+  ];
+  for (const [name, changeTarget, status, role = 'member', deactivatesMember = false] of cases) {
+    await t.test(name, async () => {
+      const worker = await person(companyId, role);
+      const { id: projectId } = await project(companyId, [role === 'member' ? worker.id : admin.id]);
+      const { rows: [task] } = await pool.query("INSERT INTO tasks (company_id, project_id, name, billable) VALUES ($1,$2,'Timer task',true) RETURNING id", [companyId, projectId]);
+      const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, taskId: task.id, clientRequestId: randomUUID() } }), 201);
+      const { rows: [timer] } = await pool.query("UPDATE timers SET started_at=date_trunc('second', now() - interval '1 minute') WHERE id=$1 RETURNING started_at", [started.id]);
+
+      const stopRequestId = randomUUID();
+      const endedAt = new Date(timer.started_at.getTime() + 30_000).toISOString();
+      const client = await pool.connect();
+      let stop;
+      let waiting = false;
+      try {
+        await client.query('BEGIN');
+        const targetId = role === 'member' && !deactivatesMember ? projectId : worker.id;
+        const changed = await client.query(changeTarget, [companyId, targetId]);
+        assert.equal(changed.rowCount, 1);
+
+        stop = call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt } });
+        let settled = false;
+        const markSettled = () => { settled = true; };
+        void stop.then(markSettled, markSettled);
+        const deadline = Date.now() + 10_000;
+        // Observe the stop waiting for this transaction before allowing the change to commit.
+        while (!settled && Date.now() < deadline) {
+          const { rows: [lock] } = await client.query(`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE NOT granted AND pid IS NOT NULL AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+            ) AS waiting
+          `);
+          waiting = lock.waiting;
+          if (waiting) break;
+          await delay(10);
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+
+      const response = await stop;
+      assert.ok(waiting, 'stop must wait for the pending change to commit');
+      await expectStatus(response, status);
+      assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE company_id=$1 AND id=$2', [companyId, started.id])).rows[0].stopped_at, null);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
+
+      // Discard through the route requires an active company membership.
+      if (deactivatesMember) return;
+      const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: started.id, stopRequestId } }), 200);
+      assert.equal(discarded.timer.id, started.id);
+      assert.ok(discarded.timer.discardedAt);
+      assert.deepEqual(discarded.entries, []);
+    });
+  }
+});
+
+test('a timer still saves once when a concurrent project edit retains its member', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const worker = await person(companyId, 'member');
+  const removed = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id, removed.id]);
+  const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', {
+    body: { projectId, clientRequestId: randomUUID() },
+  }), 201);
+  const { rows: [timer] } = await pool.query("UPDATE timers SET started_at=date_trunc('second',now()-interval '1 minute') WHERE id=$1 RETURNING started_at", [started.id]);
+  const body = { action: 'stop', stopRequestId: randomUUID(), endedAt: new Date(timer.started_at.getTime() + 30_000).toISOString() };
+  const stopTimer = () => call(timerRoute.POST, worker, '/api/timer', { body });
+  const blocker = await pool.connect();
+  let edit, stop;
+  try {
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    async function blockedBy(process, query) {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const waiting = await pool.query(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+          AND query ILIKE $1 AND $2=ANY(pg_blocking_pids(pid))`, [query, process]);
+        if (waiting.rowCount) return waiting.rows[0].pid;
+        await delay(20);
+      }
+      assert.fail('The overlapping requests did not acquire their expected row locks');
+    }
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT member_id FROM project_members WHERE project_id=$1 AND member_id=$2 FOR UPDATE', [projectId, removed.id]);
+    edit = call(projectRoute.PATCH, admin, '/api/projects', { method: 'PATCH', body: { id: projectId, memberIds: [worker.id] } });
+    const editor = await blockedBy(pid, '%delete from "project_members"%');
+    stop = stopTimer();
+    await blockedBy(editor, '%from "projects"%for share%');
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+    await Promise.all([edit, stop]);
+  }
+  await expectStatus(await edit, 200);
+  const result = await expectStatus(await stop, 200);
+  const retried = await expectStatus(await stopTimer(), 200);
+  assert.deepEqual(retried.entries.map(entry => entry.id), result.entries.map(entry => entry.id));
+  assert.equal((await pool.query('SELECT id FROM time_entries WHERE timer_id=$1', [started.id])).rowCount, 1);
 });
 
 test('D3 a timer running for more than 24 hours returns 409 with startedAt; a capped end time saves exactly 24 hours', async () => {

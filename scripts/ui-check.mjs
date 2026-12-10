@@ -150,6 +150,7 @@ try {
   await member(people.admin); await member(people.manager); await member(people.member, people.manager.id);
   const clientId = (await pool.query("INSERT INTO clients (company_id, name) VALUES ($1, 'Acme') RETURNING id", [companyId])).rows[0].id;
   const projectId = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Website rebuild','WEB',true) RETURNING id", [companyId, clientId])).rows[0].id;
+  const timerTask = (await pool.query("INSERT INTO tasks (company_id, project_id, name, billable) VALUES ($1,$2,'Discovery',true) RETURNING id", [companyId, projectId])).rows[0].id;
   for (const person of Object.values(people)) await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, projectId, person.id]);
 
   const contexts = {};
@@ -229,6 +230,29 @@ try {
   await m.waitForTimeout(1500);
   await m.getByRole('button', { name: 'Stop timer' }).click();
   await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  const replacement = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Planning','PLAN',true) RETURNING id", [companyId, clientId])).rows[0].id;
+  await pool.query('INSERT INTO project_members(company_id,project_id,member_id) VALUES($1,$2,$3)', [companyId, replacement, people.member.id]);
+  await m.getByLabel('Timer task').selectOption(timerTask);
+  await m.getByRole('button', { name: 'Start timer' }).click();
+  await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+  const managerPage = pages.manager;
+  assert.equal((await managerPage.request.patch(origin + '/api/projects', { headers: { origin }, data: { id: projectId, archived: true } })).status(), 200);
+  await m.waitForTimeout(1500);
+  const [archiveConflict] = await Promise.all([
+    m.waitForResponse(response => new URL(response.url()).pathname === '/api/timer' && response.request().method() === 'POST'),
+    m.getByRole('button', { name: 'Stop timer' }).click(),
+  ]);
+  assert.equal(archiveConflict.status(), 409, await archiveConflict.text());
+  await m.getByRole('alert').filter({ hasText: 'Archived projects cannot receive new time.' }).waitFor();
+  await m.getByRole('button', { name: 'Discard timer' }).click();
+  await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  await m.getByLabel('Timer project').selectOption(replacement);
+  assert.equal(await m.getByLabel('Timer task').inputValue(), '');
+  await m.getByRole('button', { name: 'Start timer' }).click();
+  await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+  await m.getByRole('button', { name: 'Discard timer' }).click();
+  await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  assert.equal((await managerPage.request.patch(origin + '/api/projects', { headers: { origin }, data: { id: projectId, archived: false } })).status(), 200);
   assert.ok(await submitWeek.isEnabled());
   assert.deepEqual(await buttonStyle(), { cursor: 'pointer', opacity: 1 });
   await m.getByRole('button', { name: 'Submit week' }).click();
@@ -237,6 +261,41 @@ try {
   const disabledStyle = await buttonStyle();
   assert.equal(disabledStyle.cursor, 'not-allowed');
   assert.ok(disabledStyle.opacity < 1, 'a submitted week shows Submit week as unavailable');
+
+  const startFixtureTimer = async () => {
+    const response = await m.request.post(origin + '/api/timer', {
+      headers: { origin }, data: { projectId: replacement, clientRequestId: randomUUID(), confirmWithdrawSubmitted: true },
+    });
+    assert.equal(response.status(), 201, await response.text());
+    return response.json();
+  };
+  const originalTimer = await startFixtureTimer();
+  await visit(m, '/', 'Weekly timesheet');
+  await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+  await m.waitForTimeout(1_200);
+  await m.getByRole('button', { name: 'Stop timer' }).click();
+  const timerDialog = m.getByRole('alertdialog', { name: 'Keep this week submitted?' });
+  await timerDialog.waitFor();
+  const secondTab = await m.context().newPage();
+  try {
+    await visit(secondTab, '/', 'Weekly timesheet');
+    await secondTab.getByRole('button', { name: 'Discard timer' }).click();
+    await secondTab.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+    assert.equal((await secondTab.request.get(origin + '/api/timer')).status(), 200);
+    const replacementTimer = await startFixtureTimer();
+    assert.notEqual(replacementTimer.id, originalTimer.id);
+    await timerDialog.getByRole('button', { name: 'Discard timer' }).click();
+    await timerDialog.waitFor({ state: 'hidden' });
+    await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+    const liveTimer = await (await m.request.get(origin + '/api/timer')).json();
+    assert.equal(liveTimer.id, replacementTimer.id);
+    const cleanup = await m.request.post(origin + '/api/timer', {
+      headers: { origin }, data: { action: 'discard', timerId: replacementTimer.id, stopRequestId: randomUUID() },
+    });
+    assert.equal(cleanup.status(), 200, await cleanup.text());
+  } finally {
+    await secondTab.close();
+  }
 
   // Manager at 375 px: a lost permission (403) and a changed week (409) keep the return comment.
   const g = pages.manager;
