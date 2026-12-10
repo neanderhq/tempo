@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, eq, gt, gte, isNull, lt, lte, ne } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNull, lt, lte, ne } from 'drizzle-orm';
 import { auditEvents, clients, companies, members, projects, tasks, timeEntries, timesheetRevisions, timesheets } from '../db/schema';
 import type { Database } from '../db';
 import { weekDates, weekStartForDate } from './timesheet-calendar';
@@ -63,7 +63,7 @@ export async function reviewerFor(db: Database | Tx, companyId: string, memberId
   const [member] = await db.select().from(members).where(and(eq(members.companyId, companyId), eq(members.id, memberId)));
   if (!member) return null;
   if (member.managerId) {
-    const [manager] = await db.select().from(members).where(and(eq(members.companyId, companyId), eq(members.id, member.managerId), eq(members.active, true)));
+    const [manager] = await db.select().from(members).where(and(eq(members.companyId, companyId), eq(members.id, member.managerId), eq(members.active, true), inArray(members.role, ['manager', 'admin'])));
     if (manager) return manager;
   }
   const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
