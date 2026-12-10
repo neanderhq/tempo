@@ -4,7 +4,7 @@ import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { auth, call, company, dbTotals, entry, entryCsv, expectStatus, exportText, person, pool, project, trackUser } from './support/fixtures.mjs';
+import { auth, call, company, dbTotals, entry, entryCsv, expectStatus, exportText, origin, person, pool, project, trackUser } from './support/fixtures.mjs';
 
 // Route-level contract checks for review queues, week locking, concurrency, time splitting, exports, imports,
 // cross-company isolation and session revocation, run against the real handlers and the isolated test database.
@@ -570,8 +570,11 @@ test('every API route and method refuses another company: header switching is de
   // One entry per discovered route and method: B's ids are sent with A's company header.
   const cases = {
     'GET /api/audit': [{ path: '/api/audit' }],
-    'GET /api/backups': [{ path: '/api/backups' }],
-    'POST /api/backups': [{ path: '/api/backups', body: { backup: { company: { name: bCompanyName, timezone: 'UTC', weekStart: 1 }, members: [{ id: bAdmin.id, userId: bAdmin.userId, role: 'admin', active: true }] }, sha256: '0'.repeat(64) }, expect: [400] }],
+    'GET /api/backups': [{ path: '/api/backups', expect: [405] }],
+    'POST /api/backups': [
+      { path: '/api/backups', headers: { origin }, body: { action: 'create' } },
+      { path: '/api/backups', body: { backup: { company: { name: bCompanyName, timezone: 'UTC', weekStart: 1 }, members: [{ id: bAdmin.id, userId: bAdmin.userId, role: 'admin', active: true }] }, sha256: '0'.repeat(64) }, expect: [400] },
+    ],
     'GET /api/clients': [{ path: '/api/clients' }, { path: '/api/clients?archived=true' }],
     'POST /api/clients': [{ path: '/api/clients', body: { name: `Alpha client ${uuid()}` }, expect: [201] }],
     'PATCH /api/clients': [{ path: '/api/clients', body: { id: bProject.clientId, name: 'Taken over' }, expect: [404] }],
@@ -673,7 +676,7 @@ test('every API route and method refuses another company: header switching is de
   assert.ok(Object.keys(discovered).length >= 40);
 
   const send = async (label, handler, actor, method, request) => {
-    const response = await call(handler, actor, request.path, { method, body: request.body ?? (method === 'GET' || method === 'DELETE' ? undefined : {}) });
+    const response = await call(handler, actor, request.path, { method, headers: request.headers, body: request.body ?? (method === 'GET' || method === 'DELETE' ? undefined : {}) });
     const text = await exportText(response);
     // A record id the attacker already supplied is not a disclosure; everything else from B must stay out.
     const sent = request.path + JSON.stringify(request.body ?? {});
