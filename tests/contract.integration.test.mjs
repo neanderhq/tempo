@@ -16,6 +16,8 @@ const entryRoute = await import('../app/api/time-entries/route.ts');
 const importRoute = await import('../app/api/imports/route.ts');
 const companyRoute = await import('../app/api/company/route.ts');
 const clientRoute = await import('../app/api/clients/route.ts');
+const memberRoute = await import('../app/api/members/route.ts');
+const reportRoute = await import('../app/api/reports/route.ts');
 const exportRoute = await import('../app/api/exports/route.ts');
 const sessionRoute = await import('../app/api/sessions/route.ts');
 const meRoute = await import('../app/api/me/route.ts');
@@ -150,6 +152,47 @@ test('review queues bucket, filter and paginate weeks for the reviewer through s
     const foreign = await queue(otherAdmin, `state=submitted&${range}&${query}`);
     assert.deepEqual([foreign.total, foreign.counts.submitted, foreign.counts.approved, foreign.counts.missing], [0, 0, 0, 0]);
   }
+});
+
+test('an active demoted manager loses timesheet access and the fallback reviewer inherits only eligible rows', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const former = await person(companyId, 'manager');
+  const fallback = await person(companyId, 'manager');
+  const other = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: former.id });
+  const unrelated = await person(companyId, 'member', { managerId: other.id });
+  const work = await project(companyId, [worker.id, unrelated.id]);
+  const week = '2026-10-05';
+  const range = `from=${week}&to=2026-10-11`;
+  await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { fallbackApproverId: fallback.id } }), 200);
+  const visible = await entry(worker, work.id, '2026-10-06', 3600);
+  await entry(unrelated, work.id, '2026-10-06', 7200);
+  await submit(worker, week);
+  await submit(unrelated, week);
+
+  const details = actor => call(timesheetRoute.GET, actor, `/api/timesheets?memberId=${worker.id}&weekStartDate=${week}`, { method: 'GET' });
+  const reports = async actor => expectStatus(await call(reportRoute.GET, actor, `/api/reports?${range}`, { method: 'GET' }), 200);
+  const csv = actor => call(exportRoute.GET, actor, `/api/exports?kind=entries&${range}`, { method: 'GET' });
+  assert.equal((await expectStatus(await details(former), 200)).timesheet.memberId, worker.id);
+  assert.deepEqual((await reports(former)).byPerson.map(row => row.memberId), [worker.id]);
+  assert.deepEqual(keys(await queue(fallback, `state=submitted&${range}`)), []);
+
+  const demoted = await expectStatus(await call(memberRoute.PATCH, admin, '/api/members', {
+    method: 'PATCH', body: { id: former.id, role: 'member' },
+  }), 200);
+  assert.equal(demoted.active, true);
+  assert.equal(demoted.role, 'member');
+  assert.equal((await pool.query('SELECT manager_id FROM members WHERE id=$1', [worker.id])).rows[0].manager_id, former.id);
+  await expectStatus(await details(former), 403);
+  assert.deepEqual((await reports(former)).byPerson, []);
+  await expectStatus(await csv(former), 403);
+  assert.deepEqual(keys(await queue(fallback, `state=submitted&${range}`)), [`${worker.id}:${week}`]);
+  assert.equal((await expectStatus(await details(fallback), 200)).timesheet.memberId, worker.id);
+  assert.deepEqual((await reports(fallback)).byPerson.map(row => row.memberId), [worker.id]);
+  const fallbackExport = await csv(fallback);
+  assert.equal(fallbackExport.status, 200);
+  assert.deepEqual(parseCsv(await exportText(fallbackExport)).slice(1, -1).map(row => row[0]), [visible]);
 });
 
 test('an approved week is frozen on every day, including empty days and timer stops; the cutoff locks earlier dates and imports', async () => {

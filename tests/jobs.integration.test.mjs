@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { after, before, mock, test } from 'node:test';
 import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
@@ -15,6 +16,7 @@ const tickRoute = await import('../app/api/jobs/tick/route.ts');
 const invitationRoute = await import('../app/api/invitations/route.ts');
 const authRoute = await import('../app/api/auth/[...all]/route.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
+const memberRoute = await import('../app/api/members/route.ts');
 let mail;
 before(async () => {
   mail = await startManagedEmailFixture();
@@ -161,6 +163,139 @@ test('a scheduled reminder recovers a failure before SES acceptance through rece
   assert.equal(mail.jobs.get(record.id).submissions.length, 1);
   assert.deepEqual(providerCalls(record.id).map(({ method }) => method), ['POST', 'GET', 'GET']);
   assert.equal((await pool.query('SELECT count(*)::int AS count FROM delivery_jobs WHERE event_key=$1', [eventKey])).rows[0].count, 1);
+});
+
+for (const change of ['reassignment', 'deactivation', 'demotion']) {
+  test(`review reminders cancel stale recipients after ${change} and still check submitted requests`, async () => {
+    const companyId = await company();
+    const reviewer = await person(companyId, 'manager');
+    const member = await person(companyId, 'member', { managerId: reviewer.id });
+    const recipient = `${randomUUID()}@example.invalid`;
+    await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [recipient, reviewer.userId]);
+    const sheets = [];
+    for (const week of ['2026-11-23', '2026-11-30']) {
+      const sheet = await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', { body: { action: 'submit', weekStartDate: week } }), 200);
+      sheets.push(sheet);
+    }
+    const reviewJobs = async () => (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId])).rows;
+    await run({ limit: 0 });
+    const initialJobs = await reviewJobs();
+    assert.equal(initialJobs.length, sheets.length);
+    const [first, pending] = sheets.map(sheet => initialJobs.find(record => unseal(record.payload).timesheetId === sheet.id));
+    assert.ok(first && pending);
+
+    // Simulate a job persisted before the scheduler began using recipient-specific keys.
+    const legacyKey = `reminder:timesheet:${sheets[0].id}:review_due:${sheets[0].submittedRevision}`;
+    await pool.query('UPDATE delivery_jobs SET event_key=$1 WHERE id=$2', [legacyKey, first.id]);
+    const submitted = await job(legacyKey);
+    await run({ limit: 0 });
+    assert.equal((await reviewJobs()).length, sheets.length);
+
+    await dueNow(submitted.id);
+    if (change === 'reassignment') mail.failNext('POST', 'after-save');
+    await run();
+    assert.equal((await job(submitted.event_key)).status, change === 'reassignment' ? 'uncertain' : 'queued');
+    assert.equal(providerCalls(submitted.id)[0].body.to, recipient);
+
+    let replacementRecipient;
+    if (change === 'reassignment') {
+      const replacement = await person(companyId, 'manager');
+      replacementRecipient = `${randomUUID()}@example.invalid`;
+      await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [replacementRecipient, replacement.userId]);
+      await pool.query('UPDATE members SET manager_id=$1 WHERE id=$2', [replacement.id, member.id]);
+    } else if (change === 'demotion') {
+      const admin = await person(companyId, 'admin');
+      const fallback = await person(companyId, 'member');
+      replacementRecipient = `${randomUUID()}@example.invalid`;
+      await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [replacementRecipient, fallback.userId]);
+      await pool.query('UPDATE companies SET fallback_approver_id=$1 WHERE id=$2', [fallback.id, companyId]);
+      const demoted = await expectStatus(await call(memberRoute.PATCH, admin, '/api/members', {
+        method: 'PATCH', body: { id: reviewer.id, role: 'member' },
+      }), 200);
+      assert.equal(demoted.active, true);
+      assert.equal((await pool.query('SELECT manager_id FROM members WHERE id=$1',[member.id])).rows[0].manager_id, reviewer.id);
+    } else {
+      await pool.query('UPDATE members SET active=false WHERE id=$1', [reviewer.id]);
+    }
+    await dueNow(pending.id);
+    await run();
+    assert.equal((await job(pending.event_key)).status, 'cancelled');
+    assert.deepEqual(providerCalls(pending.id), []);
+
+    assert.equal(mail.attempt(submitted.id, 'accepted'), true);
+    await dueNow(submitted.id);
+    await run();
+    assert.equal((await job(submitted.event_key)).status, 'provider_accepted');
+    assert.deepEqual(providerCalls(submitted.id).map(({ method }) => method), ['POST', 'GET']);
+
+    if (replacementRecipient) {
+      const replacements = (await reviewJobs()).filter(record => unseal(record.payload).to === replacementRecipient);
+      assert.deepEqual(replacements.map(record => unseal(record.payload).timesheetId).sort(), sheets.map(sheet => sheet.id).sort());
+      for (const replacement of replacements) {
+        await dueNow(replacement.id);
+        await run();
+        assert.equal((await job(replacement.event_key)).status, 'queued');
+      }
+      await run({ limit: 0 });
+      assert.equal((await reviewJobs()).length, initialJobs.length + replacements.length);
+      const posts = mail.calls.filter(call => call.method === 'POST' && call.body.to === replacementRecipient);
+      assert.deepEqual(posts.map(({ key }) => key).sort(), replacements.map(({ id }) => id).sort());
+    }
+  });
+}
+
+test('a reviewer deactivated after mail preparation receives no reminder submission', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const reviewer = await person(companyId, 'manager');
+  const member = await person(companyId, 'member', { managerId: reviewer.id });
+  await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [`${randomUUID()}@example.invalid`, reviewer.userId]);
+  const sheet = await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', {
+    body: { action: 'submit', weekStartDate: '2026-11-30' },
+  }), 200);
+  await run({ limit: 0 });
+  const { rows } = await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId]);
+  const pending = rows.find(record => unseal(record.payload).timesheetId === sheet.id);
+  assert.ok(pending);
+  await pool.query("UPDATE delivery_jobs SET next_at=now()-interval '1 day' WHERE id=$1", [pending.id]);
+  const blocker = await pool.connect();
+  const lock = 77376041;
+  let worker;
+  try {
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    await blocker.query('SELECT pg_advisory_lock($1)', [lock]);
+    await pool.query(`CREATE FUNCTION hold_prepared_review() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.id::text = TG_ARGV[0] AND OLD.managed_request IS NULL AND NEW.managed_request IS NOT NULL THEN
+          PERFORM pg_advisory_xact_lock(TG_ARGV[1]::bigint);
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await pool.query(`CREATE TRIGGER hold_prepared_review BEFORE UPDATE OF managed_request ON delivery_jobs
+      FOR EACH ROW EXECUTE FUNCTION hold_prepared_review('${pending.id}', '${lock}')`);
+    worker = run();
+    let waiting = false;
+    for (let attempt = 0; attempt < 250 && !waiting; attempt++) {
+      const blocked = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND query ILIKE '%update "delivery_jobs"%' AND $1=ANY(pg_blocking_pids(pid))`, [pid]);
+      waiting = blocked.rowCount > 0;
+      if (!waiting) await delay(20);
+    }
+    assert.ok(waiting, 'The worker prepared the request and is waiting to persist it');
+    await expectStatus(await call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: reviewer.id, active: false } }), 200);
+  } finally {
+    await blocker.query('SELECT pg_advisory_unlock($1)', [lock]);
+    blocker.release();
+    try { await worker; }
+    finally {
+      await pool.query('DROP TRIGGER IF EXISTS hold_prepared_review ON delivery_jobs');
+      await pool.query('DROP FUNCTION IF EXISTS hold_prepared_review()');
+    }
+  }
+  assert.deepEqual(providerCalls(pending.id), []);
+  const cancelled = await job(pending.event_key);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.managed_request, null);
 });
 
 for (const late of [false, true]) {

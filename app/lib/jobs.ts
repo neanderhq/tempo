@@ -92,6 +92,13 @@ export function reminderDueAt(weekStartDate: string, weekStart: number, weekday:
   return localDateTimeToUtc(addDays(weekStartDate, (weekday - weekStart + 7) % 7), hour, minute, timeZone);
 }
 
+async function reviewRecipient(db: Database | Tx, companyId: string, memberId: string) {
+  const reviewer = await reviewerFor(db, companyId, memberId);
+  if (!reviewer) return null;
+  const [user] = await db.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1);
+  return user?.email ?? null;
+}
+
 // Queues submission-due and review-due reminders that have reached their due time.
 export async function enqueueDueReminders(tx: Tx, now = new Date()) {
   let queued = 0;
@@ -110,10 +117,30 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
     const waiting = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
     for (const sheet of waiting) {
       if (now < reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone, company.reminderReviewMinute)) continue;
-      const reviewer = await reviewerFor(tx, company.id, sheet.memberId); if (!reviewer) continue;
-      const [user] = await tx.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1); if (!user) continue;
+      const recipient = await reviewRecipient(tx, company.id, sheet.memberId);
+      if (recipient === null) continue;
       const revision = sheet.submittedRevision ?? sheet.revision;
-      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey: `reminder:timesheet:${sheet.id}:review_due:${revision}`, payload: { to: user.email, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) queued += 1;
+      const legacyKey = `reminder:timesheet:${sheet.id}:review_due:${revision}`;
+      const [legacy] = await tx.select({ status: deliveryJobs.status, payload: deliveryJobs.payload }).from(deliveryJobs).where(eq(deliveryJobs.eventKey, legacyKey)).limit(1);
+      if (legacy && legacy.status !== 'cancelled') {
+        // An existing job still covers its original recipient. If its recipient is unknown,
+        // keep that reservation to avoid duplicating a send.
+        try {
+          if (unseal(legacy.payload).to === recipient) continue;
+        } catch {
+          continue;
+        }
+      }
+
+      const eventKey = `${legacyKey}:${createHash('sha256').update(recipient).digest('hex')}`;
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey, payload: { to: recipient, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) {
+        queued += 1;
+        continue;
+      }
+
+      // The same recipient can become eligible again after an unsent reminder was cancelled.
+      const [requeued] = await tx.update(deliveryJobs).set({ status: 'pending', nextAt: sql`now()`, lastError: null }).where(and(eq(deliveryJobs.eventKey, eventKey), eq(deliveryJobs.status, 'cancelled'), isNull(deliveryJobs.managedRequest))).returning({ id: deliveryJobs.id });
+      if (requeued) queued += 1;
     }
   }
   return queued;
@@ -131,9 +158,11 @@ async function stillWanted(db: Database | Tx, job: Pick<ClaimedJob, 'companyId' 
     const [sheet] = await db.select({ state: timesheets.state }).from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.memberId, payload.memberId), eq(timesheets.weekStartDate, payload.weekStartDate))).limit(1);
     return !sheet || (sheet.state !== 'submitted' && sheet.state !== 'approved');
   }
-  if (job.kind === 'review_due' && job.companyId && payload.timesheetId) {
+  if (job.kind === 'review_due') {
+    if (!job.companyId || !payload.timesheetId) return false;
     const [sheet] = await db.select().from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.id, payload.timesheetId))).limit(1);
-    return Boolean(sheet && sheet.state === 'submitted' && (sheet.submittedRevision ?? sheet.revision) === payload.revision);
+    if (!sheet || sheet.state !== 'submitted' || (sheet.submittedRevision ?? sheet.revision) !== payload.revision) return false;
+    return await reviewRecipient(db, job.companyId, sheet.memberId) === payload.to;
   }
   return true;
 }
@@ -215,12 +244,14 @@ function receiptOutcome(receipt: ManagedReceipt): Outcome {
 }
 
 async function deliver(db: Database, job: ClaimedJob): Promise<Outcome> {
+  const wasSaved = job.managedRequest !== null;
   let request: ManagedRequest | null;
   try { request = job.managedRequest ? unseal<ManagedRequest>(job.managedRequest) : null; }
   catch { return { status: 'uncertain', detail: 'The saved managed email request could not be decrypted.', pollSeconds: 3600 }; }
 
   // After a known receipt, poll it even if the original invitation or reminder no longer applies.
   let body: string | undefined;
+  let reviewPayload: StoredMailPayload | undefined;
   if (!request?.receiptKnown) {
     let payload: StoredMailPayload;
     try { payload = unseal<StoredMailPayload>(job.payload); }
@@ -243,13 +274,32 @@ async function deliver(db: Database, job: ClaimedJob): Promise<Outcome> {
         job.managedRequest = managedRequest;
       }
       body = request.body;
+      if (job.kind === 'review_due') reviewPayload = payload;
     } else if (!request) {
       return { status: 'cancelled', detail: 'No longer needed' };
     }
   }
 
+  let reply;
+  if (body !== undefined && reviewPayload && job.companyId) {
+    const { companyId } = job;
+    const payload = reviewPayload;
+    // Member changes lock this company before updating the reviewer. Hold the shared lock through submission.
+    reply = await db.transaction(async tx => {
+      const [company] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId)).for('share');
+      if (!company || !await stillWanted(tx, job, payload)) return undefined;
+      return managedEmail(job.id, body);
+    });
+    if (!reply) {
+      body = undefined;
+      if (!wasSaved) {
+        job.managedRequest = null;
+        return { status: 'cancelled', detail: 'No longer needed' };
+      }
+    }
+  }
   // The job's UUID identifies one logical message. A lost POST must replay these exact saved bytes.
-  const reply = await managedEmail(job.id, body);
+  reply ??= await managedEmail(job.id, body);
   if ('receipt' in reply) {
     const outcome = receiptOutcome(reply.receipt);
     if (outcome.receiptKnown && request && !request.receiptKnown) {
