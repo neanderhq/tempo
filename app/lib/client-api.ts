@@ -66,9 +66,9 @@ export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T>
 export const sendJson = <T>(url: string, method: 'POST' | 'PATCH' | 'DELETE', body: unknown) => apiRequest<T>(url, { method, body: JSON.stringify(body) });
 
 // Downloads keep the server's filename (for example tempo-entries.csv) and surface errors like any other request.
-export async function apiDownload(url: string) {
+export async function apiDownload(url: string, init?: RequestInit) {
   let response: Response;
-  try { response = await fetch(url, { headers: headers() }); }
+  try { response = await fetch(url, { ...init, headers: headers(init) }); }
   catch { throw new ApiError(0, 'Tempo could not reach the server. Check your connection and try again.', undefined); }
   if (!response.ok) throw await failure(response);
   const filename = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'tempo-export.csv';

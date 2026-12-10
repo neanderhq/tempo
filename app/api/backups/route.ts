@@ -1,13 +1,12 @@
 import { BackupRejected, RestoreMismatch, createBackup, restoreBackup } from '../../lib/backup';
-import { jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
+import { jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 
-// Admin only. GET downloads a backup of the current company; POST { backup } restores it into a new company.
+// Keep the admin access check for clients using the former download method.
 export async function GET(request: Request) {
   return runRoute(async () => {
-    const { db, actor } = await requireActor(request);
+    const { actor } = await requireActor(request);
     requireRole(actor, ['admin']);
-    const backup = await createBackup(db, actor);
-    return new Response(JSON.stringify(backup), { headers: { 'content-type': 'application/json', 'content-disposition': `attachment; filename="tempo-backup-${backup.createdAt.slice(0, 10)}.json"` } });
+    return new Response('Use POST to create a backup.', { status: 405, headers: { Allow: 'POST' } });
   });
 }
 
@@ -16,7 +15,13 @@ export async function POST(request: Request) {
     const { db, actor } = await requireActor(request);
     // Refuse non-admins before reading a possibly large upload.
     requireRole(actor, ['admin']);
-    const body = await readJson<{ backup?: unknown }>(request, 50_000_000);
+    const body = await readJson<{ action?: string; backup?: unknown }>(request, 50_000_000);
+    if (body?.action === 'create') {
+      // requireActor checks the origin when present. Backup creation also requires it.
+      if (!request.headers.get('origin')) return jsonError('Invalid request origin', 403);
+      const backup = await createBackup(db, actor);
+      return new Response(JSON.stringify(backup), { headers: { 'content-type': 'application/json', 'content-disposition': `attachment; filename="tempo-backup-${backup.createdAt.slice(0, 10)}.json"` } });
+    }
     try {
       return jsonOk(await restoreBackup(db, actor, body?.backup), 201);
     } catch (error) {
