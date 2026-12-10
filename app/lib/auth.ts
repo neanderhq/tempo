@@ -152,7 +152,8 @@ export async function requestPasswordReset(value: unknown, headers: Headers) {
       aggregate: sql<number>`count(*)::int`,
       source: sql<number>`count(*) filter (where right(${deliveryJobs.eventKey}, length(${sourceSuffix}::text)) = ${sourceSuffix})::int`,
     }).from(deliveryJobs).where(and(eq(deliveryJobs.kind, 'password_reset'),
-      sql`${deliveryJobs.createdAt} > now() - interval '1 minute'`));
+      sql`${deliveryJobs.createdAt} > now() - interval '1 minute'`,
+      sql`${deliveryJobs.eventKey} not like '%:restored:%'`));
     if (recent.source >= resetSourceLimit || recent.aggregate >= resetAggregateLimit) return;
     const token = randomBytes(32).toString('base64url');
     const tokenHash = digest(token);
