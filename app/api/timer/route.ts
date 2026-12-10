@@ -66,6 +66,7 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
     const [stopped] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), eq(timers.stopRequestId, stopRequestId))).limit(1);
     if (!stopped) return null;
     if (expectedTimer && stopped.id !== expectedTimer) return jsonError('This timer request has already been used.', 409);
+    if (stopped.discardedAt) return jsonError('This timer was discarded without saving time.', 409);
     const entries = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.timerId, stopped.id), isNull(timeEntries.deletedAt)));
     return jsonOk({ timer: stopped, entries });
   };

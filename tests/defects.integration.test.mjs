@@ -98,6 +98,10 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   // A retried discard returns the original result.
   const retried = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: started.id, stopRequestId } }), 200);
   assert.equal(retried.timer.id, started.id);
+  const saveAfterDiscard = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'stop', timerId: started.id, stopRequestId,
+  } }), 409);
+  assert.deepEqual(saveAfterDiscard, { error: 'This timer was discarded without saving time.' });
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='timer_discarded' AND subject=$2", [companyId, started.id])).rows[0].n, 1);
   assert.equal(await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200), null);
