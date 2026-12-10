@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { call, company, entry, expectStatus, person, pool, project, trackCompany } from './support/fixtures.mjs';
+import { call, company, entry, expectStatus, origin, person, pool, project, trackCompany } from './support/fixtures.mjs';
 
 // Backup and isolated restore against the real test database: admin-only access, a manifest that catches
 // tampering, a restore into a new company that leaves the source untouched, and audit rows for each step.
@@ -9,7 +9,7 @@ const companyRoute = await import('../app/api/company/route.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
 const { backupTables } = await import('../app/lib/backup.ts');
 
-const backupOf = async (actor) => expectStatus(await call(backupRoute.GET, actor, '/api/backups', { method: 'GET' }), 200);
+const create = (actor, headers) => call(backupRoute.POST, actor, '/api/backups', { body: { action: 'create' }, headers });
 const restore = (actor, backup) => call(backupRoute.POST, actor, '/api/backups', { body: { backup } });
 // Other test files create companies in parallel, so count only copies of this test's company.
 const copies = async () => Number((await pool.query("SELECT count(*) FROM companies WHERE name LIKE 'Backup source (restored%'")).rows[0].count);
@@ -70,11 +70,16 @@ test('an admin backup restores into a new company with every row and total, and 
 
   // Only admins can back up or restore.
   for (const actor of [manager, member]) {
-    assert.equal(await expectStatus(await call(backupRoute.GET, actor, '/api/backups', { method: 'GET' }), 403), 'Insufficient role');
+    assert.equal(await expectStatus(await create(actor, { origin }), 403), 'Insufficient role');
     assert.equal(await expectStatus(await restore(actor, {}), 403), 'Insufficient role');
   }
 
-  const backup = await backupOf(admin);
+  await expectStatus(await call(backupRoute.GET, admin, '/api/backups', { method: 'GET' }), 405);
+  await expectStatus(await create(admin, { origin: 'https://other.example.test' }), 403);
+  await expectStatus(await create(admin), 403);
+  const response = await create(admin, { origin });
+  assert.match(response.headers.get('content-disposition'), /^attachment; filename="tempo-backup-\d{4}-\d{2}-\d{2}\.json"$/);
+  const backup = await expectStatus(response, 200);
   assert.deepEqual(backup.manifest.map((item) => item.table), backupTables.map((spec) => spec.table));
   for (const item of backup.manifest) {
     assert.equal(item.count, backup.tables[item.table].length, item.table);
@@ -87,6 +92,7 @@ test('an admin backup restores into a new company with every row and total, and 
   assert.ok(counts.timesheet_revisions >= 2 && counts.audit_events >= 2, 'submit and approve leave revisions and audit rows');
   for (const table of ['teams', 'tasks', 'timers', 'company_invitations', 'import_batches', 'import_rows', 'delivery_jobs', 'delivery_attempts']) assert.ok(counts[table] >= 1, table);
   const before = await snapshot(companyId);
+  assert.equal(before.backups.length, 1);
 
   // Tampering is refused before anything is written: a changed row, a changed count, a dropped table.
     const changedRow = structuredClone(backup);
@@ -168,7 +174,7 @@ test('a backup with an unsupported company timezone creates no restored company'
   const name = 'Backup timezone fixture';
   const companyId = await company({ name, timezone: 'Invalid/Timezone' });
   const admin = await person(companyId, 'admin');
-  const backup = await backupOf(admin);
+  const backup = await expectStatus(await create(admin, { origin }), 200);
   const rejected = await expectStatus(await restore(admin, backup), 400);
   assert.match(rejected.error, /invalid timezone/);
   assert.equal(rejected.sha256.length, backupTables.length);
