@@ -180,7 +180,8 @@ test('a timer still saves once when a concurrent project edit retains its member
   const companyId = await company();
   const admin = await person(companyId, 'admin');
   const worker = await person(companyId, 'member');
-  const { id: projectId } = await project(companyId, [worker.id]);
+  const removed = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id, removed.id]);
   const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', {
     body: { projectId, clientRequestId: randomUUID() },
   }), 201);
@@ -201,7 +202,7 @@ test('a timer still saves once when a concurrent project edit retains its member
       assert.fail('The overlapping requests did not acquire their expected row locks');
     }
     await blocker.query('BEGIN');
-    await blocker.query('SELECT member_id FROM project_members WHERE project_id=$1 AND member_id=$2 FOR UPDATE', [projectId, worker.id]);
+    await blocker.query('SELECT member_id FROM project_members WHERE project_id=$1 AND member_id=$2 FOR UPDATE', [projectId, removed.id]);
     edit = call(projectRoute.PATCH, admin, '/api/projects', { method: 'PATCH', body: { id: projectId, memberIds: [worker.id] } });
     const editor = await blockedBy(pid, '%delete from "project_members"%');
     stop = stopTimer();
