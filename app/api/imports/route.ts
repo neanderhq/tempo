@@ -6,10 +6,36 @@ import { assertDailyTotals, invalidateSubmitted, lockMutationWeeks } from '../..
 import { weekStartForDate } from '../../lib/timesheet-calendar';
 import type { Database } from '../../db';
 import { validateEntryTarget } from '../../lib/time-entry-validation';
+import { ValidationError } from '../../lib/validation';
 
 type Body = { kind?: 'people' | 'projects' | 'time'; csv?: string; dryRun?: boolean; idempotencyKey?: string };
-function parse(input: string) {
+const importColumns = {
+  people: ['email', 'role', 'timezone'],
+  projects: ['client', 'project', 'code', 'billable', 'task', 'taskBillable'],
+  time: ['email', 'date', 'client', 'project', 'code', 'seconds', 'notes', 'task', 'billable'],
+};
+const maxImportRows = 1_000;
+
+function parse(input: string, kind: keyof typeof importColumns) {
+  const columns = importColumns[kind];
   const rows: string[][] = []; let row: string[] = []; let field = ''; let quoted = false;
+
+  function finishRow(keepBlank = false) {
+    row.push(field.trim());
+    if (keepBlank || row.some(Boolean)) {
+      if (rows.length > maxImportRows) throw new ValidationError(`CSV must contain at most ${maxImportRows} data rows.`);
+      if (rows.length === 0) {
+        row = row.map((name) => name.toLowerCase() === 'taskbillable' ? 'taskBillable' : name.toLowerCase());
+        if (row.some((name) => !columns.includes(name))) throw new ValidationError('CSV header contains an unexpected column.');
+        if (new Set(row).size !== row.length) throw new ValidationError('CSV header contains a duplicate column.');
+        if ((kind === 'people' || kind === 'time') && !row.includes('email')) throw new ValidationError('CSV header must include email.');
+      }
+      rows.push(row);
+    }
+    row = [];
+    field = '';
+  }
+
   for (let i = 0; i < input.length; i += 1) {
     const char = input[i];
     if (quoted) {
@@ -17,11 +43,16 @@ function parse(input: string) {
       else if (char === '"') quoted = false;
       else field += char;
     } else if (char === '"' && field.trim() === '') quoted = true;
-    else if (char === ',') { row.push(field.trim()); field = ''; }
-    else if (char === '\n' || char === '\r') { if (char === '\r' && input[i + 1] === '\n') i += 1; row.push(field.trim()); field = ''; if (row.some((v) => v !== '')) rows.push(row); row = []; }
-    else field += char;
+    else if (char === ',') {
+      if (row.length + 1 >= (rows[0]?.length ?? columns.length)) throw new ValidationError('CSV row contains too many columns.');
+      row.push(field.trim());
+      field = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && input[i + 1] === '\n') i += 1;
+      finishRow();
+    } else field += char;
   }
-  if (field || row.length) { row.push(field.trim()); rows.push(row); }
+  if (field || row.length) finishRow(true);
   return rows;
 }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -50,7 +81,8 @@ export async function POST(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request); requireRole(actor, ['admin']);
     const body = await readJson<Body>(request);
-    if (!body.kind || !body.csv || !body.idempotencyKey) return jsonError('kind, csv and idempotencyKey are required.');
+    if (!body.kind || typeof body.csv !== 'string' || !body.csv || !body.idempotencyKey) return jsonError('kind, csv and idempotencyKey are required.');
+    if (typeof body.kind !== 'string' || !Object.hasOwn(importColumns, body.kind)) return jsonError('Invalid import kind.');
     if (body.csv.length > 2_000_000) return jsonError('CSV is too large.', 413);
     const fileSha256 = hash(body.csv);
     const [existing] = await db.select().from(importBatches).where(and(eq(importBatches.companyId, actor.companyId), eq(importBatches.idempotencyKey, body.idempotencyKey))).limit(1);
@@ -61,9 +93,9 @@ export async function POST(request: Request) {
       const applied = await applyBatch(db, actor.companyId, actor.memberId, existing.id, body.kind, storedRows.map((row) => ({ rowNumber: row.rowNumber, data: row.data as Record<string, string>, error: row.error, status: row.status })));
       return jsonOk(applied);
     }
-    const rows = parse(body.csv); if (rows.length < 2) return jsonError('CSV must contain a header and at least one row.');
-    const header = rows[0].map((v) => v.toLowerCase() === 'taskbillable' ? 'taskBillable' : v.toLowerCase());
-    const values = rows.slice(1).map((row) => Object.fromEntries(header.map((name, i) => [name, row[i] ?? ''])));
+    const [header, ...rows] = parse(body.csv, body.kind);
+    if (!rows.length) return jsonError('CSV must contain a header and at least one row.');
+    const values = rows.map((row) => Object.fromEntries(header.map((name, i) => [name, row[i] ?? ''])));
     const errors: Array<{ row: number; error: string }> = [];
     for (const [index, row] of values.entries()) {
       if (body.kind === 'people' && !row.email?.includes('@')) errors.push({ row: index + 2, error: 'email is required' });
