@@ -165,7 +165,7 @@ test('a scheduled reminder recovers a failure before SES acceptance through rece
   assert.equal((await pool.query('SELECT count(*)::int AS count FROM delivery_jobs WHERE event_key=$1', [eventKey])).rows[0].count, 1);
 });
 
-for (const change of ['reassignment', 'deactivation']) {
+for (const change of ['reassignment', 'deactivation', 'demotion']) {
   test(`review reminders cancel stale recipients after ${change} and still check submitted requests`, async () => {
     const companyId = await company();
     const reviewer = await person(companyId, 'manager');
@@ -203,6 +203,17 @@ for (const change of ['reassignment', 'deactivation']) {
       replacementRecipient = `${randomUUID()}@example.invalid`;
       await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [replacementRecipient, replacement.userId]);
       await pool.query('UPDATE members SET manager_id=$1 WHERE id=$2', [replacement.id, member.id]);
+    } else if (change === 'demotion') {
+      const admin = await person(companyId, 'admin');
+      const fallback = await person(companyId, 'member');
+      replacementRecipient = `${randomUUID()}@example.invalid`;
+      await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [replacementRecipient, fallback.userId]);
+      await pool.query('UPDATE companies SET fallback_approver_id=$1 WHERE id=$2', [fallback.id, companyId]);
+      const demoted = await expectStatus(await call(memberRoute.PATCH, admin, '/api/members', {
+        method: 'PATCH', body: { id: reviewer.id, role: 'member' },
+      }), 200);
+      assert.equal(demoted.active, true);
+      assert.equal((await pool.query('SELECT manager_id FROM members WHERE id=$1',[member.id])).rows[0].manager_id, reviewer.id);
     } else {
       await pool.query('UPDATE members SET active=false WHERE id=$1', [reviewer.id]);
     }
