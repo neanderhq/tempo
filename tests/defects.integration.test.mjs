@@ -105,6 +105,9 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
     action: 'discard', timerId: started.id, stopRequestId: randomUUID(),
   } }), 409);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'stop', timerId: started.id, stopRequestId: randomUUID(), confirmWithdrawSubmitted: true,
+  } }), 409);
   const running = await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200);
   assert.equal(running.id, replacement.id);
   assert.equal(running.stoppedAt, null);

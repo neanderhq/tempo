@@ -262,6 +262,41 @@ try {
   assert.equal(disabledStyle.cursor, 'not-allowed');
   assert.ok(disabledStyle.opacity < 1, 'a submitted week shows Submit week as unavailable');
 
+  const startFixtureTimer = async () => {
+    const response = await m.request.post(origin + '/api/timer', {
+      headers: { origin }, data: { projectId: replacement, clientRequestId: randomUUID(), confirmWithdrawSubmitted: true },
+    });
+    assert.equal(response.status(), 201, await response.text());
+    return response.json();
+  };
+  const originalTimer = await startFixtureTimer();
+  await visit(m, '/', 'Weekly timesheet');
+  await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+  await m.waitForTimeout(1_200);
+  await m.getByRole('button', { name: 'Stop timer' }).click();
+  const timerDialog = m.getByRole('alertdialog', { name: 'Keep this week submitted?' });
+  await timerDialog.waitFor();
+  const secondTab = await m.context().newPage();
+  try {
+    await visit(secondTab, '/', 'Weekly timesheet');
+    await secondTab.getByRole('button', { name: 'Discard timer' }).click();
+    await secondTab.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+    assert.equal((await secondTab.request.get(origin + '/api/timer')).status(), 200);
+    const replacementTimer = await startFixtureTimer();
+    assert.notEqual(replacementTimer.id, originalTimer.id);
+    await timerDialog.getByRole('button', { name: 'Discard timer' }).click();
+    await timerDialog.waitFor({ state: 'hidden' });
+    await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+    const liveTimer = await (await m.request.get(origin + '/api/timer')).json();
+    assert.equal(liveTimer.id, replacementTimer.id);
+    const cleanup = await m.request.post(origin + '/api/timer', {
+      headers: { origin }, data: { action: 'discard', timerId: replacementTimer.id, stopRequestId: randomUUID() },
+    });
+    assert.equal(cleanup.status(), 200, await cleanup.text());
+  } finally {
+    await secondTab.close();
+  }
+
   // Manager at 375 px: a lost permission (403) and a changed week (409) keep the return comment.
   const g = pages.manager;
   await visit(g, '/review', 'Review queues');

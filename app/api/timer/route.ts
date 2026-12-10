@@ -56,17 +56,23 @@ export async function POST(request: Request) {
 }
 
 async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
-  const stopRequestId = body.stopRequestId;
-  if (!stopRequestId || stopRequestId.length > 128) return jsonError('stopRequestId is required.');
+  const { stopRequestId, timerId } = body;
+  if (typeof stopRequestId !== 'string' || !stopRequestId || stopRequestId.length > 128) return jsonError('stopRequestId is required.');
+  if (timerId !== undefined && (typeof timerId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(timerId))) {
+    return jsonError('A valid timerId is required.');
+  }
+  const expectedTimer = timerId?.toLowerCase();
   const previousStop = async () => {
     const [stopped] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), eq(timers.stopRequestId, stopRequestId))).limit(1);
     if (!stopped) return null;
+    if (expectedTimer && stopped.id !== expectedTimer) return jsonError('This timer request has already been used.', 409);
     const entries = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.timerId, stopped.id), isNull(timeEntries.deletedAt)));
     return jsonOk({ timer: stopped, entries });
   };
   const retried = await previousStop();
   if (retried) return retried;
   const [timer] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
+  if (expectedTimer && timer?.id !== expectedTimer) return jsonError('This timer is no longer running. Review the current timer before saving.', 409);
   if (!timer) return jsonError('No running timer.', 404);
   const endedAt = body.endedAt ? new Date(body.endedAt) : new Date();
   if (!Number.isFinite(endedAt.getTime()) || endedAt.getTime() > Date.now() + 60_000 || endedAt <= timer.startedAt) return jsonError('End time must be after start time and no more than 60 seconds in the future.');
