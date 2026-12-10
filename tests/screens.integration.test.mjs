@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { call, company, entry, expectStatus, person, pool, project } from './support/fixtures.mjs';
 
 // Data the screens depend on: the reviewer's comment on a returned week, people's names instead of ids,
@@ -119,6 +120,49 @@ test('admins can replace project assignments across reporting relationships', as
   await expectStatus(await call(projectRoute.PATCH, admin, '/api/projects', { method: 'PATCH', body: { id: target.id, memberIds: [replacement.id] } }), 200);
   const projects = await get(projectRoute.GET, admin, '/api/projects');
   assert.deepEqual(projects.find((row) => row.id === target.id)?.memberIds, [replacement.id]);
+});
+
+test('project assignment writes and member timezone updates take the company lock first', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const member = await person(companyId, 'member');
+  const existing = await project(companyId, []);
+  const blocker = await pool.connect();
+  try {
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    async function waitForCompanyLock(clause, queuedBehind = pid) {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const waiting = await pool.query(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+          AND query ILIKE $1 AND ARRAY[$2::int,$3::int] && pg_blocking_pids(pid)`, [`%from "companies"%${clause}%`, pid, queuedBehind]);
+        if (waiting.rowCount) return waiting.rows[0].pid;
+        await delay(20);
+      }
+      assert.fail(`Route was not waiting for the company ${clause} lock`);
+    }
+    for (const operation of ['POST', 'PATCH']) {
+      const body = operation === 'POST'
+        ? { name: 'Assigned concurrently', code: 'CONCURRENT', clientId: existing.clientId, memberIds: [member.id] }
+        : { id: existing.id, memberIds: [member.id] };
+      let projectWrite, memberWrite;
+      await blocker.query('BEGIN');
+      try {
+        await blocker.query('SELECT id FROM companies WHERE id=$1 FOR UPDATE', [companyId]);
+        projectWrite = call(projectRoute[operation], admin, '/api/projects', { method: operation, body });
+        const writingProject = await waitForCompanyLock('for key share');
+        memberWrite = call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: member.id, timezone: 'Europe/Rome' } });
+        await waitForCompanyLock('for update', writingProject);
+      } finally {
+        await blocker.query('ROLLBACK');
+        await Promise.all([projectWrite, memberWrite]);
+      }
+      const saved = await expectStatus(await projectWrite, operation === 'POST' ? 201 : 200);
+      assert.equal((await expectStatus(await memberWrite, 200)).timezone, 'Europe/Rome');
+      const { rows } = await pool.query('SELECT member_id FROM project_members WHERE project_id=$1', [saved.id]);
+      assert.deepEqual(rows, [{ member_id: member.id }]);
+    }
+  } finally {
+    blocker.release();
+  }
 });
 
 test('tasks can be created for a project and appear as a by-task report row', async () => {
