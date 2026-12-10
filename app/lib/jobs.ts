@@ -244,12 +244,14 @@ function receiptOutcome(receipt: ManagedReceipt): Outcome {
 }
 
 async function deliver(db: Database, job: ClaimedJob): Promise<Outcome> {
+  const wasSaved = job.managedRequest !== null;
   let request: ManagedRequest | null;
   try { request = job.managedRequest ? unseal<ManagedRequest>(job.managedRequest) : null; }
   catch { return { status: 'uncertain', detail: 'The saved managed email request could not be decrypted.', pollSeconds: 3600 }; }
 
   // After a known receipt, poll it even if the original invitation or reminder no longer applies.
   let body: string | undefined;
+  let reviewPayload: StoredMailPayload | undefined;
   if (!request?.receiptKnown) {
     let payload: StoredMailPayload;
     try { payload = unseal<StoredMailPayload>(job.payload); }
@@ -272,13 +274,32 @@ async function deliver(db: Database, job: ClaimedJob): Promise<Outcome> {
         job.managedRequest = managedRequest;
       }
       body = request.body;
+      if (job.kind === 'review_due') reviewPayload = payload;
     } else if (!request) {
       return { status: 'cancelled', detail: 'No longer needed' };
     }
   }
 
+  let reply;
+  if (body !== undefined && reviewPayload && job.companyId) {
+    const { companyId } = job;
+    const payload = reviewPayload;
+    // Member changes lock this company before updating the reviewer. Hold the shared lock through submission.
+    reply = await db.transaction(async tx => {
+      const [company] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId)).for('share');
+      if (!company || !await stillWanted(tx, job, payload)) return undefined;
+      return managedEmail(job.id, body);
+    });
+    if (!reply) {
+      body = undefined;
+      if (!wasSaved) {
+        job.managedRequest = null;
+        return { status: 'cancelled', detail: 'No longer needed' };
+      }
+    }
+  }
   // The job's UUID identifies one logical message. A lost POST must replay these exact saved bytes.
-  const reply = await managedEmail(job.id, body);
+  reply ??= await managedEmail(job.id, body);
   if ('receipt' in reply) {
     const outcome = receiptOutcome(reply.receipt);
     if (outcome.receiptKnown && request && !request.receiptKnown) {

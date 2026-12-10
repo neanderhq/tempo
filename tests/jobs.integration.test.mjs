@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { after, before, mock, test } from 'node:test';
 import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
@@ -15,6 +16,7 @@ const tickRoute = await import('../app/api/jobs/tick/route.ts');
 const invitationRoute = await import('../app/api/invitations/route.ts');
 const authRoute = await import('../app/api/auth/[...all]/route.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
+const memberRoute = await import('../app/api/members/route.ts');
 let mail;
 before(async () => {
   mail = await startManagedEmailFixture();
@@ -230,6 +232,60 @@ for (const change of ['reassignment', 'deactivation']) {
     }
   });
 }
+
+test('a reviewer deactivated after mail preparation receives no reminder submission', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const reviewer = await person(companyId, 'manager');
+  const member = await person(companyId, 'member', { managerId: reviewer.id });
+  await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [`${randomUUID()}@example.invalid`, reviewer.userId]);
+  const sheet = await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', {
+    body: { action: 'submit', weekStartDate: '2026-11-30' },
+  }), 200);
+  await run({ limit: 0 });
+  const { rows } = await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId]);
+  const pending = rows.find(record => unseal(record.payload).timesheetId === sheet.id);
+  assert.ok(pending);
+  await pool.query("UPDATE delivery_jobs SET next_at=now()-interval '1 day' WHERE id=$1", [pending.id]);
+  const blocker = await pool.connect();
+  const lock = 77376041;
+  let worker;
+  try {
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    await blocker.query('SELECT pg_advisory_lock($1)', [lock]);
+    await pool.query(`CREATE FUNCTION hold_prepared_review() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.id::text = TG_ARGV[0] AND OLD.managed_request IS NULL AND NEW.managed_request IS NOT NULL THEN
+          PERFORM pg_advisory_xact_lock(TG_ARGV[1]::bigint);
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await pool.query(`CREATE TRIGGER hold_prepared_review BEFORE UPDATE OF managed_request ON delivery_jobs
+      FOR EACH ROW EXECUTE FUNCTION hold_prepared_review('${pending.id}', '${lock}')`);
+    worker = run();
+    let waiting = false;
+    for (let attempt = 0; attempt < 250 && !waiting; attempt++) {
+      const blocked = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND query ILIKE '%update "delivery_jobs"%' AND $1=ANY(pg_blocking_pids(pid))`, [pid]);
+      waiting = blocked.rowCount > 0;
+      if (!waiting) await delay(20);
+    }
+    assert.ok(waiting, 'The worker prepared the request and is waiting to persist it');
+    await expectStatus(await call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: reviewer.id, active: false } }), 200);
+  } finally {
+    await blocker.query('SELECT pg_advisory_unlock($1)', [lock]);
+    blocker.release();
+    try { await worker; }
+    finally {
+      await pool.query('DROP TRIGGER IF EXISTS hold_prepared_review ON delivery_jobs');
+      await pool.query('DROP FUNCTION IF EXISTS hold_prepared_review()');
+    }
+  }
+  assert.deepEqual(providerCalls(pending.id), []);
+  const cancelled = await job(pending.event_key);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.managed_request, null);
+});
 
 for (const late of [false, true]) {
   test(`after SES acceptance with ${late ? 'late' : 'timely'} feedback, Tempo polls and the fixture permits ${late ? 'two copies' : 'one copy'}`, async () => {
