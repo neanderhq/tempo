@@ -76,6 +76,14 @@ test('the scheduled tick delivers a due invitation during reset sends and receip
   await admitTen(0);
   const firstWave = (await pool.query("SELECT id FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId])).rows.map(row => row.id);
   assert.equal(firstWave.length, 10);
+  const withheld = members.slice(10, 12);
+  const generic = await requestReset('unknown-load-address@example.invalid','192.0.2.40');
+  const saturated = await Promise.all(withheld.map(({ email }, index) => requestReset(email,`192.0.2.${40 + index}`)));
+  assert.deepEqual(saturated,[generic,generic]);
+  const withheldUsers = withheld.map(({ userId }) => userId);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM verification WHERE value=ANY($1::text[]) AND identifier LIKE 'tempo-reset:%'", [withheldUsers])).rows[0].n,0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND subject=ANY($2::text[]) AND action='password_reset_requested'", [companyId,withheldUsers])).rows[0].n,0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId])).rows[0].n,10);
   await pool.query("UPDATE delivery_jobs SET next_at=now()-interval '2 minutes' WHERE id=ANY($1::uuid[])", [firstWave]);
   await run({ limit: 10 });
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM delivery_jobs WHERE id=ANY($1::uuid[]) AND status='queued'", [firstWave])).rows[0].n, 10);
