@@ -174,7 +174,7 @@ test('a backup with an unsupported company timezone creates no restored company'
   const name = 'Backup timezone fixture';
   const companyId = await company({ name, timezone: 'Invalid/Timezone' });
   const admin = await person(companyId, 'admin');
-  const backup = await backupOf(admin);
+  const backup = await expectStatus(await create(admin, { origin }), 200);
   const rejected = await expectStatus(await restore(admin, backup), 400);
   assert.match(rejected.error, /invalid timezone/);
   assert.equal(rejected.sha256.length, backupTables.length);
