@@ -36,7 +36,28 @@ export function assertSameOrigin(request: Request) {
 export async function readJson<T>(request: Request, maxBytes = 128_000): Promise<T> {
   const length = Number(request.headers.get('content-length') ?? 0);
   if (length > maxBytes) throw new Response('Request body too large', { status: 413 });
-  return await request.json() as T;
+  if (!request.body || request.bodyUsed) return await request.json() as T;
+
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let json = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        // The stream's cancellation can settle after the response is sent.
+        void reader.cancel().catch(() => {});
+        throw new Response('Request body too large', { status: 413 });
+      }
+      json += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(json + decoder.decode()) as T;
 }
 
 export async function requireActor(request: Request): Promise<{ db: Database; actor: Actor }> {

@@ -14,8 +14,32 @@ const cookieFrom = (headers) => {
 };
 const postSetup = (cookie, setupKey) => setup(new Request(`${origin}/api/setup`, {
   method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
-  body: JSON.stringify({ name: 'First run company', timezone: 'Europe/Rome', weekStart: 1, setupKey }),
+  duplex: 'half',
+  body: ReadableStream.from([new TextEncoder().encode(JSON.stringify({ name: 'First run company', timezone: 'Europe/Rome', weekStart: 1, setupKey }))]),
 }));
+
+test('setup cancels an oversized stream before authenticating or creating a company', async () => {
+  const chunks = ['{}', ' '.repeat(4096)][Symbol.iterator]();
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const request = new Request(`${origin}/api/setup`, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' }, duplex: 'half',
+    body: new ReadableStream({
+      pull(controller) {
+        const { done, value } = chunks.next();
+        if (done) controller.close();
+        else controller.enqueue(encoder.encode(value));
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 }),
+  });
+  assert.equal(request.headers.has('content-length'), false);
+  const sessionCalls = auth.api.getSession.mock.callCount();
+  assert.equal((await setup(request)).status, 413);
+  assert.equal(cancelled, true);
+  assert.equal(auth.api.getSession.mock.callCount(), sessionCalls);
+  assert.deepEqual(await (await status()).json(), { setupOpen: true });
+});
 
 test('first-run setup opens once, creates an admin company, then closes', async () => {
   assert.equal((await pool.query('SELECT count(*)::int AS count FROM companies')).rows[0].count, 0, 'integration database starts empty');
