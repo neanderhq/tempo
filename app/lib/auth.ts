@@ -150,7 +150,7 @@ export async function requestPasswordReset(value: unknown, headers: Headers) {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('tempo-password-reset-admission'))`);
     const [recent] = await tx.select({
       aggregate: sql<number>`count(*)::int`,
-      source: sql<number>`count(*) filter (where ends_with(${deliveryJobs.eventKey}, ${sourceSuffix}))::int`,
+      source: sql<number>`count(*) filter (where right(${deliveryJobs.eventKey}, length(${sourceSuffix}::text)) = ${sourceSuffix})::int`,
     }).from(deliveryJobs).where(and(eq(deliveryJobs.kind, 'password_reset'),
       sql`${deliveryJobs.createdAt} > now() - interval '1 minute'`));
     if (recent.source >= resetSourceLimit || recent.aggregate >= resetAggregateLimit) return;
