@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { clients, members, projectMembers, projects } from '../../db/schema';
+import { clients, companies, members, projectMembers, projects } from '../../db/schema';
 import { jsonError, jsonOk, readJson, requireActor, requireProjectAccess, requireRole, runRoute } from '../../lib/api';
 
 type Database = Awaited<ReturnType<typeof requireActor>>['db'];
@@ -55,8 +55,9 @@ export async function PATCH(request: Request) {
     const changes = Object.fromEntries(Object.entries({ name: body.name?.trim(), code: body.code?.trim(), clientId: body.clientId, billableDefault: body.billableDefault, archivedAt: body.archived !== undefined ? (body.archived ? new Date() : null) : body.restore ? null : undefined }).filter(([, value]) => value !== undefined));
     const scope = and(eq(projects.companyId, actor.companyId), eq(projects.id, body.id));
     const project = await db.transaction(async (tx) => {
-      // A members-only edit has no project fields to set, so read the project instead of updating it.
-      const [row] = Object.keys(changes).length ? await tx.update(projects).set(changes).where(scope).returning() : await tx.select().from(projects).where(scope).limit(1);
+      // Match timer stops' company-before-project lock order before replacing assignments.
+      await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, actor.companyId)).for('key share');
+      const [row] = Object.keys(changes).length ? await tx.update(projects).set(changes).where(scope).returning() : await tx.select().from(projects).where(scope).limit(1).for('no key update');
       if (row && memberIds) {
         await tx.delete(projectMembers).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.projectId, row.id)));
         if (memberIds.length) await tx.insert(projectMembers).values(memberIds.map((memberId) => ({ companyId: actor.companyId, projectId: row.id, memberId }))).onConflictDoNothing();

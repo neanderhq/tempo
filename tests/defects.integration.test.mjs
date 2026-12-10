@@ -15,6 +15,7 @@ const entryRoute = await import('../app/api/time-entries/route.ts');
 const importRoute = await import('../app/api/imports/route.ts');
 const companyRoute = await import('../app/api/company/route.ts');
 const memberRoute = await import('../app/api/members/route.ts');
+const projectRoute = await import('../app/api/projects/route.ts');
 const exportRoute = await import('../app/api/exports/route.ts');
 const reportRoute = await import('../app/api/reports/route.ts');
 const meRoute = await import('../app/api/me/route.ts');
@@ -173,6 +174,48 @@ test('timer stops wait for pending access and archive changes and leave rejected
       assert.deepEqual(discarded.entries, []);
     });
   }
+});
+
+test('a timer still saves once when a concurrent project edit retains its member', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const worker = await person(companyId, 'member');
+  const { id: projectId } = await project(companyId, [worker.id]);
+  const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', {
+    body: { projectId, clientRequestId: randomUUID() },
+  }), 201);
+  const { rows: [timer] } = await pool.query("UPDATE timers SET started_at=date_trunc('second',now()-interval '1 minute') WHERE id=$1 RETURNING started_at", [started.id]);
+  const body = { action: 'stop', stopRequestId: randomUUID(), endedAt: new Date(timer.started_at.getTime() + 30_000).toISOString() };
+  const stopTimer = () => call(timerRoute.POST, worker, '/api/timer', { body });
+  const blocker = await pool.connect();
+  let edit, stop;
+  try {
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    async function blockedBy(process, query) {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const waiting = await pool.query(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+          AND query ILIKE $1 AND $2=ANY(pg_blocking_pids(pid))`, [query, process]);
+        if (waiting.rowCount) return waiting.rows[0].pid;
+        await delay(20);
+      }
+      assert.fail('The overlapping requests did not acquire their expected row locks');
+    }
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT member_id FROM project_members WHERE project_id=$1 AND member_id=$2 FOR UPDATE', [projectId, worker.id]);
+    edit = call(projectRoute.PATCH, admin, '/api/projects', { method: 'PATCH', body: { id: projectId, memberIds: [worker.id] } });
+    const editor = await blockedBy(pid, '%delete from "project_members"%');
+    stop = stopTimer();
+    await blockedBy(editor, '%from "projects"%for share%');
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+    await Promise.all([edit, stop]);
+  }
+  await expectStatus(await edit, 200);
+  const result = await expectStatus(await stop, 200);
+  const retried = await expectStatus(await stopTimer(), 200);
+  assert.deepEqual(retried.entries.map(entry => entry.id), result.entries.map(entry => entry.id));
+  assert.equal((await pool.query('SELECT id FROM time_entries WHERE timer_id=$1', [started.id])).rowCount, 1);
 });
 
 test('D3 a timer running for more than 24 hours returns 409 with startedAt; a capped end time saves exactly 24 hours', async () => {

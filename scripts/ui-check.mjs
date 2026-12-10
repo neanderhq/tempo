@@ -229,6 +229,27 @@ try {
   await m.waitForTimeout(1500);
   await m.getByRole('button', { name: 'Stop timer' }).click();
   await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  const replacement = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Planning','PLAN',true) RETURNING id", [companyId, clientId])).rows[0].id;
+  await pool.query('INSERT INTO project_members(company_id,project_id,member_id) VALUES($1,$2,$3)', [companyId, replacement, people.member.id]);
+  await m.getByRole('button', { name: 'Start timer' }).click();
+  await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+  const managerPage = pages.manager;
+  assert.equal((await managerPage.request.patch(origin + '/api/projects', { headers: { origin }, data: { id: projectId, archived: true } })).status(), 200);
+  await m.waitForTimeout(1500);
+  const [archiveConflict] = await Promise.all([
+    m.waitForResponse(response => new URL(response.url()).pathname === '/api/timer' && response.request().method() === 'POST'),
+    m.getByRole('button', { name: 'Stop timer' }).click(),
+  ]);
+  assert.equal(archiveConflict.status(), 409, await archiveConflict.text());
+  await m.getByRole('alert').filter({ hasText: 'Archived projects cannot receive new time.' }).waitFor();
+  await m.getByRole('button', { name: 'Discard timer' }).click();
+  await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  await m.getByLabel('Timer project').selectOption(replacement);
+  await m.getByRole('button', { name: 'Start timer' }).click();
+  await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
+  await m.getByRole('button', { name: 'Discard timer' }).click();
+  await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
+  assert.equal((await managerPage.request.patch(origin + '/api/projects', { headers: { origin }, data: { id: projectId, archived: false } })).status(), 200);
   assert.ok(await submitWeek.isEnabled());
   assert.deepEqual(await buttonStyle(), { cursor: 'pointer', opacity: 1 });
   await m.getByRole('button', { name: 'Submit week' }).click();
