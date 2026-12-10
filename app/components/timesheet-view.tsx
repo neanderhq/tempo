@@ -31,7 +31,8 @@ function Week({ viewer }: { viewer: Viewer }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const [overdueTimer, setOverdueTimer] = useState<{ startedAt: string } | null>(null);
+  const [overdue, setOverdueTimer] = useState<{ id: string; startedAt: string } | null>(null);
+  const overdueTimer = overdue?.id === timer?.id ? overdue : null;
   const [timerConfirmation, setTimerConfirmation] = useState<'start' | 'stop' | null>(null);
   const confirmationRef = useRef<HTMLDivElement>(null);
   // Form values stay in state until a save succeeds, so a refused save never loses what was typed.
@@ -83,6 +84,7 @@ function Week({ viewer }: { viewer: Viewer }) {
 
   const [selectedTimerTask, setSelectedTimerTask] = useState('');
   const timerTasks = tasks.filter((task) => task.projectId === timerProject);
+  const timerTaskId = timerTasks.some((task) => task.id === selectedTimerTask) ? selectedTimerTask : '';
   const formTasks = tasks.filter((task) => task.projectId === form.projectId);
 
   async function toggleTimer(confirmWithdrawSubmitted = false) {
@@ -92,13 +94,13 @@ function Week({ viewer }: { viewer: Viewer }) {
         try { await sendJson('/api/timer', 'POST', { action: 'stop', stopRequestId: stopRequestId.current, ...(confirmWithdrawSubmitted ? { confirmWithdrawSubmitted: true } : {}) }); }
         catch (caught) {
           const body = caught instanceof ApiError ? caught.body as { startedAt?: string } | undefined : undefined;
-          if (caught instanceof ApiError && caught.status === 409 && body?.startedAt) { setOverdueTimer({ startedAt: body.startedAt }); return; }
+          if (caught instanceof ApiError && caught.status === 409 && body?.startedAt) { setOverdueTimer({ id: timer.id, startedAt: body.startedAt }); return; }
           throw caught;
         }
         stopRequestId.current = null;
       } else {
         if (!timerProject) throw new Error('Choose a project before starting the timer.');
-        await sendJson('/api/timer', 'POST', { projectId: timerProject, taskId: selectedTimerTask || null, clientRequestId: crypto.randomUUID(), ...(confirmWithdrawSubmitted ? { confirmWithdrawSubmitted: true } : {}) });
+        await sendJson('/api/timer', 'POST', { projectId: timerProject, taskId: timerTaskId || null, clientRequestId: crypto.randomUUID(), ...(confirmWithdrawSubmitted ? { confirmWithdrawSubmitted: true } : {}) });
       }
       await load(anchor);
     }, 'The timer request failed.');
@@ -110,15 +112,16 @@ function Week({ viewer }: { viewer: Viewer }) {
     await run(async () => {
       stopRequestId.current ??= crypto.randomUUID();
       const endedAt = new Date(new Date(overdueTimer.startedAt).getTime() + 86_400_000).toISOString();
-      await sendJson('/api/timer', 'POST', choice === 'stop' ? { action: 'stop', stopRequestId: stopRequestId.current, endedAt, ...(confirmWithdrawSubmitted ? { confirmWithdrawSubmitted: true } : {}) } : { action: 'discard', stopRequestId: stopRequestId.current });
+      await sendJson('/api/timer', 'POST', choice === 'stop' ? { action: 'stop', stopRequestId: stopRequestId.current, endedAt, ...(confirmWithdrawSubmitted ? { confirmWithdrawSubmitted: true } : {}) } : { action: 'discard', timerId: overdueTimer.id, stopRequestId: stopRequestId.current });
       stopRequestId.current = null; setOverdueTimer(null); setTimerConfirmation(null); await load(anchor);
     }, 'The timer request failed.');
   }
 
   async function discardRunningTimer() {
+    if (!timer) return;
     await run(async () => {
       stopRequestId.current ??= crypto.randomUUID();
-      await sendJson('/api/timer', 'POST', { action: 'discard', stopRequestId: stopRequestId.current });
+      await sendJson('/api/timer', 'POST', { action: 'discard', timerId: timer.id, stopRequestId: stopRequestId.current });
       stopRequestId.current = null; setTimerConfirmation(null); await load(anchor);
     }, 'The timer request failed.');
   }
@@ -163,7 +166,7 @@ function Week({ viewer }: { viewer: Viewer }) {
     {timerConfirmation && <div className="timer-confirmation" role="alertdialog" aria-modal="true" aria-labelledby="timer-confirm-title" aria-describedby="timer-confirm-copy" tabIndex={-1} ref={confirmationRef}><h2 id="timer-confirm-title">Keep this week submitted?</h2><p id="timer-confirm-copy">This week is submitted for approval. {timerConfirmation === 'stop' ? 'Saving this timer will withdraw it to Draft and you will need to submit it again.' : 'Starting a timer will not change it yet, but saving the timer will withdraw it to Draft.'}</p><div className="button-row">{timerConfirmation === 'stop' ? <><button className="stop-button" disabled={busy} onClick={() => overdueTimer ? void resolveOverdueTimer('stop', true) : void toggleTimer(true)}>Withdraw to Draft and save</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button><button className="quiet-button" disabled={busy} onClick={() => void (overdueTimer ? resolveOverdueTimer('discard') : discardRunningTimer())}>Discard timer</button></> : <><button className="start-button" disabled={busy} onClick={() => void toggleTimer(true)}>Start anyway</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button></>}</div></div>}
     {overdueTimer && <div className="error-message" role="alert"><p>This timer has run for more than 24 hours since {new Date(overdueTimer.startedAt).toLocaleString()}. Save the first 24 hours or discard it.</p><div className="button-row"><button className="outline-button" disabled={busy} onClick={() => void resolveOverdueTimer('stop')}>Save first 24 hours</button><button className="quiet-button" disabled={busy} onClick={() => void resolveOverdueTimer('discard')}>Discard timer</button></div></div>}
     <section className="content-grid">
-      <article className="hero-card"><div><p className="eyebrow">Timer</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? `${projectById.get(timer.projectId)?.name ?? 'Project'} · since ${new Date(timer.startedAt).toLocaleTimeString()} · ${elapsedClock(timer.startedAt, now)}` : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Timer project" value={timerProject} onChange={(event) => setTimerProject(event.target.value)} disabled={!projects.length || Boolean(timer)}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projectOptions}</select><select aria-label="Timer task" value={selectedTimerTask} onChange={(event) => setSelectedTimerTask(event.target.value)} disabled={Boolean(timer)}><option value="">No task</option>{timerTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || (!timer && !timerProject)}>{busy ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button>
+      <article className="hero-card"><div><p className="eyebrow">Timer</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? `${projectById.get(timer.projectId)?.name ?? 'Project'} · since ${new Date(timer.startedAt).toLocaleTimeString()} · ${elapsedClock(timer.startedAt, now)}` : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Timer project" value={timerProject} onChange={(event) => setTimerProject(event.target.value)} disabled={!projects.length || Boolean(timer)}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projectOptions}</select><select aria-label="Timer task" value={timerTaskId} onChange={(event) => setSelectedTimerTask(event.target.value)} disabled={Boolean(timer)}><option value="">No task</option>{timerTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || (!timer && !timerProject)}>{busy ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button>
       {timer && !overdueTimer && !timerConfirmation && <button className="quiet-button" disabled={busy} onClick={() => void discardRunningTimer()}>Discard timer</button>}
       </div></article>
       <div className="metric-row"><div><span className="metric-label">This week</span><strong>{formatHours(totalSeconds)}</strong><small>{pluralCount(entries.length, 'entry', 'entries')}</small></div><div><span className="metric-label">Today</span><strong>{formatHours(daySeconds(localDate()))}</strong><small>{viewer.member.timezone ?? viewer.company.timezone}</small></div><div><span className="metric-label">Status</span><strong className="state-text">{timesheet ? stateLabel[timesheet.state] : '…'}</strong><small>Revision {timesheet?.revision ?? 1}</small></div></div>

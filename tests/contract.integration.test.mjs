@@ -179,7 +179,7 @@ test('an approved week is frozen on every day, including empty days and timer st
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND deleted_at IS NULL', [companyId]), 1);
   const { rows: [sheet] } = await pool.query('SELECT state, version FROM timesheets WHERE id=$1', [approved.id]);
   assert.deepEqual(sheet, { state: 'approved', version: approved.version });
-  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 200);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: timer.id, stopRequestId: randomUUID() } }), 200);
 
   // The company cutoff locks every date on or before it, for manual entries and imports alike.
   await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { cutoffLockDate: '2026-10-20' } }), 200);
@@ -224,7 +224,7 @@ test('the cutoff lock refuses edits, deletes, moves and timer stops on or before
   await pool.query('UPDATE timers SET started_at=$2 WHERE id=$1', [timer.id, '2026-09-04T09:00:00Z']);
   assert.equal(await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId: randomUUID(), endedAt: '2026-09-04T10:00:00Z' } }), 409), locked);
   assert.deepEqual((await pool.query('SELECT stopped_at, stop_request_id FROM timers WHERE id=$1', [timer.id])).rows[0], { stopped_at: null, stop_request_id: null });
-  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 200);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: timer.id, stopRequestId: randomUUID() } }), 200);
 
   // Nothing changed, and dates after the cutoff stay editable.
   const { rows } = await pool.query("SELECT id, to_char(work_date, 'YYYY-MM-DD') AS work_date, seconds, notes, version, deleted_at FROM time_entries WHERE company_id=$1 ORDER BY work_date", [companyId]);
@@ -714,7 +714,7 @@ test('every API route and method refuses another company: header switching is de
     'POST /api/timer': [
       { path: '/api/timer', body: { projectId: bProject.id, clientRequestId: uuid() }, expect: [404] },
       { path: '/api/timer', body: { action: 'stop', stopRequestId: uuid() }, expect: [404] },
-      { path: '/api/timer', body: { action: 'discard', stopRequestId: uuid() }, expect: [404] },
+      { path: '/api/timer', body: { action: 'discard', timerId: bTimer.id, stopRequestId: uuid() }, expect: [404] },
     ],
     'GET /api/timesheets': [{ path: `/api/timesheets?memberId=${bWorker.id}&weekStartDate=${week}`, expect: [403] }],
     'POST /api/timesheets': [

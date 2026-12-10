@@ -90,18 +90,24 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   const { id: projectId } = await project(companyId, [worker.id]);
   const started = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, clientRequestId: randomUUID() } }), 201);
   const stopRequestId = randomUUID();
-  const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+  const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: started.id, stopRequestId } }), 200);
   assert.equal(discarded.timer.id, started.id);
   assert.ok(discarded.timer.stoppedAt);
   assert.equal(discarded.timer.discardedAt, discarded.timer.stoppedAt);
   assert.deepEqual(discarded.entries, []);
   // A retried discard returns the original result.
-  const retried = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+  const retried = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: started.id, stopRequestId } }), 200);
   assert.equal(retried.timer.id, started.id);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='timer_discarded' AND subject=$2", [companyId, started.id])).rows[0].n, 1);
   assert.equal(await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200), null);
-  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId: randomUUID() } }), 404);
+  const replacement = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { projectId, clientRequestId: randomUUID() } }), 201);
+  await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: {
+    action: 'discard', timerId: started.id, stopRequestId: randomUUID(),
+  } }), 409);
+  const running = await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200);
+  assert.equal(running.id, replacement.id);
+  assert.equal(running.stoppedAt, null);
 });
 
 test('timer stops wait for pending access and archive changes and leave rejected timers running', async (t) => {
@@ -168,7 +174,7 @@ test('timer stops wait for pending access and archive changes and leave rejected
 
       // Discard through the route requires an active company membership.
       if (deactivatesMember) return;
-      const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', stopRequestId } }), 200);
+      const discarded = await expectStatus(await call(timerRoute.POST, worker, '/api/timer', { body: { action: 'discard', timerId: started.id, stopRequestId } }), 200);
       assert.equal(discarded.timer.id, started.id);
       assert.ok(discarded.timer.discardedAt);
       assert.deepEqual(discarded.entries, []);

@@ -150,6 +150,7 @@ try {
   await member(people.admin); await member(people.manager); await member(people.member, people.manager.id);
   const clientId = (await pool.query("INSERT INTO clients (company_id, name) VALUES ($1, 'Acme') RETURNING id", [companyId])).rows[0].id;
   const projectId = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Website rebuild','WEB',true) RETURNING id", [companyId, clientId])).rows[0].id;
+  const timerTask = (await pool.query("INSERT INTO tasks (company_id, project_id, name, billable) VALUES ($1,$2,'Discovery',true) RETURNING id", [companyId, projectId])).rows[0].id;
   for (const person of Object.values(people)) await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, projectId, person.id]);
 
   const contexts = {};
@@ -231,6 +232,7 @@ try {
   await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
   const replacement = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Planning','PLAN',true) RETURNING id", [companyId, clientId])).rows[0].id;
   await pool.query('INSERT INTO project_members(company_id,project_id,member_id) VALUES($1,$2,$3)', [companyId, replacement, people.member.id]);
+  await m.getByLabel('Timer task').selectOption(timerTask);
   await m.getByRole('button', { name: 'Start timer' }).click();
   await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
   const managerPage = pages.manager;
@@ -245,6 +247,7 @@ try {
   await m.getByRole('button', { name: 'Discard timer' }).click();
   await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
   await m.getByLabel('Timer project').selectOption(replacement);
+  assert.equal(await m.getByLabel('Timer task').inputValue(), '');
   await m.getByRole('button', { name: 'Start timer' }).click();
   await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
   await m.getByRole('button', { name: 'Discard timer' }).click();
