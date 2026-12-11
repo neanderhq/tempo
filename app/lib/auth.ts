@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { verifyPassword } from 'better-auth/crypto';
 import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
-import { getDatabase } from '../db';
+import { getDatabase, type Database } from '../db';
 import { authAccount, authSession, authUser, authVerification, auditEvents, companyInvitations, members } from '../db/schema';
 import { authSecret } from './auth-secret';
 import { authenticateIdentity, enrollIdentity, managedAuth, managedUser } from './identity';
@@ -14,10 +14,10 @@ const passwordMax = 128;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const invalidCredentials = () => new Response('That email and password do not match an account.', { status: 401 });
 const invalidReset = () => new Response('This password reset link is invalid, expired, or already used.', { status: 400 });
-const localUser = (user: typeof authUser.$inferSelect) => ({ id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified });
+export const localUser = (user: typeof authUser.$inferSelect) => ({ id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified });
 type User = ReturnType<typeof localUser>;
 
-function address(value: unknown) {
+export function accountAddress(value: unknown) {
   if (typeof value !== 'string') return null;
   const email = value.trim().toLowerCase();
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
@@ -38,9 +38,9 @@ async function userByEmail(email: string) {
   return user ? localUser(user) : null;
 }
 
-async function issueSession(user: User, authenticatedAt: number, headers?: Headers) {
+export async function issueSession(user: User, authenticatedAt: number, headers?: Headers, database: Pick<Database, 'insert'> = getDatabase().db) {
   const value = randomBytes(32).toString('base64url');
-  await getDatabase().db.insert(authSession).values({
+  await database.insert(authSession).values({
     id: randomUUID(), token: digest(value), userId: user.id, createdAt: new Date(authenticatedAt * 1000),
     expiresAt: new Date(Date.now() + sessionLifetime * 1000), userAgent: headers?.get('user-agent') ?? null,
   });
@@ -63,7 +63,7 @@ async function getSession({ headers }: { headers: Headers }) {
 }
 
 async function signUpEmail({ body, headers }: { body: { name?: unknown; email?: unknown; password?: unknown }; headers?: Headers }) {
-  const email = address(body.email), password = requirePassword(body.password);
+  const email = accountAddress(body.email), password = requirePassword(body.password);
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   if (!email || !name || name.length > 120) throw new Response('Enter a valid email and a name of at most 120 characters.', { status: 400 });
   if (await userByEmail(email)) throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
@@ -77,7 +77,7 @@ async function signUpEmail({ body, headers }: { body: { name?: unknown; email?: 
 }
 
 export async function signUpWithInvitation(body: { name?: unknown; email?: unknown; password?: unknown; token?: unknown }, headers: Headers) {
-  const email = address(body.email);
+  const email = accountAddress(body.email);
   if (!email || typeof body.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(body.token)) {
     throw new Response('Use a current invitation sent to this email address.', { status: 403 });
   }
@@ -95,7 +95,7 @@ async function clearLegacyPassword(userId: string) {
 }
 
 async function signInEmail({ body, headers }: { body: { email?: unknown; password?: unknown }; headers?: Headers }) {
-  const email = address(body.email), password = body.password;
+  const email = accountAddress(body.email), password = body.password;
   if (!email || typeof password !== 'string' || !password.length || password.length > passwordMax) throw invalidCredentials();
   const user = await userByEmail(email);
   if (!user) throw invalidCredentials();
@@ -120,7 +120,7 @@ export async function signOut(headers: Headers) {
 }
 
 export async function requestPasswordReset(value: unknown) {
-  const email = address(value);
+  const email = accountAddress(value);
   const user = email ? await userByEmail(email) : null;
   if (!user) return;
   const { db } = getDatabase();

@@ -18,8 +18,6 @@ const env = { ...process.env, LC_ALL: 'C', LANG: 'C', APP_ORIGIN: 'http://localh
 env.TEST_DATABASE_URL ||= env.NEANDER_TEMPLATE_TEST_DATABASE_URL;
 // Tests use a throwaway auth secret generated per run; production requires a real one (see app/lib/auth-secret.ts).
 env.BETTER_AUTH_SECRET ||= randomBytes(32).toString('hex');
-// Throwaway per-run setup key so /api/setup is exercised rather than disabled.
-env.COMPANY_SETUP_KEY ||= randomBytes(32).toString('hex');
 // Throwaway per-run scheduler secret so POST /api/jobs/tick is exercised.
 env.JOB_TICK_SECRET ||= randomBytes(32).toString('hex');
 let identity;

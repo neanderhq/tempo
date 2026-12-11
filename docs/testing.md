@@ -15,7 +15,7 @@ Local image checks:
 export DATABASE_URL=postgresql://template:local_only@127.0.0.1:5433/template_check
 export NEANDER_TEMPLATE_TEST_DATABASE_URL="$DATABASE_URL"
 export NEANDER_TEMPLATE_IMAGE=tempo:local
-# Also supply DEMO_PASSWORD, BETTER_AUTH_SECRET, COMPANY_SETUP_KEY and JOB_TICK_SECRET.
+# Also supply DEMO_PASSWORD, BETTER_AUTH_SECRET, and JOB_TICK_SECRET.
 pnpm db:migrate
 pnpm db:seed:template
 docker build -f .neander/Dockerfile -t "$NEANDER_TEMPLATE_IMAGE" .
