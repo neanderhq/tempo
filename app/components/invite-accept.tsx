@@ -49,7 +49,7 @@ export default function InviteAccept({ token }: { token: string }) {
   const signIn = `/login?next=${encodeURIComponent(`/invite/${token}`)}`;
   if (status === 'checking') return <AuthCard><p className="muted">Checking your invitation…</p></AuthCard>;
   if (status === 'done') return <AuthCard><h1>Welcome to Tempo</h1><p className="muted">Opening your workspace…</p></AuthCard>;
-  if (status === 'signed-in') return <AuthCard><h1>Join this Tempo company</h1><p className="muted">Accept the invitation with the account you are signed in to. It must use the invited email address.</p><ErrorNote message={error} /><Button className="start-button" disabled={busy} onClick={() => void run(accept)}>{busy ? 'Joining…' : 'Accept invitation'}</Button><a className="text-button" href={signIn}>Use a different account</a></AuthCard>;
+  if (status === 'signed-in') return <AuthCard><h1>Join this Tempo company</h1><p className="muted">Accept the invitation with the account you are signed in to. It must use the invited email address.</p><ErrorNote message={error} /><Button className="start-button" disabled={busy} onClick={() => void run(accept)}>{busy ? 'Joining…' : 'Accept invitation'}</Button><div className="auth-alt"><a className="auth-secondary" href={signIn}>Use a different account</a></div></AuthCard>;
   return <AuthCard><h1>You&apos;re invited</h1><p className="muted">Create your Tempo account with the email address the invitation was sent to.</p>
     <form onSubmit={createAccount}>
       <label>Your name<Input required autoComplete="name" value={account.name} onChange={(event) => setAccount({ ...account, name: event.target.value })} /></label>
@@ -58,6 +58,6 @@ export default function InviteAccept({ token }: { token: string }) {
       <Button className="start-button" disabled={busy}>{busy ? 'Creating account…' : 'Create account and join'}</Button>
     </form>
     <ErrorNote message={error} />
-    <a className="text-button" href={signIn}>I already have an account</a>
+    <div className="auth-alt"><a className="auth-secondary" href={signIn}>I already have an account</a></div>
   </AuthCard>;
 }

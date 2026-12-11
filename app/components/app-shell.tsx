@@ -21,7 +21,7 @@ function Brand() {
 }
 
 export function AuthCard({ children }: { children: ReactNode }) {
-  return <main className="auth-shell"><Card className="auth-card"><Brand />{children}</Card></main>;
+  return <main className="auth-shell"><div className="auth-column"><Brand /><Card className="auth-card">{children}</Card><p className="auth-footer">Your team&apos;s time, in rhythm.</p></div></main>;
 }
 
 export function ErrorNote({ message }: { message: string }) {
@@ -99,7 +99,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
     <h1>{setupOpen ? 'Set up your Tempo workspace' : 'Sign in to Tempo'}</h1>
     <p className="muted">{setupOpen ? 'Use the email address you published with in Neander to set up the first company.' : 'Sign in to track time and review your timesheets.'}</p>
     <a className="start-button" href={setupOpen ? '/setup' : '/login'}>{setupOpen ? 'Set up Tempo' : 'Open sign in'}</a>
-    {setupOpen && <Link className="text-button setup-sign-in" href="/login">Sign in</Link>}
+    {setupOpen && <div className="auth-alt"><Link className="auth-secondary setup-sign-in" href="/login">Sign in</Link></div>}
   </AuthCard>;
   if (status === 'setup') return <AuthCard><h1>Company setup required</h1><p className="muted">Your account needs an active company membership before the workspace can load. If you received an invitation, open its link.</p><a className="start-button" href="/login">Return to sign in</a></AuthCard>;
   if (status === 'choose') return <AuthCard><h1>Choose a company</h1><p className="muted">You belong to more than one Tempo company.</p><div className="choice-list">{memberships.map((row) => <button key={row.company.id} className="outline-button" onClick={() => chooseCompany(row.company.id)}>{row.company.name} <small>({row.membership.role})</small></button>)}</div></AuthCard>;
