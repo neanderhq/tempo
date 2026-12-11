@@ -21,9 +21,11 @@
   --primary-hover: color-mix(in oklab, var(--primary) 90%, transparent);
   --primary-active: var(--primary-hover);
   --destructive-foreground: oklch(1 0 0);
-  --font-body: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-body: "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
   --font-heading-family: var(--font-body);
-  --body-size: 1rem; --body-leading: 1.5;
+  --body-size: 0.875rem; --body-leading: 1.25rem;
+  /* Tempo's product colour, used only in its logo mark. */
+  --tempo-logo: #225e50;
   /* Tempo's own color names, mapped onto stock tokens so existing classes keep working. */
   --ink: var(--foreground); --tempo-muted: var(--muted-foreground); --line: var(--border); --paper: var(--card);
   --wash: var(--muted); --green: var(--primary); --green-dark: var(--primary); --blue-wash: var(--accent);
@@ -54,9 +56,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .muted { color: var(--muted-foreground); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* Headings: page title 24px, section title 18px, compact label 12px, all sentence case. */
+/* Headings: page title 24/32, section title 16/24, small 12/16, all sentence case. */
 .topbar h1, .auth-card h1 { margin: 0; font-size: 1.5rem; line-height: 2rem; font-weight: 600; letter-spacing: -0.025em; }
-.panel h2, .hero-card h2, .timer-confirmation h2, .setup-next h2 { margin: 0; font-size: 1.125rem; line-height: 1.75rem; font-weight: 600; letter-spacing: normal; }
+.panel h2, .hero-card h2, .timer-confirmation h2, .setup-next h2 { margin: 0; font-size: 1rem; line-height: 1.5rem; font-weight: 600; letter-spacing: normal; }
+small { font-size: 0.75rem; line-height: 1rem; }
 .eyebrow { margin: 0 0 4px; color: var(--muted-foreground); font-size: 0.875rem; font-weight: 500; }
 
 /* Buttons: stock Button variants (default, outline, destructive, ghost, link) at the default 36px size. */
@@ -91,6 +94,7 @@ a.start-button, a.quiet-button, a.outline-button { text-align: center; }
 .dark .auth-shell { background: var(--background); }
 .auth-column { display: grid; gap: 28px; width: min(100%, 440px); }
 .auth-column > .brand { justify-content: center; gap: 12px; padding: 0; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.035em; }
+.auth-column > .brand { height: auto; }
 .auth-column > .brand .brand-mark { width: 44px; height: 44px; border-radius: 12px; font-size: 1.25rem; letter-spacing: normal; }
 .auth-column > .brand > span:not(.brand-mark) { position: static; width: auto; height: auto; overflow: visible; clip: auto; }
 .auth-footer { margin: 0; color: var(--muted-foreground); font-size: 0.75rem; text-align: center; }
@@ -122,9 +126,10 @@ a.start-button, a.quiet-button, a.outline-button { text-align: center; }
 
 /* App shell */
 .tempo-shell { display: flex; min-height: 100vh; }
-.sidebar { width: 240px; background: var(--sidebar); color: var(--sidebar-foreground); border-right: 1px solid var(--sidebar-border); padding: 16px 8px; display: flex; flex-direction: column; }
-.brand { display: flex; align-items: center; gap: 8px; font-size: 1rem; font-weight: 600; padding: 0 8px 24px; }
-.brand-mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: calc(var(--radius) - 2px); color: var(--sidebar-primary-foreground); background: var(--sidebar-primary); font-size: 0.875rem; font-weight: 600; }
+.sidebar { width: 240px; background: var(--sidebar); color: var(--sidebar-foreground); border-right: 1px solid var(--sidebar-border); padding: 0 8px 16px; display: flex; flex-direction: column; }
+/* Brand: 28px logo mark + 15px name, 8px gap, in a 56px header row. */
+.brand { display: flex; align-items: center; gap: 8px; height: 56px; margin-bottom: 8px; padding: 0 8px; font-size: 15px; line-height: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
+.brand-mark { flex: 0 0 auto; display: grid; place-items: center; width: 28px; height: 28px; border-radius: calc(var(--radius) - 2px); color: #fff; background: var(--tempo-logo); font-size: 0.8125rem; font-weight: 600; letter-spacing: normal; }
 nav { display: grid; gap: 4px; }
 .nav-link { position: relative; display: flex; align-items: center; gap: 8px; min-height: 36px; color: var(--sidebar-foreground); text-decoration: none; padding: 8px; border-radius: calc(var(--radius) - 2px); font-size: 0.875rem; }
 .nav-link svg { flex: 0 0 auto; width: 16px; height: 16px; }
@@ -203,8 +208,8 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 .jobs-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 16px; }
 
 /* Timer confirmation */
-.timer-confirmation { position: fixed; z-index: 20; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(520px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); }
-.timer-confirmation p { color: var(--muted-foreground); font-size: 0.875rem; line-height: 1.5; }
+.timer-confirmation { position: fixed; z-index: 20; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(520px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: 16px; background: var(--background); box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); }
+.timer-confirmation p { color: var(--muted-foreground); font-size: 0.875rem; line-height: 1.25rem; }
 
 /* Review tabs, filters, forms, tables */
 .scroll-x { position: relative; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 8px; }
@@ -241,7 +246,7 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 
 @media (max-width: 860px) {
   .sidebar { width: 64px; padding: 16px 8px; }
-  .brand { justify-content: center; padding: 0 0 24px; }
+  .brand { justify-content: center; padding: 0; }
   .brand > span:not(.brand-mark), .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .nav-link { justify-content: center; padding: 10px 8px; }
   .sidebar-foot { justify-content: center; padding-inline: 0; border-top: 0; }
@@ -261,8 +266,8 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 }
 @media (max-width: 620px) {
   .tempo-shell { flex-direction: column; }
-  .sidebar { position: sticky; top: 0; z-index: 5; width: 100%; flex-direction: row; align-items: center; gap: 4px; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--sidebar-border); }
-  .sidebar .brand { padding: 0 4px 0 0; }
+  .sidebar { position: sticky; top: 0; z-index: 5; width: 100%; min-height: 56px; flex-direction: row; align-items: center; gap: 4px; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--sidebar-border); }
+  .sidebar .brand { height: auto; margin: 0; padding: 0 4px 0 0; }
   .sidebar nav { display: flex; flex: 1; gap: 2px; min-width: 0; overflow-x: auto; }
   .sidebar .nav-link { flex: 0 0 auto; min-width: 44px; padding: 12px; }
   .sidebar-foot { margin: 0 0 0 4px; padding: 0 4px 0 0; border: 0; }
