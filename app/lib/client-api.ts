@@ -5,11 +5,13 @@ export const companyStorageKey = 'tempo.companyId';
 export class ApiError extends Error {
   status: number;
   body: unknown;
-  constructor(status: number, message: string, body: unknown) {
+  detail: string;
+  constructor(status: number, message: string, body: unknown, detail = '') {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.body = body;
+    this.detail = detail;
   }
 }
 
@@ -52,7 +54,8 @@ async function failure(response: Response) {
   const text = await response.text();
   let body: unknown;
   try { body = JSON.parse(text); } catch { body = undefined; }
-  return new ApiError(response.status, describeApiError(response.status, errorDetail(text)), body);
+  const detail = errorDetail(text);
+  return new ApiError(response.status, describeApiError(response.status, detail), body, detail);
 }
 
 export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
