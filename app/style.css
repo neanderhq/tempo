@@ -275,3 +275,4 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 .panel > label:not(.note-field) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 16px; font-size: 0.875rem; font-weight: 500; }
 
 .auth-card:has(.setup-sign-in) :is(a, button, input, select, [tabindex]) { scroll-margin-block: 10px; }
+.auth-card:has(.setup-sign-in) .error-message [data-slot="alert-description"] { color: color-mix(in oklab, var(--destructive) 85%, var(--foreground)); }

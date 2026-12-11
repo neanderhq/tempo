@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard, ErrorNote } from './app-shell';
-import { apiRequest, errorMessage } from '../lib/client-api';
+import { ApiError, apiRequest, errorDetail, errorMessage } from '../lib/client-api';
 
 type SetupStatus = { setupOpen: boolean };
 type SetupValues = { name: string; email: string; companyName: string; timezone: string; weekStart: string };
@@ -62,7 +62,8 @@ export default function SetupView() {
         router.push('/');
       } else setNotice('If this is the publisher’s address, check your email for a sign-in link.');
     } catch (caught) {
-      setError(errorMessage(caught, 'Tempo could not complete setup. Check your details and try again.'));
+      const detail = caught instanceof ApiError && caught.body ? errorDetail(JSON.stringify(caught.body)) : '';
+      setError(detail || errorMessage(caught, 'Tempo could not complete setup. Check your details and try again.'));
       setPassword(''); setConfirmPassword('');
     } finally { setBusy(false); }
   }
