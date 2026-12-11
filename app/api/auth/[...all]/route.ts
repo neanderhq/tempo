@@ -32,7 +32,7 @@ export function POST(request: Request) {
         return Response.json(result.response, { headers: result.headers });
       }
       case '/api/auth/request-password-reset':
-        await requestPasswordReset(body.email);
+        await requestPasswordReset(body.email, request.headers);
         return jsonOk({ message: 'If the address exists, a reset link is on its way.' });
       case '/api/auth/reset-password':
         return jsonOk(await auth.api.resetPassword({ body }));

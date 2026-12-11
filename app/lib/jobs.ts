@@ -187,14 +187,15 @@ type Outcome = {
   posted?: boolean;
 };
 
-async function claimNext(db: Database): Promise<ClaimedJob | null> {
+async function claimNext(db: Database, preferOtherMail: boolean): Promise<ClaimedJob | null> {
   // Persist the lease before doing any work. Only managed requests resume after an expired lease.
   const { rows } = await db.execute<ClaimedJob>(sql`
     with candidate as (
       select id, status from delivery_jobs
       where next_at <= now() and (
         status = 'pending' or (managed_request is not null and status in ('processing', 'queued', 'uncertain'))
-      ) order by next_at, id limit 1 for update skip locked
+      ) order by case when ${preferOtherMail} and kind = 'password_reset' then 1 else 0 end,
+        next_at, id limit 1 for update skip locked
     )
     update delivery_jobs as job set status = 'processing', next_at = now() + interval '10 minutes'
     from candidate where job.id = candidate.id
@@ -345,7 +346,8 @@ export async function runJobs(options: { db?: Database; now?: Date; limit?: numb
   });
   const results: { id: string; status: string }[] = [];
   for (let index = 0; index < (options.limit ?? 20); index += 1) {
-    const job = await claimNext(db);
+    // Reserve a quarter of the batch for other mail, including when reset receipts are due.
+    const job = await claimNext(db, index % 4 === 3);
     if (!job) break;
     let outcome: Outcome;
     try {

@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { after, before, mock, test } from 'node:test';
 import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
-import { call, company, db, entry, expectStatus, origin, person, pool, project } from './support/fixtures.mjs';
+import { call, company, db, entry, expectStatus, origin, person, pool, project, trackCompany } from './support/fixtures.mjs';
 
 // The jobs runner sees the whole database, so scripts/run-tests.mjs runs this file separately.
 const { queueMail, runJobs, unseal } = await import('../app/lib/jobs.ts');
@@ -15,6 +15,8 @@ const jobsRoute = await import('../app/api/jobs/route.ts');
 const tickRoute = await import('../app/api/jobs/tick/route.ts');
 const invitationRoute = await import('../app/api/invitations/route.ts');
 const authRoute = await import('../app/api/auth/[...all]/route.ts');
+const backupRoute = await import('../app/api/backups/route.ts');
+const { passwordResetRequestPath } = await import('../app/lib/auth-paths.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
 const memberRoute = await import('../app/api/members/route.ts');
 let mail;
@@ -42,6 +44,89 @@ async function invite(admin) {
   }), 201);
   return { ...created, record: await job(`invitation:${created.invitation.id}`) };
 }
+
+async function requestReset(email, source) {
+  return expectStatus(await authRoute.POST(new Request(`${origin}${passwordResetRequestPath}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin, 'x-forwarded-for': source },
+    body: JSON.stringify({ email }),
+  })), 200);
+}
+
+test('the scheduled tick delivers a due invitation during reset sends and receipt polls', async (t) => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const members = await Promise.all(Array.from({ length: 20 }, async () => {
+    const member = await person(companyId, 'member');
+    const email = `reset-load-${member.userId}@example.invalid`;
+    await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [email, member.userId]);
+    return { ...member, email };
+  }));
+  const accountIds = members.map(member => member.userId);
+  t.after(async () => {
+    await pool.query("DELETE FROM verification WHERE value=ANY($1::text[]) AND identifier LIKE 'tempo-reset:%'", [accountIds]);
+    await pool.query("DELETE FROM delivery_attempts WHERE job_id IN (SELECT id FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset')", [companyId]);
+    await pool.query("DELETE FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId]);
+  });
+  async function admitTen(offset) {
+    for (const [index, { email }] of members.slice(offset, offset + 10).entries()) {
+      await requestReset(email, `192.0.2.${1 + Math.floor(index / 3)}`);
+    }
+  }
+  await admitTen(0);
+  const firstWave = (await pool.query("SELECT id FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId])).rows.map(row => row.id);
+  assert.equal(firstWave.length, 10);
+  const withheld = members.slice(10, 12);
+  const generic = await requestReset('unknown-load-address@example.invalid','192.0.2.40');
+  const saturated = await Promise.all(withheld.map(({ email }, index) => requestReset(email,`192.0.2.${40 + index}`)));
+  assert.deepEqual(saturated,[generic,generic]);
+  const withheldUsers = withheld.map(({ userId }) => userId);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM verification WHERE value=ANY($1::text[]) AND identifier LIKE 'tempo-reset:%'", [withheldUsers])).rows[0].n,0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND subject=ANY($2::text[]) AND action='password_reset_requested'", [companyId,withheldUsers])).rows[0].n,0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId])).rows[0].n,10);
+  await pool.query("UPDATE delivery_jobs SET next_at=now()-interval '2 minutes' WHERE id=ANY($1::uuid[])", [firstWave]);
+  await run({ limit: 10 });
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM delivery_jobs WHERE id=ANY($1::uuid[]) AND status='queued'", [firstWave])).rows[0].n, 10);
+  await pool.query("UPDATE delivery_jobs SET created_at=now()-interval '2 minutes' WHERE id=ANY($1::uuid[])", [firstWave]);
+  await admitTen(10);
+  const resetJobs = (await pool.query("UPDATE delivery_jobs SET next_at=now()-interval '2 minutes' WHERE company_id=$1 AND kind='password_reset' RETURNING id", [companyId])).rows;
+  assert.equal(resetJobs.length, 20);
+  const { record } = await invite(admin);
+
+  const tick = await expectStatus(await tickRoute.POST(new Request(`${origin}/api/jobs/tick`, {
+    method: 'POST', headers: { authorization: `Bearer ${process.env.JOB_TICK_SECRET}` },
+  })), 200);
+  assert.equal(tick.processed, 20);
+  assert.equal((await job(record.event_key)).status, 'queued');
+  assert.equal(providerCalls(record.id).length, 1);
+  assert.ok(tick.results.some(({ id }) => firstWave.includes(id)), 'old receipts continue to advance');
+  assert.ok(tick.results.some(({ id }) => resetJobs.some(reset => reset.id === id) && !firstWave.includes(id)), 'new reset sends continue to advance');
+});
+
+test('restored reset history leaves the public reset admission budget unchanged', async (t) => {
+  const source = await company({ name: 'Recovery history fixture' });
+  const admin = await person(source, 'admin');
+  const other = await company();
+  const recipient = await person(other, 'member');
+  t.after(async () => {
+    await pool.query("DELETE FROM verification WHERE value=$1 AND identifier LIKE 'tempo-reset:%'", [recipient.userId]);
+    await pool.query("DELETE FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [other]);
+  });
+  await pool.query(`INSERT INTO delivery_jobs (company_id, kind, event_key, status, payload)
+    SELECT $1::uuid, 'password_reset', 'history:' || $1::uuid::text || ':' || i, 'pending', 'archived'
+    FROM generate_series(1, 10) i`, [source]);
+  const response = await call(backupRoute.POST, admin, '/api/backups', { body: { action: 'create' }, headers: { origin } });
+  assert.equal(response.status, 200);
+  const backup = await response.json();
+  await pool.query("UPDATE delivery_jobs SET created_at=now()-interval '2 minutes', status='cancelled' WHERE company_id=$1", [source]);
+  const restored = await expectStatus(await call(backupRoute.POST, admin, '/api/backups', { body: { backup } }), 201);
+  trackCompany(restored.restoredCompanyId);
+  const copies = await pool.query("SELECT status FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset' AND created_at > now()-interval '1 minute'", [restored.restoredCompanyId]);
+  assert.equal(copies.rowCount, 10);
+  assert.ok(copies.rows.every(({ status }) => status === 'cancelled'));
+  await requestReset(recipient.email, '192.0.2.50');
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [other])).rows[0].n, 1);
+});
 
 test('queueMail dedupes on event_key and stores the payload encrypted', async () => {
   const companyId = await company();

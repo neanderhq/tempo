@@ -926,6 +926,32 @@ test('password reset HTTP request queues a public reset link and completes the r
   assert.equal(await count("SELECT count(*)::int AS n FROM delivery_jobs WHERE kind='password_reset'", []), 1);
 });
 
+test('password reset source budget applies across accounts and preserves the public response', async (t) => {
+  const companyId = await company();
+  const accounts = [];
+  for (let index = 0; index < 4; index += 1) accounts.push(await person(companyId, 'member'));
+  const userIds = accounts.map(({ userId }) => userId);
+  t.after(() => pool.query("DELETE FROM verification WHERE value=ANY($1::text[]) AND identifier LIKE 'tempo-reset:%'", [userIds]));
+
+  const request = async (email, source = '192.0.2.1') => expectStatus(await authHttp.POST(new Request(`${origin}${passwordResetRequestPath}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin, 'x-forwarded-for': source },
+    body: JSON.stringify({ email }),
+  })), 200);
+  const resetRows = () => Promise.all([
+    count("SELECT count(*)::int AS n FROM verification WHERE value=ANY($1::text[]) AND identifier LIKE 'tempo-reset:%'", [userIds]),
+    count("SELECT count(*)::int AS n FROM audit_events WHERE company_id=$1 AND action='password_reset_requested'", [companyId]),
+    count("SELECT count(*)::int AS n FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId]),
+  ]);
+  const expected = await request(`${randomUUID()}@tempo.test`);
+  for (const { email } of accounts.slice(0, 3)) assert.deepEqual(await request(email), expected);
+  assert.deepEqual(await resetRows(), [3, 3, 3]);
+  assert.deepEqual(await request(accounts[3].email), expected);
+  assert.deepEqual(await resetRows(), [3, 3, 3]);
+  assert.deepEqual(await request(accounts[3].email, '192.0.2.2'), expected);
+  assert.deepEqual(await resetRows(), [4, 4, 4]);
+});
+
 test('timer start and stop require explicit confirmation before withdrawing a submitted week', async () => {
   const companyId = await company({ timezone: 'UTC', weekStart: 1 });
   const worker = await person(companyId, 'member');

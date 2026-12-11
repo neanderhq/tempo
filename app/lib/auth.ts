@@ -1,8 +1,9 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import { verifyPassword } from 'better-auth/crypto';
 import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import { getDatabase, type Database } from '../db';
-import { authAccount, authSession, authUser, authVerification, auditEvents, companyInvitations, members } from '../db/schema';
+import { authAccount, authSession, authUser, authVerification, auditEvents, companyInvitations, deliveryJobs, members } from '../db/schema';
 import { authSecret } from './auth-secret';
 import { authenticateIdentity, enrollIdentity, managedAuth, managedUser } from './identity';
 import { appOrigin, queueMail } from './jobs';
@@ -11,6 +12,9 @@ const sessionLifetime = 7 * 24 * 60 * 60;
 const sessionCookie = 'tempo.session_token';
 const passwordMin = 12;
 const passwordMax = 128;
+const resetSourceLimit = 3;
+// Leave room in the minute worker's normal 20-job batch for other mail.
+const resetAggregateLimit = 10;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const invalidCredentials = () => new Response('That email and password do not match an account.', { status: 401 });
 const invalidReset = () => new Response('This password reset link is invalid, expired, or already used.', { status: 400 });
@@ -119,7 +123,17 @@ export async function signOut(headers: Headers) {
   return new Headers({ 'set-cookie': cookieHeader('', 0) });
 }
 
-export async function requestPasswordReset(value: unknown) {
+function resetSourceSuffix(headers: Headers) {
+  // Use the peer appended by ingress. Missing or invalid peers share one budget.
+  const forwarded = headers.get('x-forwarded-for') ?? '';
+  const peer = forwarded.slice(forwarded.lastIndexOf(',') + 1).trim();
+  const version = isIP(peer);
+  const source = version === 6 && !peer.includes('%') ? new URL(`http://[${peer}]`).hostname
+    : version === 4 ? peer : 'unknown';
+  return ':source:' + createHmac('sha256', authSecret()!).update('tempo:reset-source:').update(source).digest('hex');
+}
+
+export async function requestPasswordReset(value: unknown, headers: Headers) {
   const email = accountAddress(value);
   const user = email ? await userByEmail(email) : null;
   if (!user) return;
@@ -130,6 +144,17 @@ export async function requestPasswordReset(value: unknown) {
       .where(and(eq(authVerification.value, user.id), sql`${authVerification.identifier} like 'tempo-reset:%'`,
         sql`${authVerification.createdAt} > now() - interval '1 minute'`)).limit(1);
     if (existing.length) return;
+    const sourceSuffix = resetSourceSuffix(headers);
+    // Serialize admission across accounts and instances. The delivery row records the
+    // admission even if the account uses its link before the window ends.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('tempo-password-reset-admission'))`);
+    const [recent] = await tx.select({
+      aggregate: sql<number>`count(*)::int`,
+      source: sql<number>`count(*) filter (where right(${deliveryJobs.eventKey}, length(${sourceSuffix}::text)) = ${sourceSuffix})::int`,
+    }).from(deliveryJobs).where(and(eq(deliveryJobs.kind, 'password_reset'),
+      sql`${deliveryJobs.createdAt} > now() - interval '1 minute'`,
+      sql`${deliveryJobs.eventKey} not like '%:restored:%'`));
+    if (recent.source >= resetSourceLimit || recent.aggregate >= resetAggregateLimit) return;
     const token = randomBytes(32).toString('base64url');
     const tokenHash = digest(token);
     await tx.insert(authVerification).values({ id: randomUUID(), identifier: 'tempo-reset:' + tokenHash, value: user.id, expiresAt: new Date(Date.now() + 3_600_000) });
@@ -138,7 +163,7 @@ export async function requestPasswordReset(value: unknown) {
       await tx.insert(auditEvents).values({ companyId: membership.companyId, actorId: null, action: 'password_reset_requested', subject: user.id, details: { email: user.email } });
     }
     await queueMail(tx, {
-      companyId: memberships[0]?.companyId ?? null, kind: 'password_reset', eventKey: `password_reset:${user.id}:${tokenHash}`,
+      companyId: memberships[0]?.companyId ?? null, kind: 'password_reset', eventKey: `password_reset:${user.id}:${tokenHash}${sourceSuffix}`,
       payload: { to: user.email, subject: 'Reset your Tempo password', text: 'If you did not request a password reset, you can ignore this email.', link: `${appOrigin()}/api/auth/reset-password/${token}` },
     });
   });
