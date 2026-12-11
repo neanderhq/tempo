@@ -734,7 +734,7 @@ test('every API route and method refuses another company: header switching is de
     ],
     'GET /api/sessions': [{ path: '/api/sessions' }],
     'POST /api/sessions': [{ path: '/api/sessions', body: { sessionId: bSession.id }, check: (json) => assert.equal(json.count, 0) }],
-    'POST /api/setup': [{ path: '/api/setup', body: { name: bCompanyName, timezone: 'UTC', weekStart: 1, setupKey: 'guess' }, expect: [400, 401, 403, 503] }],
+    'POST /api/setup': [{ path: '/api/setup', body: { name: bCompanyName, timezone: 'UTC', weekStart: 1, code: 'guess' }, expect: [400, 401, 403, 503] }],
     'GET /api/setup/status': [{ path: '/api/setup/status', expect: [200] }],
     'GET /api/tasks': [{ path: `/api/tasks?projectId=${bProject.id}`, expect: [404] }],
     'POST /api/tasks': [{ path: '/api/tasks', body: { projectId: bProject.id, name: 'Taken over', billable: true }, expect: [404] }],

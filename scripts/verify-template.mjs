@@ -61,7 +61,7 @@ async function main() {
     if (process.platform === 'darwin') runtimeDatabase.hostname = 'host.docker.internal';
     const bundle = join(directory, 'environment');
     const fixtureEnvironment = Object.entries(identity.containerEnvironment).map(([key, value]) => `${key}=${value}`).join('\n');
-    await writeFile(bundle, `${fixtureEnvironment}\nDATABASE_URL=${runtimeDatabase.href}\nBETTER_AUTH_SECRET=${secret}\nAPP_ORIGIN=${origin}\nBETTER_AUTH_URL=${origin}\nCOMPANY_SETUP_KEY=${process.env.COMPANY_SETUP_KEY || secret}\nJOB_TICK_SECRET=${process.env.JOB_TICK_SECRET || secret}\n`, { mode: 0o644 });
+    await writeFile(bundle, `${fixtureEnvironment}\nDATABASE_URL=${runtimeDatabase.href}\nBETTER_AUTH_SECRET=${secret}\nAPP_ORIGIN=${origin}\nBETTER_AUTH_URL=${origin}\nJOB_TICK_SECRET=${process.env.JOB_TICK_SECRET || secret}\n`, { mode: 0o644 });
     // Linux host networking shares the runner's loopback PostgreSQL service.
     // Docker Desktop uses its host gateway and a published container port.
     const networking = process.platform === 'linux'

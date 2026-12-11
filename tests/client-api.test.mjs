@@ -45,6 +45,12 @@ test('apiRequest turns plain-text 403 and network failures into messages', async
   await assert.rejects(apiRequest('/api/me'), { status: 0, message: /could not reach the server/ });
 });
 
+test('apiRequest retains actionable details from a plain-text setup failure', async () => {
+  const detail = 'The sign-in link is invalid or expired. Request a new link.';
+  respond(401, detail);
+  await assert.rejects(apiRequest('/api/setup'), { status: 401, detail });
+});
+
 test('apiRequest sends JSON with the chosen company and returns the parsed body', async () => {
   let seen;
   globalThis.fetch = async (url, init) => { seen = { url, init }; return Response.json({ ok: true }); };

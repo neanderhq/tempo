@@ -22,7 +22,7 @@ docker compose -f .neander/compose.local.yaml up -d postgres
 cp .env.example .env.local
 ```
 
-Edit `.env.local` with independently generated `BETTER_AUTH_SECRET`, `COMPANY_SETUP_KEY`, `JOB_TICK_SECRET` and `DEMO_PASSWORD` (at least 32 random characters each). Keep them out of Git. Export `DATABASE_URL` for the migration command, or load only your own trusted local environment into the shell.
+Edit `.env.local` with independently generated `BETTER_AUTH_SECRET`, `JOB_TICK_SECRET` and `DEMO_PASSWORD` (at least 32 random characters each). Keep them out of Git. Export `DATABASE_URL` for the migration command, or load only your own trusted local environment into the shell.
 
 ```sh
 DATABASE_URL=postgres://tempo:tempo@127.0.0.1:5433/tempo_test mise exec -- pnpm db:migrate
@@ -30,7 +30,7 @@ mise exec -- pnpm db:seed:template
 mise exec -- pnpm dev
 ```
 
-Publish through Neander for the managed identity, mail and scheduling services. The normal workspace entry offers **Set up Tempo** when the database is empty. Use the generated company setup key, create a client and project, then invite the first manager and member.
+Publish through Neander for the managed identity, mail and scheduling services. The normal workspace entry offers **Set up Tempo** when the database is empty. Verify the email address you published with in Neander. Use that email link to create your workspace, then create a client and project and invite the first manager and member.
 
 The catalog sample contains six fictional accounts at the reserved `tempo.test` domain: `admin`, `manager-001`, and `member-001` through `member-004`. Sign in using the generated `DEMO_PASSWORD` against managed or disposable test identity. The seed creates two weeks of sample time, clients, projects and review history. Running it again preserves edited records and password data. Omit it for first-company setup. The larger `pnpm db:seed` performance fixture is separate and restricted to a disposable loopback database.
 
