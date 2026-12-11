@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { freePort, waitReady } from './test-server.mjs';
-import { startAuthEmulator } from './identity-fixture.mjs';
+import { startAuthEmulator, startPublisherFixture, findPublisherLink } from './identity-fixture.mjs';
 import { startManagedEmailFixture } from './managed-email-fixture.mjs';
 import { handler as scheduleHandler } from '../lambda/jobs.mjs';
 
@@ -25,15 +25,16 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(databaseURL.hostname)) {
 }
 if (testServer) databaseURL.pathname = '/' + testDatabaseName;
 const database = databaseURL.toString();
-const key = randomBytes(32).toString('hex'), tickKey = randomBytes(32).toString('hex');
+const tickKey = randomBytes(32).toString('hex');
 const password = 'Local-tempo-fictional-only';
+const publisherEmail = 'avery@tempo.test';
 const env = {
   ...process.env, NODE_ENV: 'production', LC_ALL: 'C', LANG: 'C',
   PORT: String(port), HOSTNAME: '127.0.0.1', DATABASE_URL: database,
   APP_ORIGIN: origin, BETTER_AUTH_URL: origin,
-  BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), COMPANY_SETUP_KEY: key, JOB_TICK_SECRET: tickKey,
+  BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), JOB_TICK_SECRET: tickKey,
 };
-let server, browser, databaseStarted = false, identity, mail, scheduler, db, databaseAdmin, testDatabaseCreated = false;
+let server, browser, databaseStarted = false, identity, mail, scheduler, db, databaseAdmin, publisher, testDatabaseCreated = false;
 const scheduled = [];
 const errors = [];
 
@@ -146,6 +147,8 @@ try {
   await db.connect();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM companies')).rows[0].count, 0);
   identity = await startAuthEmulator();
+  publisher = await startPublisherFixture(publisherEmail);
+  env.NEANDER_AUTH_FIRST_PUBLISHER_URL = publisher.url;
   mail = await startManagedEmailFixture();
   scheduler = createServer(async (request, response) => {
     const chunks = [];
@@ -178,20 +181,25 @@ try {
   await admin.getByRole('heading', { name: 'Set up Tempo' }).waitFor();
   await admin.locator('[data-slot=input]').first().waitFor();
   assert.ok(await admin.locator('[data-slot=button]').count() > 0);
-  for (const [label, value] of [['Full name', 'Avery Finch'], ['Email', 'avery@tempo.test'], ['Company name', 'Willow Signal Studio'], ['Company setup key', 'wrong-key']]) {
-    await admin.getByLabel(label, { exact: true }).fill(value);
-  }
+  await admin.getByLabel('Email',{exact:true}).fill(publisherEmail);
+  await press(admin.getByRole('button',{name:'Send sign-in link'}));
+  await admin.getByRole('status').filter({hasText:'check your email'}).waitFor();
+  const { oobCode } = await findPublisherLink(publisherEmail,identity.environment);
+  await admin.goto(origin+'/setup?oobCode='+encodeURIComponent(oobCode));
+  await admin.getByLabel('Full name',{exact:true}).fill('Avery Finch');
+  await admin.getByLabel('Company name',{exact:true}).fill('Willow Signal Studio');
+  await admin.getByLabel('Email',{exact:true}).fill('wrong@tempo.test');
   const passwords = async () => {
     for (const input of await admin.locator('input[autocomplete=new-password]').all()) await input.fill(password);
   };
   await passwords();
-  await press(admin.getByRole('button', { name: 'Create company' }));
-  await admin.getByRole('alert').filter({ hasText: 'setup key is not correct' }).waitFor();
-  assert.equal((await db.query('SELECT count(*)::int AS count FROM "user"')).rows[0].count, 0);
-  await checkpoint(admin, 'setup-recovery');
-  await admin.getByLabel('Company setup key').fill(key);
+  await press(admin.getByRole('button',{name:'Create company'}));
+  await admin.getByRole('alert').filter({hasText:'published with in Neander'}).waitFor();
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM "user"')).rows[0].count,0);
+  await checkpoint(admin,'setup-recovery');
+  await admin.getByLabel('Email',{exact:true}).fill(publisherEmail);
   await passwords();
-  await press(admin.getByRole('button', { name: 'Create company' }));
+  await press(admin.getByRole('button',{name:'Create company'}));
   await admin.getByRole('heading', { name: 'Set up your first project' }).waitFor();
   await checkpoint(admin, 'workspace-empty');
   await press(admin.getByRole('link', { name: 'Add a client and project' }));
@@ -286,6 +294,7 @@ try {
     if (testDatabaseCreated) await databaseAdmin.query('DROP DATABASE ' + testDatabaseName);
     await databaseAdmin.end();
   }
+  publisher?.close();
   await identity?.close();
   await mail?.close();
   if (scheduler?.listening) await new Promise(resolve => scheduler.close(resolve));

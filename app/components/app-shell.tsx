@@ -2,7 +2,7 @@
 
 import { Card } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { ReactNode, useCallback, useEffect, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowUpFromLine, ClipboardCheck, ChartColumn, DatabaseBackup, Mail, ScrollText, Settings, Table2, UserPlus, type LucideIcon } from 'lucide-react';
@@ -48,6 +48,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
   const [setupOpen, setSetupOpen] = useState(false);
   const [memberships, setMemberships] = useState<Membership[]>([]);
   const router = useRouter();
+  const heading = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
     setStatus('loading');
@@ -78,6 +79,12 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
 
   useEffect(() => { const handle = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(handle); }, [load]);
   useEffect(() => { const refresh = () => { void apiRequest<Viewer>('/api/me').then(setViewer).catch(() => undefined); }; window.addEventListener('tempo:viewer-updated', refresh); return () => window.removeEventListener('tempo:viewer-updated', refresh); }, []);
+  useEffect(() => {
+    if (page === 'timesheet' && status === 'ready' && sessionStorage.getItem('tempo-focus-new-workspace')) {
+      sessionStorage.removeItem('tempo-focus-new-workspace');
+      heading.current?.focus();
+    }
+  }, [page, status]);
 
   function chooseCompany(id: string) { localStorage.setItem(companyStorageKey, id); window.location.reload(); }
   function switchCompany() { localStorage.removeItem(companyStorageKey); setStatus('choose'); }
@@ -90,7 +97,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
   if (status === 'loading') return <AuthCard><p className="muted">Loading your workspace…</p></AuthCard>;
   if (status === 'login') return <AuthCard>
     <h1>{setupOpen ? 'Set up your Tempo workspace' : 'Sign in to Tempo'}</h1>
-    <p className="muted">{setupOpen ? 'Create the first company and administrator with your workspace setup key.' : 'Sign in to track time and review your timesheets.'}</p>
+    <p className="muted">{setupOpen ? 'Use the email address you published with in Neander to set up the first company.' : 'Sign in to track time and review your timesheets.'}</p>
     <a className="start-button" href={setupOpen ? '/setup' : '/login'}>{setupOpen ? 'Set up Tempo' : 'Open sign in'}</a>
     {setupOpen && <Link className="text-button setup-sign-in" href="/login">Sign in</Link>}
   </AuthCard>;
@@ -106,7 +113,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
         <div className="sidebar-foot"><div><strong>{viewer.session.user.name}</strong><small>{viewer.member.role} · {viewer.company.name}</small>{memberships.length > 1 && <button className="text-button" onClick={switchCompany}>Switch company</button>}</div><button className="avatar" title="Sign out" aria-label="Sign out" data-initials={viewer.session.user.name?.slice(0, 2).toUpperCase()} onClick={() => void signOut()} /></div>
       </aside>
       <main className="workspace">
-        <header className="topbar"><div><p className="eyebrow">{eyebrow ?? viewer.company.name}</p><h1>{title}</h1>{subtitle && <p className="muted">{subtitle}</p>}</div>{actions && <div className="top-actions">{actions}</div>}</header>
+        <header className="topbar"><div><p className="eyebrow">{eyebrow ?? viewer.company.name}</p><h1 ref={heading} tabIndex={-1}>{title}</h1>{subtitle && <p className="muted">{subtitle}</p>}</div>{actions && <div className="top-actions">{actions}</div>}</header>
         {children(viewer)}
       </main>
     </div>

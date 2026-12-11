@@ -15,6 +15,8 @@ function config() {
   return { projectId, tenantId, apiKey, emulator };
 }
 
+export { config as managedAuthConfiguration };
+
 export function managedAuth() {
   const { projectId, tenantId } = config();
   const name = 'tempo-managed-identity';

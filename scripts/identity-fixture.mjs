@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,26 @@ async function unusedPort() {
   const { port } = listener.address();
   await new Promise((resolve) => listener.close(resolve));
   return port;
+}
+
+export async function startPublisherFixture(email) {
+  const listener = createHttpServer((request,response)=>{
+    if (request.method !== 'POST' || request.url !== '/cloud/auth/first-publisher') { response.writeHead(404).end(); return; }
+    response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({email}));
+  });
+  listener.listen(0,'127.0.0.1');
+  await once(listener,'listening');
+  return { url:`http://127.0.0.1:${listener.address().port}/cloud/auth/first-publisher`, close:()=>listener.close() };
+}
+
+export async function findPublisherLink(email, environment) {
+  const { FIREBASE_AUTH_EMULATOR_HOST: host, NEANDER_AUTH_PROJECT_ID: project, NEANDER_AUTH_TENANT_ID: tenant } = environment;
+  assert.match(host,/^127\.0\.0\.1:\d+$/);
+  assert.ok(project.startsWith('demo-tempo-'));
+  const response = await fetch(`http://${host}/emulator/v1/projects/${project}/tenants/${tenant}/oobCodes`);
+  assert.equal(response.status,200);
+  const { oobCodes } = await response.json();
+  return oobCodes.findLast(link=>link.email===email&&link.requestType==='EMAIL_SIGNIN');
 }
 
 export async function startAuthEmulator() {
@@ -66,10 +87,10 @@ export async function startAuthEmulator() {
     admin = initializeApp({ projectId }, projectId);
     const manager = getAuth(admin).tenantManager();
     const config = await manager.createTenant({
-      displayName: 'Tempo test workspace', emailSignInConfig: { enabled: true, passwordRequired: true },
+      displayName: 'Tempo test workspace', emailSignInConfig: { enabled: true, passwordRequired: false },
     });
     const second = await manager.createTenant({
-      displayName: 'Tempo isolated tenant', emailSignInConfig: { enabled: true, passwordRequired: true },
+      displayName: 'Tempo isolated tenant', emailSignInConfig: { enabled: true, passwordRequired: false },
     });
     const environment = {
       NEANDER_AUTH_PROJECT_ID: projectId, NEANDER_AUTH_TENANT_ID: config.tenantId,

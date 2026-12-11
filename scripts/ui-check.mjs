@@ -7,15 +7,14 @@ import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import pg from 'pg';
 import { freePort, waitReady } from './test-server.mjs';
-import { startAuthEmulator } from './identity-fixture.mjs';
+import { startAuthEmulator, startPublisherFixture, findPublisherLink } from './identity-fixture.mjs';
 
 // Real-browser walk through every screen as an admin, a manager and a member, on desktop and at 375 px:
 // the built app (pnpm build) against a throwaway database. It checks "... · Tempo" titles, that no page
 // overflows sideways or hides a control, and that 400/403/409 refusals show a message and keep typed input.
 if (!existsSync('.next/standalone/server.js')) throw new Error('Run pnpm build first.');
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
-env.COMPANY_SETUP_KEY ||= randomBytes(32).toString('hex');
-let dataDir; let server; let browser; let pool; let identity;
+let dataDir; let server; let browser; let pool; let identity; let publisher;
 const desktop = { width: 1280, height: 800 }; const phone = { width: 375, height: 844 };
 
 async function startDatabase() {
@@ -92,7 +91,9 @@ const screens = {
 
 try {
   identity = await startAuthEmulator();
-  Object.assign(env, identity.environment);
+  setupEmail = `ui-setup-${randomUUID().slice(0, 8)}@tempo.test`;
+  publisher = await startPublisherFixture(setupEmail);
+  Object.assign(env, identity.environment, { NEANDER_AUTH_FIRST_PUBLISHER_URL: publisher.url });
   await startDatabase();
   execFileSync(process.execPath, ['.neander/migrate.mjs'], { env: { ...env, DATABASE_URL: env.TEST_DATABASE_URL }, stdio: 'inherit' });
   const port = await freePort(); origin = `http://127.0.0.1:${port}`;
@@ -107,28 +108,29 @@ try {
   await setupPage.getByRole('link', { name: 'Set up Tempo', exact: true }).press('Enter');
   setupPage.on('pageerror', (error) => pageErrors.push(`setup: ${error.message}`));
   await setupPage.getByRole('heading', { name: 'Set up Tempo' }).waitFor();
-  for (const label of ['Full name', 'Email', 'Confirm password', 'Company name', 'Timezone (IANA)', 'Week starts on', 'Company setup key']) await setupPage.getByLabel(label).waitFor();
-  assert.equal(await setupPage.locator('input[autocomplete="new-password"]').count(), 2);
-  assert.equal(await setupPage.getByLabel('Timezone (IANA)').inputValue(), 'Europe/Rome');
-  assert.equal(await setupPage.getByLabel('Week starts on').inputValue(), '1');
+  await setupPage.getByLabel('Email',{exact:true}).fill(setupEmail);
+  await setupPage.getByRole('button',{name:'Send sign-in link'}).click();
+  await setupPage.getByRole('status').filter({hasText:'check your email'}).waitFor();
+  const { oobCode } = await findPublisherLink(setupEmail,identity.environment);
+  await setupPage.goto(origin+'/setup?oobCode='+encodeURIComponent(oobCode));
+  for (const label of ['Full name', 'Email', 'Confirm password', 'Company name', 'Timezone (IANA)', 'Week starts on']) await setupPage.getByLabel(label).waitFor();
+  assert.equal(await setupPage.locator('input[autocomplete="new-password"]').count(),2);
+  assert.equal(await setupPage.getByLabel('Timezone (IANA)').inputValue(),'Europe/Rome');
+  assert.equal(await setupPage.getByLabel('Week starts on').inputValue(),'1');
   await setupPage.getByLabel('Full name').fill('UI Admin');
-  setupEmail = `ui-setup-${randomUUID().slice(0, 8)}@tempo.test`;
-  await setupPage.getByLabel('Email').fill(setupEmail);
+  await setupPage.getByLabel('Email').fill('different@tempo.test');
   await setupPage.locator('input[autocomplete="new-password"]').nth(0).fill(password);
   await setupPage.getByLabel('Confirm password').fill(password);
   await setupPage.getByLabel('Company name').fill('UI Setup Company');
-  await setupPage.getByLabel('Company setup key').fill('incorrect-key');
-  await setupPage.getByRole('button', { name: 'Create company' }).click();
-  await setupPage.waitForTimeout(1000);
-  const setupError = await setupPage.locator('.error-message').textContent();
-  assert.match(setupError ?? '', /company setup key is not correct/i, `setup form error: ${setupError ?? '(none)'}; page errors: ${pageErrors.join('; ')}`);
-  assert.equal(await setupPage.getByLabel('Full name').inputValue(), 'UI Admin');
-  assert.equal(await setupPage.getByLabel('Company name').inputValue(), 'UI Setup Company');
-  assert.equal(await setupPage.getByLabel('Company setup key').inputValue(), 'incorrect-key');
-  assert.deepEqual(await setupPage.locator('input[autocomplete="new-password"]').evaluateAll((fields) => fields.map((field) => field.value)), ['', '']);
-  await assertFits(setupPage, '/setup at 375px');
-  const rejectedUser = await setupPage.request.get(origin + '/api/auth/get-session');
-  assert.equal(await rejectedUser.json(), null, 'No account session created by incorrect key');
+  await setupPage.getByRole('button',{name:'Create company'}).click();
+  await setupPage.getByRole('alert').filter({hasText:'published with in Neander'}).waitFor();
+  assert.equal(await setupPage.getByLabel('Full name').inputValue(),'UI Admin');
+  assert.equal(await setupPage.getByLabel('Company name').inputValue(),'UI Setup Company');
+  assert.equal(await setupPage.getByLabel('Email').inputValue(),'different@tempo.test');
+  assert.deepEqual(await setupPage.locator('input[autocomplete="new-password"]').evaluateAll(fields=>fields.map(field=>field.value)),['','']);
+  await assertFits(setupPage,'/setup at 375px');
+  const rejectedUser=await setupPage.request.get(origin+'/api/auth/get-session');
+  assert.equal(await rejectedUser.json(),null,'A different email gets no session');
   await setupPage.close();
 
   // Accounts go through real sign-up; the company and its roles are arranged directly in the database.
@@ -380,8 +382,9 @@ try {
   await m.screenshot({ path: 'test-results/ui-member-375.png', fullPage: true });
   await g.screenshot({ path: 'test-results/ui-manager-375.png', fullPage: true });
   assert.deepEqual(pageErrors, []);
-  console.log('PASS: /setup at 375 px including rejected-key handling and retained fields; admin, manager and member screens at 1280 px and 375 px including admin Backup & restore; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
+  console.log('PASS: /setup at 375 px including publisher mismatch handling and retained fields; admin, manager and member screens at 1280 px and 375 px including admin Backup & restore; titles, overflow, entry/timer/submit/return/approve/reopen, exports, invitations and 400/403/409 messages with input kept.');
 } finally {
+  publisher?.close();
   await identity?.close();
   await browser?.close();
   await pool?.end();
