@@ -87,14 +87,33 @@ a.start-button, a.quiet-button, a.outline-button { text-align: center; }
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* Auth screens */
-.auth-shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--background); }
-.auth-card { width: min(420px, 100%); padding: 24px; border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); background: var(--card); box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); }
-.auth-card:has(.setup-sign-in) { width: min(520px, 100%); }
-.auth-card .brand { padding: 0 0 24px; }
-.auth-card h1 { margin-bottom: 8px; }
-.auth-card form { display: grid; gap: 16px; margin-top: 24px; }
-.auth-card .setup-sign-in, .auth-card .setup-link { display: inline-block; }
-.auth-card > a.start-button, .auth-card > button.start-button { width: 100%; margin-top: 16px; }
+.auth-shell { min-height: 100vh; display: grid; place-items: center; padding: 40px 20px; background: #f5f5f5; }
+.dark .auth-shell { background: var(--background); }
+.auth-column { display: grid; gap: 28px; width: min(100%, 440px); }
+.auth-column > .brand { justify-content: center; gap: 12px; padding: 0; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.035em; }
+.auth-column > .brand .brand-mark { width: 44px; height: 44px; border-radius: 12px; font-size: 1.25rem; letter-spacing: normal; }
+.auth-column > .brand > span:not(.brand-mark) { position: static; width: auto; height: auto; overflow: visible; clip: auto; }
+.auth-footer { margin: 0; color: var(--muted-foreground); font-size: 0.75rem; text-align: center; }
+.auth-label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.auth-field { display: grid; gap: 8px; }
+.auth-forgot { position: relative; padding: 0; border: 0; color: var(--muted-foreground); background: transparent; font-size: 0.75rem; font-weight: 400; }
+.auth-forgot:hover { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; }
+.auth-alt { display: grid; gap: 8px; margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }
+.auth-secondary, .auth-ghost { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; padding: 10px 16px; border: 0; border-radius: calc(var(--radius) - 2px); color: var(--foreground); font-size: 0.875rem; font-weight: 500; text-align: center; text-decoration: none; }
+.auth-secondary { background: var(--secondary); }
+.auth-secondary:hover { background: color-mix(in oklab, var(--secondary) 92%, var(--foreground)); }
+.auth-ghost { background: transparent; }
+.auth-ghost:hover { background: var(--accent); }
+.auth-card { display: block; width: 100%; padding: 32px; gap: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--card); box-shadow: 0 1px 2px rgb(0 0 0 / 0.04); }
+.auth-card h1 { margin-bottom: 10px; }
+.auth-card h1 + .muted { margin: 0; font-size: 0.875rem; line-height: 1.6; }
+.auth-card form { display: grid; gap: 20px; margin-top: 28px; }
+.auth-card input, .auth-card select { min-height: 44px; background: #fff; }
+.dark .auth-card input, .dark .auth-card select { background: transparent; }
+.auth-card .start-button { width: 100%; min-height: 44px; }
+.auth-card > a.start-button, .auth-card > button.start-button { margin-top: 28px; }
+.auth-shell:not(.dark *) .auth-card .start-button { color: #fff; background: #171717; }
+.auth-shell:not(.dark *) .auth-card .start-button:hover:not(:disabled) { background: #2e2e2e; }
 .auth-card > [data-slot="alert"] { margin-top: 16px; }
 .auth-card [data-slot="alert"] { font-size: 0.875rem; }
 .auth-message { padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--foreground); background: var(--card); font-size: 0.875rem; overflow-wrap: anywhere; }
@@ -233,7 +252,7 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
   .start-button, .stop-button, .quiet-button, .outline-button, .tab, .nav-link,
   .auth-card input, .auth-card select, .manual-entry input, .manual-entry select, .timer-controls select, .jobs-toolbar select,
   .filter-row input, .filter-row select, .form-grid input:not([type=checkbox]):not([type=radio]), .form-grid select, .data-table select, .copy-field, input[type="file"] { min-height: 44px; font-size: 16px; }
-  .icon-button::before, .avatar::before, .text-button::before, .form-grid .check::before, .job-history summary::before, .cell-check::before {
+  .icon-button::before, .avatar::before, .text-button::before, .auth-forgot::before, .form-grid .check::before, .job-history summary::before, .cell-check::before {
     content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2));
   }
   .job-history summary { position: relative; }

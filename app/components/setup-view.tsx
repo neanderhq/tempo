@@ -71,7 +71,7 @@ export default function SetupView() {
   if (open === false) return <AuthCard><h1 ref={heading} tabIndex={-1}>Tempo is already set up - sign in</h1><p className="muted">This Tempo workspace already has a company.</p><a className="start-button" href="/login">Sign in</a></AuthCard>;
   if (open === null) return <AuthCard><p className="muted">Checking first-time setup…</p><ErrorNote message={error} /></AuthCard>;
 
-  return <AuthCard><p className="eyebrow">Your team&apos;s time, in rhythm</p><h1 ref={heading} tabIndex={-1}>Set up Tempo</h1><p className="muted">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
+  return <AuthCard><h1 ref={heading} tabIndex={-1}>Set up Tempo</h1><p className="muted">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
     <form onSubmit={submit}>
       <Label>Email<Input required type="email" autoComplete="email" value={values.email} onChange={(e) => change('email', e.target.value)} /></Label>
       {code && <>
@@ -86,7 +86,6 @@ export default function SetupView() {
       {notice && <p role="status">{notice}</p>}
       <Button className="start-button" type="submit" disabled={busy}>{busy ? 'Working…' : code ? 'Create company' : 'Send sign-in link'}</Button>
     </form>
-    {code && <Button variant="link" type="button" onClick={()=>{setCode('');setError('');}}>Request a new sign-in link</Button>}
-    <a className="text-button setup-sign-in" href="/login">Already have an account? Sign in</a>
+    <div className="auth-alt"><a className="auth-secondary setup-sign-in" href="/login">Already have an account? Sign in</a>{code && <button className="auth-ghost" type="button" onClick={()=>{setCode('');setError('');}}>Request a new sign-in link</button>}</div>
   </AuthCard>;
 }
