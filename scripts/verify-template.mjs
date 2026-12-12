@@ -99,6 +99,17 @@ async function main() {
     await json(await member.get('/api/backups'), 403);
     await json(await admin.post('/api/clients', { headers: { origin: 'https://other.apps.neander.ai' }, data: { name: 'Cross-origin must fail' } }), 403);
     browser = await chromium.launch();
+    const { session } = await json(await member.get('/api/me'));
+    const deepLink = `${origin}/reports?source=email&campaign=weekly%20summary`;
+    const deepLinkPage = await browser.newPage({ ignoreHTTPSErrors: true });
+    await deepLinkPage.goto(deepLink);
+    await deepLinkPage.getByRole('link', { name: 'Open sign in' }).click();
+    await deepLinkPage.getByLabel('Email').fill(session.user.email);
+    await deepLinkPage.getByLabel('Password').fill(password);
+    await deepLinkPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await deepLinkPage.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
+    assert.equal(deepLinkPage.url(), deepLink, 'Member sign-in must return to the full workspace URL');
+    await deepLinkPage.close();
     const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, ignoreHTTPSErrors: true, storageState: await admin.storageState(), timezoneId: 'UTC' });
     const page = await context.newPage();
     const pageErrors = [];
