@@ -95,12 +95,16 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
   }
 
   if (status === 'loading') return <AuthCard><p className="muted">Loading your workspace…</p></AuthCard>;
-  if (status === 'login') return <AuthCard>
-    <h1>{setupOpen ? 'Set up your Tempo workspace' : 'Sign in to Tempo'}</h1>
-    <p className="muted">{setupOpen ? 'Use the email address you published with in Neander to set up the first company.' : 'Sign in to track time and review your timesheets.'}</p>
-    <a className="start-button" href={setupOpen ? '/setup' : '/login'}>{setupOpen ? 'Set up Tempo' : 'Open sign in'}</a>
-    {setupOpen && <div className="auth-alt"><Link className="auth-secondary setup-sign-in" href="/login">Sign in</Link></div>}
-  </AuthCard>;
+  if (status === 'login') {
+    const { pathname, search, hash } = window.location;
+    const signInHref = `/login?next=${encodeURIComponent(pathname + search + hash)}`;
+    return <AuthCard>
+      <h1>{setupOpen ? 'Set up your Tempo workspace' : 'Sign in to Tempo'}</h1>
+      <p className="muted">{setupOpen ? 'Use the email address you published with in Neander to set up the first company.' : 'Sign in to track time and review your timesheets.'}</p>
+      <a className="start-button" href={setupOpen ? '/setup' : signInHref}>{setupOpen ? 'Set up Tempo' : 'Open sign in'}</a>
+      {setupOpen && <div className="auth-alt"><Link className="auth-secondary setup-sign-in" href={signInHref}>Sign in</Link></div>}
+    </AuthCard>;
+  }
   if (status === 'setup') return <AuthCard><h1>Company setup required</h1><p className="muted">Your account needs an active company membership before the workspace can load. If you received an invitation, open its link.</p><a className="start-button" href="/login">Return to sign in</a></AuthCard>;
   if (status === 'choose') return <AuthCard><h1>Choose a company</h1><p className="muted">You belong to more than one Tempo company.</p><div className="choice-list">{memberships.map((row) => <button key={row.company.id} className="outline-button" onClick={() => chooseCompany(row.company.id)}>{row.company.name} <small>({row.membership.role})</small></button>)}</div></AuthCard>;
   if (status === 'error' || !viewer) return <AuthCard><h1>Tempo could not load</h1><ErrorNote message={error} /><button className="start-button" onClick={() => void load()}>Retry</button></AuthCard>;

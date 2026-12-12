@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,6 +99,50 @@ async function main() {
     await json(await member.get('/api/backups'), 403);
     await json(await admin.post('/api/clients', { headers: { origin: 'https://other.apps.neander.ai' }, data: { name: 'Cross-origin must fail' } }), 403);
     browser = await chromium.launch();
+    const { session } = await json(await member.get('/api/me'));
+    const deepLink = `${origin}/reports?source=email&campaign=weekly%20summary`;
+    async function verifyDeepLink(email, signInLink) {
+      const page = await browser.newPage({ ignoreHTTPSErrors: true });
+      try {
+        await page.goto(deepLink);
+        await page.getByRole('link', { name: signInLink, exact: true }).click();
+        await page.getByLabel('Email').fill(email);
+        await page.getByLabel('Password').fill(password);
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        await page.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
+        assert.equal(page.url(), deepLink, 'Member sign-in must return to the full workspace URL');
+      } finally {
+        await page.close();
+      }
+    }
+    await verifyDeepLink(session.user.email, 'Sign in');
+
+    // Add a configured workspace and enroll a member through the normal invitation API.
+    const email = `${name}@tempo.test`;
+    const token = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const { rows: [{ id: companyId }] } = await db.query(
+      'INSERT INTO companies (name, timezone, week_start) VALUES ($1, $2, $3) RETURNING id',
+      ['Willow Signal Studio', 'UTC', 1],
+    );
+    try {
+      await db.query(
+        "INSERT INTO company_invitations (company_id, email, role, token_hash, expires_at) VALUES ($1, $2, 'member', $3, now() + interval '1 day')",
+        [companyId, email, tokenHash],
+      );
+      const invitee = await client();
+      await json(await invitee.post('/api/auth/sign-up/email', { data: { name: 'Robin Vale', email, password, token } }));
+      const { member: enrolled } = await json(await invitee.post('/api/invitations', { data: { action: 'accept', token } }), 201);
+      assert.equal(enrolled.companyId, companyId);
+      assert.equal(enrolled.role, 'member');
+      assert.equal((await json(await anonymous.get('/api/setup/status'))).setupOpen, false);
+      await verifyDeepLink(email, 'Open sign in');
+    } finally {
+      await db.query('DELETE FROM company_invitations WHERE company_id=$1', [companyId]);
+      await db.query('DELETE FROM members WHERE company_id=$1', [companyId]);
+      await db.query('DELETE FROM companies WHERE id=$1', [companyId]);
+      await db.query('DELETE FROM "user" WHERE email=$1', [email]);
+    }
     const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, ignoreHTTPSErrors: true, storageState: await admin.storageState(), timezoneId: 'UTC' });
     const page = await context.newPage();
     const pageErrors = [];
@@ -116,7 +160,7 @@ async function main() {
     await exec('docker', ['restart', name], { timeout: 60000 }); await ready();
     assert.equal((await json(await admin.get('/api/projects'))).find(project => project.id === projects[0].id).name, 'Persistent template edit');
     assert.deepEqual((await db.query('SELECT id,password FROM account WHERE user_id=ANY($1::text[]) ORDER BY id', [people.map(person => person.id)])).rows, enrolledHashes);
-    console.info('PASS: actual Tempo image/PostgreSQL/TLS, seeded roles, authorization, real browser, retryable seed and persistent edit across restart.');
+    console.info('PASS: actual Tempo image/PostgreSQL/TLS, seeded roles, authorization, browser sign-in deep links, retryable seed and persistent edit across restart.');
   } finally {
     await browser?.close(); for (const context of contexts) await context.dispose();
     if (started) await exec('docker', ['rm', '--force', name], { timeout: 30000 });
