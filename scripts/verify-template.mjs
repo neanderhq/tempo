@@ -103,7 +103,7 @@ async function main() {
     const deepLink = `${origin}/reports?source=email&campaign=weekly%20summary`;
     const deepLinkPage = await browser.newPage({ ignoreHTTPSErrors: true });
     await deepLinkPage.goto(deepLink);
-    await deepLinkPage.getByRole('link', { name: 'Open sign in' }).click();
+    await deepLinkPage.getByRole('link', { name: 'Sign in', exact: true }).click();
     await deepLinkPage.getByLabel('Email').fill(session.user.email);
     await deepLinkPage.getByLabel('Password').fill(password);
     await deepLinkPage.getByRole('button', { name: 'Sign in', exact: true }).click();
