@@ -6,8 +6,8 @@ export async function checkTimesheet(origin, cookie) {
     await page.getByRole('heading', { name: 'Weekly timesheet' }).waitFor();
     const date = page.getByLabel('Work date', { exact: true });
     const submit = page.getByRole('button', { name: 'Submit week', exact: true });
-    for (const width of [320, 375]) {
-      await page.setViewportSize({ width, height: 667 });
+    for (const { width, height } of [{ width: 320, height: 568 }, { width: 375, height: 667 }]) {
+      await page.setViewportSize({ width, height });
       const layout = await date.evaluate(node => {
         const box = node.getBoundingClientRect();
         const form = node.form.getBoundingClientRect();
