@@ -120,32 +120,37 @@ async function main() {
     // Add a configured workspace and enroll a member through the normal invitation API.
     const email = `${name}@tempo.test`;
     const token = randomBytes(32).toString('base64url');
+    const proof = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(token).digest('hex');
     const { rows: [{ id: companyId }] } = await db.query(
       'INSERT INTO companies (name, timezone, week_start) VALUES ($1, $2, $3) RETURNING id',
       ['Willow Signal Studio', 'UTC', 1],
     );
     try {
-      await db.query(
-        "INSERT INTO company_invitations (company_id, email, role, token_hash, expires_at) VALUES ($1, $2, 'member', $3, now() + interval '1 day')",
+      const { rows: [invitation] } = await db.query(
+        "INSERT INTO company_invitations (company_id, email, role, token_hash, expires_at) VALUES ($1, $2, 'member', $3, now() + interval '1 day') RETURNING id, expires_at",
         [companyId, email, tokenHash],
       );
+      await db.query('INSERT INTO verification (id, identifier, value, expires_at) VALUES ($1,$2,$3,$4)', [
+        `tempo-invite:${invitation.id}`, 'tempo-invite:' + createHash('sha256').update(proof).digest('hex'), invitation.id, invitation.expires_at,
+      ]);
       const invitee = await client();
       for (const length of [11, 129]) {
         const rejected = await invitee.post('/api/auth/sign-up/email', {
-          data: { name: 'Robin Vale', email, password: 'x'.repeat(length), token },
+          data: { name: 'Robin Vale', email, password: 'x'.repeat(length), token, proof },
         });
         assert.equal(rejected.status(), 400);
         assert.match(await rejected.text(), /Choose a password with 12 to 128 characters\./);
       }
       const invitePassword = randomBytes(6).toString('hex');
-      await json(await invitee.post('/api/auth/sign-up/email', { data: { name: 'Robin Vale', email, password: invitePassword, token } }));
+      await json(await invitee.post('/api/auth/sign-up/email', { data: { name: 'Robin Vale', email, password: invitePassword, token, proof } }));
       const { member: enrolled } = await json(await invitee.post('/api/invitations', { data: { action: 'accept', token } }), 201);
       assert.equal(enrolled.companyId, companyId);
       assert.equal(enrolled.role, 'member');
       assert.equal((await json(await anonymous.get('/api/setup/status'))).setupOpen, false);
       await verifyDeepLink(email, 'Open sign in', invitePassword);
     } finally {
+      await db.query("DELETE FROM verification WHERE id IN (SELECT 'tempo-invite:' || id FROM company_invitations WHERE company_id=$1)", [companyId]);
       await db.query('DELETE FROM company_invitations WHERE company_id=$1', [companyId]);
       await db.query('DELETE FROM members WHERE company_id=$1', [companyId]);
       await db.query('DELETE FROM companies WHERE id=$1', [companyId]);

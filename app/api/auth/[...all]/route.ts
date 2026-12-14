@@ -22,7 +22,7 @@ export function POST(request: Request) {
     assertSameOrigin(request);
     const path = new URL(request.url).pathname;
     if (path === '/api/auth/sign-out') return Response.json({ success: true }, { headers: await signOut(request.headers) });
-    const body = await readJson<{ name?: unknown; email?: unknown; password?: unknown; token?: unknown; newPassword?: unknown }>(request, 4096);
+    const body = await readJson<{ name?: unknown; email?: unknown; password?: unknown; token?: unknown; proof?: unknown; newPassword?: unknown }>(request, 4096);
     switch (path) {
       case '/api/auth/sign-up/email':
       case '/api/auth/sign-in/email': {

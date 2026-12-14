@@ -115,7 +115,7 @@ async function invite(admin, email, role, managerName) {
   assert.equal(mail.attempt(message.key, 'accepted'), true);
   const delivered = mail.inbox.find(({ to, key }) => to === email && key === message.key);
   assert.ok(delivered, 'The signed managed email reached the disposable inbox');
-  const link = delivered.text.match(/https?:\/\/[^\s]+\/invite\/[A-Za-z0-9_-]+/)?.[0];
+  const link = delivered.text.match(/https?:\/\/[^\s]+\/invite\/[A-Za-z0-9_-]+#proof=[A-Za-z0-9_-]+/)?.[0];
   assert.ok(link?.startsWith(origin + '/invite/'));
   return link;
 }
@@ -224,7 +224,7 @@ try {
   const managerEmail = 'morgan@tempo.example.invalid';
   const managerLink = await invite(admin, managerEmail, 'manager');
   const mismatched = await admin.request.post(origin + '/api/auth/sign-up/email', {
-    headers: { origin }, data: { name: 'Uninvited', email: 'uninvited@tempo.test', password, token: managerLink.split('/').at(-1) },
+    headers: { origin }, data: { name: 'Uninvited', email: 'uninvited@tempo.test', password, token: new URL(managerLink).pathname.split('/').at(-1), proof: new URLSearchParams(new URL(managerLink).hash.slice(1)).get('proof') },
   });
   assert.equal(mismatched.status(), 403);
   await joinFromMail(manager, managerLink, 'Morgan Reed', managerEmail);

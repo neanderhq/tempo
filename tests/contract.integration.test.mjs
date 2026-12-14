@@ -591,6 +591,53 @@ test('clients and projects can be restored after archiving while their existing 
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND project_id=$2 AND deleted_at IS NULL', [companyId, target.id]), 1);
 });
 
+test('manager invitations require mailbox proof for enrollment and the invited session for acceptance', async () => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const email = `${randomUUID()}@tempo.test`;
+  const create = (actor) => call(invitationRoute.POST, actor, '/api/invitations', { body: { email } });
+  const created = await expectStatus(await create(manager), 201);
+  const { token, invitation } = created;
+  const { rows: [job] } = await pool.query('SELECT payload FROM delivery_jobs WHERE event_key=$1', [`invitation:${invitation.id}`]);
+  const mail = unseal(job.payload);
+  const proof = new URLSearchParams(new URL(mail.link).hash.slice(1)).get('proof');
+  assert.equal(mail.to, email);
+  assert.match(proof, /^[A-Za-z0-9_-]{43}$/);
+  assert.ok(!JSON.stringify(created).includes(proof));
+
+  const guest = { cookie: '', companyId };
+  const enroll = (proof) => call(authHttp.POST, guest, '/api/auth/sign-up/email', {
+    body: { name: 'Invited teammate', email, password: randomUUID(), token, proof },
+  });
+  const accept = (actor, token) => call(invitationRoute.POST, actor, '/api/invitations', { body: { action: 'accept', token } });
+  for (const credential of [undefined, token]) {
+    const denied = await enroll(credential);
+    await expectStatus(denied, 403);
+    assert.equal(denied.headers.get('set-cookie'), null);
+  }
+  await expectStatus(await accept(guest, token), 401);
+  await expectStatus(await accept(manager, token), 403);
+  assert.equal(await count('SELECT count(*)::int AS n FROM "user" WHERE email=$1', [email]), 0);
+  assert.equal(await count('SELECT count(*)::int AS n FROM members WHERE company_id=$1', [companyId]), 1);
+
+  const enrolled = await enroll(proof);
+  const { user } = await expectStatus(enrolled, 200);
+  trackUser(user.id);
+  const recipient = { ...guest, cookie: enrolled.headers.get('set-cookie').split(';')[0] };
+  const replay = await enroll(proof);
+  await expectStatus(replay, 403);
+  assert.equal(replay.headers.get('set-cookie'), null);
+  const { member } = await expectStatus(await accept(recipient, token), 201);
+  assert.deepEqual([member.companyId, member.userId, member.role, member.managerId], [companyId, user.id, 'member', manager.id]);
+  await expectStatus(await accept(recipient, token), 410);
+
+  const otherCompany = await company();
+  const otherManager = await person(otherCompany, 'manager');
+  const shared = await expectStatus(await create(otherManager), 201);
+  const existing = await expectStatus(await accept(recipient, shared.token), 201);
+  assert.deepEqual([existing.member.companyId, existing.member.userId, existing.member.role], [otherCompany, user.id, 'member']);
+});
+
 test('invitation responses omit company and token hashes while managers only see their invitations', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');

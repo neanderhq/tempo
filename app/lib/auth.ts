@@ -32,8 +32,8 @@ export function requirePassword(value: unknown) {
 const cookieValue = (headers: Headers) => headers.get('cookie')?.match(/(?:^|;\s*)tempo\.session_token=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
 const cookieHeader = (value: string, maxAge: number) => `${sessionCookie}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${appOrigin().startsWith('https:') ? '; Secure' : ''}`;
 
-async function userByEmail(email: string) {
-  const [user] = await getDatabase().db.select().from(authUser).where(sql`lower(${authUser.email}) = ${email}`).limit(1);
+async function userByEmail(email: string, database: Pick<Database, 'select'> = getDatabase().db) {
+  const [user] = await database.select().from(authUser).where(sql`lower(${authUser.email}) = ${email}`).limit(1);
   return user ? localUser(user) : null;
 }
 
@@ -61,31 +61,42 @@ async function getSession({ headers }: { headers: Headers }) {
   return { session: { id: row.session.id }, user: localUser(row.user) };
 }
 
-async function signUpEmail({ body, headers }: { body: { name?: unknown; email?: unknown; password?: unknown }; headers?: Headers }) {
+async function signUpEmail({ body, headers }: { body: { name?: unknown; email?: unknown; password?: unknown }; headers?: Headers }, database: Pick<Database, 'select' | 'insert'> = getDatabase().db) {
   const email = accountAddress(body.email), password = requirePassword(body.password);
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   if (!email || !name || name.length > 120) throw new Response('Enter a valid email and a name of at most 120 characters.', { status: 400 });
-  if (await userByEmail(email)) throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
+  if (await userByEmail(email, database)) throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
   // Deterministic, private identity scoped to this project so a failed setup can retry safely.
   const id = createHmac('sha256', authSecret()!).update('tempo:identity:').update(email).digest('hex');
   const identity = { id, email, name };
   const native = await enrollIdentity(identity, password);
-  const [user] = await getDatabase().db.insert(authUser).values(identity).onConflictDoNothing().returning();
+  const [user] = await database.insert(authUser).values(identity).onConflictDoNothing().returning();
   if (!user) throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
-  return issueSession(localUser(user), native.auth_time, headers);
+  return issueSession(localUser(user), native.auth_time, headers, database);
 }
 
-export async function signUpWithInvitation(body: { name?: unknown; email?: unknown; password?: unknown; token?: unknown }, headers: Headers) {
+export async function signUpWithInvitation(body: { name?: unknown; email?: unknown; password?: unknown; token?: unknown; proof?: unknown }, headers: Headers) {
   const email = accountAddress(body.email);
-  if (!email || typeof body.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(body.token)) {
-    throw new Response('Use a current invitation sent to this email address.', { status: 403 });
-  }
-  const [invitation] = await getDatabase().db.select({ email: companyInvitations.email }).from(companyInvitations).where(and(
-    eq(companyInvitations.tokenHash, digest(body.token)), eq(companyInvitations.status, 'pending'),
-    gt(companyInvitations.expiresAt, new Date()),
-  )).limit(1);
-  if (invitation?.email.toLowerCase() !== email) throw new Response('Use a current invitation sent to this email address.', { status: 403 });
-  return signUpEmail({ body, headers });
+  const { token, proof } = body;
+  const credential = /^[A-Za-z0-9_-]{43}$/;
+  const invalidInvitation = () => new Response('Use a current invitation sent to this email address.', { status: 403 });
+  if (!email || typeof token !== 'string' || !credential.test(token)
+      || typeof proof !== 'string' || !credential.test(proof)) throw invalidInvitation();
+  return getDatabase().db.transaction(async (tx) => {
+    const [invitation] = await tx.select().from(companyInvitations).where(and(
+      eq(companyInvitations.tokenHash, digest(token)), eq(companyInvitations.status, 'pending'),
+    )).for('update').limit(1);
+    const now = new Date();
+    if (!invitation || invitation.expiresAt <= now || invitation.email.toLowerCase() !== email) throw invalidInvitation();
+    const [claim] = await tx.delete(authVerification).where(and(
+      eq(authVerification.id, `tempo-invite:${invitation.id}`),
+      eq(authVerification.identifier, 'tempo-invite:' + digest(proof)),
+      gt(authVerification.expiresAt, now),
+    )).returning({ id: authVerification.id });
+    if (!claim) throw invalidInvitation();
+    // Commit the claim together with the local account and session so failed enrollments can retry.
+    return signUpEmail({ body, headers }, tx);
+  });
 }
 
 async function clearLegacyPassword(userId: string) {

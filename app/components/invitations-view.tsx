@@ -50,7 +50,7 @@ function Invitations({ viewer }: { viewer: Viewer }) {
         {admin && <label>Manager<select aria-label="Manager" value={draft.managerId} onChange={(event) => setDraft({ ...draft, managerId: event.target.value })}><option value="">None</option>{people.filter((person) => person.active && person.role !== 'member').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}
         <button className="outline-button" disabled={busy}>{busy ? 'Sending…' : 'Send invitation'}</button>
       </form>
-      {link && <div className="auth-message" role="status"><p>Invitation created. An email is queued if email delivery is configured; you can also share this link directly:</p><input className="copy-field" readOnly value={link} aria-label="Invitation link" onFocus={(event) => event.target.select()} /></div>}
+      {link && <div className="auth-message" role="status"><p>Invitation created. New users need the link sent to their invited email address. You can share this link with someone who already has an account.</p><input className="copy-field" readOnly value={link} aria-label="Invitation link" onFocus={(event) => event.target.select()} /></div>}
     </section>
     <section className="panel"><h2>Sent invitations</h2>
       <div className="entry-list">{items.map((item) => <div className="entry-row" key={item.id}><div className="entry-main"><strong>{item.email}</strong><small>{item.role} · expires {new Date(item.expiresAt).toLocaleDateString()}</small></div><span className={`job-status ${item.status === 'accepted' ? 'good' : new Date(item.expiresAt) < new Date() ? 'quiet' : ''}`}>{item.status === 'pending' && new Date(item.expiresAt) < new Date() ? 'expired' : item.status}</span></div>)}</div>

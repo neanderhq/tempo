@@ -8,10 +8,9 @@ import { AuthCard, ErrorNote } from './app-shell';
 import { ApiError, apiRequest, companyStorageKey, errorMessage, sendJson } from '../lib/client-api';
 import { isValidPassword, passwordMin, passwordRequirement } from '../lib/password-policy';
 
-// The link in an invitation email. A signed-in person accepts it directly; anyone else creates an account
-// (or signs in) first, then accepts. Only Tempo's invitation and enrollment requests receive the token.
 export default function InviteAccept({ token }: { token: string }) {
   const [status, setStatus] = useState<'checking' | 'signed-in' | 'signed-out' | 'done'>('checking');
+  const [proof, setProof] = useState<string | null>(null);
   const [account, setAccount] = useState({ name: '', email: '', password: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -19,6 +18,7 @@ export default function InviteAccept({ token }: { token: string }) {
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
+      setProof(new URLSearchParams(window.location.hash.slice(1)).get('proof'));
       fetch('/api/auth/get-session').then((response) => response.ok ? response.json() : null).then((session) => setStatus(session?.user ? 'signed-in' : 'signed-out')).catch(() => setStatus('signed-out'));
     }, 0);
     return () => window.clearTimeout(handle);
@@ -42,7 +42,7 @@ export default function InviteAccept({ token }: { token: string }) {
     event.preventDefault();
     if (!isValidPassword(account.password)) { setError(passwordRequirement); return; }
     await run(async () => {
-      await apiRequest('/api/auth/sign-up/email', { method: 'POST', body: JSON.stringify({ ...account, token }) });
+      await apiRequest('/api/auth/sign-up/email', { method: 'POST', body: JSON.stringify({ ...account, token, proof }) });
       setStatus('signed-in');
       await accept();
     });
@@ -52,6 +52,7 @@ export default function InviteAccept({ token }: { token: string }) {
   if (status === 'checking') return <AuthCard><p className="muted">Checking your invitation…</p></AuthCard>;
   if (status === 'done') return <AuthCard><h1>Welcome to Tempo</h1><p className="muted">Opening your workspace…</p></AuthCard>;
   if (status === 'signed-in') return <AuthCard><h1>Join this Tempo company</h1><p className="muted">Accept the invitation with the account you are signed in to. It must use the invited email address.</p><ErrorNote message={error} /><Button className="start-button" disabled={busy} onClick={() => void run(accept)}>{busy ? 'Joining…' : 'Accept invitation'}</Button><div className="auth-alt"><a className="auth-secondary" href={signIn}>Use a different account</a></div></AuthCard>;
+  if (!proof) return <AuthCard><h1>You&apos;re invited</h1><p className="muted">Open the link sent to your invited email address to create an account.</p><div className="auth-alt"><a className="auth-secondary" href={signIn}>I already have an account</a></div></AuthCard>;
   return <AuthCard><h1>You&apos;re invited</h1><p className="muted">Create your Tempo account with the email address the invitation was sent to.</p>
     <form onSubmit={createAccount}>
       <label>Your name<Input required autoComplete="name" value={account.name} onChange={(event) => setAccount({ ...account, name: event.target.value })} /></label>

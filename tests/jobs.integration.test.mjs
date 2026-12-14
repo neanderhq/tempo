@@ -86,8 +86,11 @@ test('concurrent workers claim an invitation once and capture the matching HTML 
   const [post] = providerCalls(record.id);
   assert.equal(providerCalls(record.id).length, 1);
   assert.match(post.body.html, /Copper Finch Studio/);
-  assert.ok(post.body.html.includes(`${origin}/invite/${token}`));
-  assert.ok(post.body.text.includes(`${origin}/invite/${token}`));
+  const link = unseal(record.payload).link;
+  assert.equal(new URL(link).pathname, `/invite/${token}`);
+  assert.match(new URL(link).hash, /^#proof=[A-Za-z0-9_-]{43}$/);
+  assert.ok(post.body.html.includes(link));
+  assert.ok(post.body.text.includes(link));
   assert.match(post.body.text, /expires in 7 days/);
   assert.equal(mail.attempt(record.id, 'accepted'), true);
   await dueNow(record.id);
@@ -508,7 +511,7 @@ test('ordinary routes and scheduled jobs emit complete matching HTML and text fo
     const review = (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId])).rows[0];
     assert.ok(submit && review);
     const casesByKind = [
-      [invitation.record, invitation.invitation.email, invitation.acceptPath],
+      [invitation.record, invitation.invitation.email, unseal(invitation.record.payload).link.slice(origin.length)],
       [reset, memberEmail, '/api/auth/reset-password/'],
       [submit, adminEmail, '/'],
       [review, managerEmail, '/review'],

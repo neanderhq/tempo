@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { auth } from '../../lib/auth';
 import { getDatabase } from '../../db';
 import { appOrigin, queueMail } from '../../lib/jobs';
-import { companyInvitations, members } from '../../db/schema';
+import { authVerification, companyInvitations, members } from '../../db/schema';
 import { assertSameOrigin, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 
 function hashToken(token: string) { return createHash('sha256').update(token).digest('hex'); }
@@ -50,6 +50,7 @@ export async function POST(request: Request) {
           managerId: invitation.managerId, teamId: invitation.teamId, invitedAt: new Date(),
         }).onConflictDoNothing().returning();
         await tx.update(companyInvitations).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(companyInvitations.id, invitation.id));
+        await tx.delete(authVerification).where(eq(authVerification.id, `tempo-invite:${invitation.id}`));
         return jsonOk({ member }, 201);
       });
     }
@@ -59,6 +60,7 @@ export async function POST(request: Request) {
     if (actor.role === 'manager' && body.role && body.role !== 'member') return jsonError('Managers may only invite members.', 403);
     const email = body.email.trim().toLowerCase();
     const token = randomBytes(32).toString('base64url');
+    const proof = randomBytes(32).toString('base64url');
     const acceptPath = `/invite/${token}`;
     const invitation = await db.transaction(async (tx) => {
       const [created] = await tx.insert(companyInvitations).values({ companyId: actor.companyId, email, role: body.role ?? 'member', managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null), teamId: body.teamId ?? null, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning({
@@ -72,7 +74,11 @@ export async function POST(request: Request) {
         acceptedAt: companyInvitations.acceptedAt,
         createdAt: companyInvitations.createdAt,
       });
-      await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}`, invitationId: created.id } });
+      await tx.insert(authVerification).values({
+        id: `tempo-invite:${created.id}`, identifier: 'tempo-invite:' + hashToken(proof),
+        value: created.id, expiresAt: created.expiresAt,
+      });
+      await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}#proof=${proof}`, invitationId: created.id } });
       return created;
     });
     return jsonOk({ invitation, token, acceptPath }, 201);
