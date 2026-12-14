@@ -105,6 +105,10 @@ assert.ok(actor.member.id);
 let invitationId;
 let messageId;
 try {
+  if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
+    const { checkTimesheet } = await import('/clone-browser.mjs');
+    await checkTimesheet(origin.origin, cookie);
+  }
   const created = await (await app('/api/invitations', {
     status: 201, method: 'POST', body: { email: inbox, role: 'member' },
   })).json();
