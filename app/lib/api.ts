@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
+import { DatabaseError } from 'pg';
 import { auth } from './auth';
 import { ValidationError } from './validation';
 import { getDatabase, type Database } from '../db';
@@ -123,15 +125,26 @@ export function handleRouteError(error: unknown) {
   // Drizzle wraps PostgreSQL errors in a query error.
   let cause: unknown = error;
   const seen = new Set();
+  let sqlState: string | null = null;
+  let pendingInvitationConflict = false;
   while (cause && typeof cause === 'object' && !seen.has(cause)) {
     seen.add(cause);
     if ('code' in cause && cause.code === '23514') return jsonError('The supplied values do not meet the record constraints.');
     // Company-scoped foreign keys refuse references to another company's records.
     if ('code' in cause && cause.code === '23503') return jsonError('A referenced record does not exist in this company.');
     if ('code' in cause && cause.code === '22P02') return jsonError('An id or value has an invalid format.');
+    if (cause instanceof DatabaseError && typeof cause.code === 'string' && /^[0-9A-Z]{5}$/.test(cause.code)) {
+      sqlState = cause.code;
+      if (sqlState === '23505' && cause.constraint === 'company_invitations_company_email_pending') {
+        pendingInvitationConflict = true;
+        break;
+      }
+    }
     cause = 'cause' in cause ? cause.cause : null;
   }
-  console.error(error);
+  const category = pendingInvitationConflict ? 'invitation_conflict' : sqlState ? 'database_error' : 'unexpected_error';
+  console.error('Route error', { category, sqlState, correlationId: randomUUID() });
+  if (pendingInvitationConflict) return jsonError('Invitation conflict', 409);
   return jsonError('Unexpected server error', 500);
 }
 

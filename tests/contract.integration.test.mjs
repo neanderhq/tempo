@@ -4,6 +4,7 @@ import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 import { auth, call, company, dbTotals, entry, entryCsv, expectStatus, exportText, origin, person, pool, project, trackUser } from './support/fixtures.mjs';
 
 // Route-level contract checks for review queues, week locking, concurrency, time splitting, exports, imports,
@@ -591,14 +592,28 @@ test('clients and projects can be restored after archiving while their existing 
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND project_id=$2 AND deleted_at IS NULL', [companyId, target.id]), 1);
 });
 
-test('invitation responses omit company and token hashes while managers only see their invitations', async () => {
+test('invitation responses omit company and token hashes while managers only see their invitations', async (t) => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
   const manager = await person(companyId, 'manager');
   const otherManager = await person(companyId, 'manager');
   const member = await person(companyId, 'member');
   const create = (actor, email, managerId) => call(invitationRoute.POST, actor, '/api/invitations', { body: { email, ...(managerId ? { managerId } : {}) } });
-  const managerInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, manager.id), 201);
+  const recipient = `${randomUUID()}@tempo.test`;
+  const managerInvite = await expectStatus(await create(admin, recipient, manager.id), 201);
+  const log = t.mock.method(console, 'error', () => {});
+  const duplicate = await create(admin, recipient, manager.id).finally(() => log.mock.restore());
+  const calls = log.mock.calls.map(({ arguments: args }) => args);
+  const logs = inspect(calls, { depth: null });
+  assert.equal(logs.includes(recipient), false, 'logs omit the recipient');
+  assert.equal(logs.includes(companyId) || logs.includes(manager.id), false, 'logs omit bound IDs');
+  assert.equal(/\b(?:detail|params|query)\b|insert into|Key \(/i.test(logs), false, 'logs omit database detail and query data');
+  assert.equal(calls.length, 1);
+  const [[, { correlationId }]] = calls;
+  assert.match(correlationId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+  assert.deepEqual(calls, [['Route error', { category: 'invitation_conflict', sqlState: '23505', correlationId }]]);
+  assert.deepEqual(await expectStatus(duplicate, 409), { error: 'Invitation conflict' });
+
   const otherManagerInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, otherManager.id), 201);
   const adminInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, null), 201);
   const ownManagerCreate = await expectStatus(await create(manager, `${randomUUID()}@tempo.test`), 201);
