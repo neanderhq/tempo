@@ -119,7 +119,7 @@ export async function requireTeamInCompany(db: Database, actor: Actor, teamId: s
   return team;
 }
 
-export function handleRouteError(error: unknown) {
+export function handleRouteError(error: unknown, { revealInvitationConflict = false } = {}) {
   if (error instanceof Response) return error;
   if (error instanceof ValidationError) return jsonError(error.message);
   // Drizzle wraps PostgreSQL errors in a query error.
@@ -144,7 +144,7 @@ export function handleRouteError(error: unknown) {
   }
   const category = pendingInvitationConflict ? 'invitation_conflict' : sqlState ? 'database_error' : 'unexpected_error';
   console.error('Route error', { category, sqlState, correlationId: randomUUID() });
-  if (pendingInvitationConflict) return jsonError('Invitation conflict', 409);
+  if (pendingInvitationConflict && revealInvitationConflict) return jsonError('Invitation conflict', 409);
   return jsonError('Unexpected server error', 500);
 }
 

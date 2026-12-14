@@ -4,7 +4,7 @@ import { auth } from '../../lib/auth';
 import { getDatabase } from '../../db';
 import { appOrigin, queueMail } from '../../lib/jobs';
 import { companyInvitations, members } from '../../db/schema';
-import { assertSameOrigin, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
+import { assertSameOrigin, handleRouteError, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 
 function hashToken(token: string) { return createHash('sha256').update(token).digest('hex'); }
 
@@ -60,21 +60,26 @@ export async function POST(request: Request) {
     const email = body.email.trim().toLowerCase();
     const token = randomBytes(32).toString('base64url');
     const acceptPath = `/invite/${token}`;
-    const invitation = await db.transaction(async (tx) => {
-      const [created] = await tx.insert(companyInvitations).values({ companyId: actor.companyId, email, role: body.role ?? 'member', managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null), teamId: body.teamId ?? null, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning({
-        id: companyInvitations.id,
-        email: companyInvitations.email,
-        role: companyInvitations.role,
-        managerId: companyInvitations.managerId,
-        teamId: companyInvitations.teamId,
-        status: companyInvitations.status,
-        expiresAt: companyInvitations.expiresAt,
-        acceptedAt: companyInvitations.acceptedAt,
-        createdAt: companyInvitations.createdAt,
+    try {
+      const invitation = await db.transaction(async (tx) => {
+        const [created] = await tx.insert(companyInvitations).values({ companyId: actor.companyId, email, role: body.role ?? 'member', managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null), teamId: body.teamId ?? null, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning({
+          id: companyInvitations.id,
+          email: companyInvitations.email,
+          role: companyInvitations.role,
+          managerId: companyInvitations.managerId,
+          teamId: companyInvitations.teamId,
+          status: companyInvitations.status,
+          expiresAt: companyInvitations.expiresAt,
+          acceptedAt: companyInvitations.acceptedAt,
+          createdAt: companyInvitations.createdAt,
+        });
+        await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}`, invitationId: created.id } });
+        return created;
       });
-      await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}`, invitationId: created.id } });
-      return created;
-    });
-    return jsonOk({ invitation, token, acceptPath }, 201);
+      return jsonOk({ invitation, token, acceptPath }, 201);
+    } catch (error) {
+      // The pending invitation constraint covers the whole company, while managers only see their own rows.
+      return handleRouteError(error, { revealInvitationConflict: actor.role === 'admin' });
+    }
   });
 }

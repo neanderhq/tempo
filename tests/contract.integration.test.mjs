@@ -601,18 +601,23 @@ test('invitation responses omit company and token hashes while managers only see
   const create = (actor, email, managerId) => call(invitationRoute.POST, actor, '/api/invitations', { body: { email, ...(managerId ? { managerId } : {}) } });
   const recipient = `${randomUUID()}@tempo.test`;
   const managerInvite = await expectStatus(await create(admin, recipient, manager.id), 201);
-  const log = t.mock.method(console, 'error', () => {});
-  const duplicate = await create(admin, recipient, manager.id).finally(() => log.mock.restore());
-  const calls = log.mock.calls.map(({ arguments: args }) => args);
-  const logs = inspect(calls, { depth: null });
-  assert.equal(logs.includes(recipient), false, 'logs omit the recipient');
-  assert.equal(logs.includes(companyId) || logs.includes(manager.id), false, 'logs omit bound IDs');
-  assert.equal(/\b(?:detail|params|query)\b|insert into|Key \(/i.test(logs), false, 'logs omit database detail and query data');
-  assert.equal(calls.length, 1);
-  const [[, { correlationId }]] = calls;
-  assert.match(correlationId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
-  assert.deepEqual(calls, [['Route error', { category: 'invitation_conflict', sqlState: '23505', correlationId }]]);
-  assert.deepEqual(await expectStatus(duplicate, 409), { error: 'Invitation conflict' });
+  for (const { actor, managerId, status, message } of [
+    { actor: admin, managerId: manager.id, status: 409, message: 'Invitation conflict' },
+    { actor: otherManager, status: 500, message: 'Unexpected server error' },
+  ]) {
+    const log = t.mock.method(console, 'error', () => {});
+    const duplicate = await create(actor, recipient, managerId).finally(() => log.mock.restore());
+    const calls = log.mock.calls.map(({ arguments: args }) => args);
+    const logs = inspect(calls, { depth: null });
+    assert.equal(logs.includes(recipient), false, 'logs omit the recipient');
+    assert.equal([companyId, manager.id, otherManager.id].some((id) => logs.includes(id)), false, 'logs omit bound IDs');
+    assert.equal(/\b(?:detail|params|query)\b|insert into|Key \(/i.test(logs), false, 'logs omit database detail and query data');
+    assert.equal(calls.length, 1);
+    const [[, { correlationId }]] = calls;
+    assert.match(correlationId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+    assert.deepEqual(calls, [['Route error', { category: 'invitation_conflict', sqlState: '23505', correlationId }]]);
+    assert.deepEqual(await expectStatus(duplicate, status), { error: message });
+  }
 
   const otherManagerInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, otherManager.id), 201);
   const adminInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, null), 201);
