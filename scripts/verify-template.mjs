@@ -101,13 +101,13 @@ async function main() {
     browser = await chromium.launch();
     const { session } = await json(await member.get('/api/me'));
     const deepLink = `${origin}/reports?source=email&campaign=weekly%20summary`;
-    async function verifyDeepLink(email, signInLink) {
+    async function verifyDeepLink(email, signInLink, signInPassword = password) {
       const page = await browser.newPage({ ignoreHTTPSErrors: true });
       try {
         await page.goto(deepLink);
         await page.getByRole('link', { name: signInLink, exact: true }).click();
         await page.getByLabel('Email').fill(email);
-        await page.getByLabel('Password').fill(password);
+        await page.getByLabel('Password').fill(signInPassword);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
         await page.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
         assert.equal(page.url(), deepLink, 'Member sign-in must return to the full workspace URL');
@@ -131,12 +131,20 @@ async function main() {
         [companyId, email, tokenHash],
       );
       const invitee = await client();
-      await json(await invitee.post('/api/auth/sign-up/email', { data: { name: 'Robin Vale', email, password, token } }));
+      for (const length of [11, 129]) {
+        const rejected = await invitee.post('/api/auth/sign-up/email', {
+          data: { name: 'Robin Vale', email, password: 'x'.repeat(length), token },
+        });
+        assert.equal(rejected.status(), 400);
+        assert.match(await rejected.text(), /Choose a password with 12 to 128 characters\./);
+      }
+      const invitePassword = randomBytes(6).toString('hex');
+      await json(await invitee.post('/api/auth/sign-up/email', { data: { name: 'Robin Vale', email, password: invitePassword, token } }));
       const { member: enrolled } = await json(await invitee.post('/api/invitations', { data: { action: 'accept', token } }), 201);
       assert.equal(enrolled.companyId, companyId);
       assert.equal(enrolled.role, 'member');
       assert.equal((await json(await anonymous.get('/api/setup/status'))).setupOpen, false);
-      await verifyDeepLink(email, 'Open sign in');
+      await verifyDeepLink(email, 'Open sign in', invitePassword);
     } finally {
       await db.query('DELETE FROM company_invitations WHERE company_id=$1', [companyId]);
       await db.query('DELETE FROM members WHERE company_id=$1', [companyId]);

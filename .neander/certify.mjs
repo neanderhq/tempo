@@ -84,9 +84,18 @@ while (!code && Date.now() < deadline) {
 }
 assert.ok(code, 'The verified publisher receives the staging sign-in link');
 await app('/api/me', { status: 401 });
-const claim = await app('/api/setup', { status: 201, method: 'POST', body: {
-  account: { name: 'Fictional Tempo administrator', email: inbox, password: `Tempo-${randomUUID()}` },
+const setup = {
   name: 'Fictional staging time team', timezone: 'UTC', code,
+};
+const account = { name: 'Fictional Tempo administrator', email: inbox };
+for (const length of [11, 129]) {
+  const rejected = await app('/api/setup', { status: 400, method: 'POST', body: {
+    ...setup, account: { ...account, password: 'x'.repeat(length) },
+  } });
+  assert.match(await rejected.text(), /Choose a password with 12 to 128 characters\./);
+}
+const claim = await app('/api/setup', { status: 201, method: 'POST', body: {
+  ...setup, account: { ...account, password: `Tempo-${randomUUID()}` },
 } });
 cookie = session(claim);
 const actor = await (await app('/api/me')).json();

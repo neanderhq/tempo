@@ -7,6 +7,7 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard, ErrorNote } from './app-shell';
 import { ApiError, apiRequest, errorMessage } from '../lib/client-api';
+import { isValidPassword, passwordMin, passwordRequirement } from '../lib/password-policy';
 
 type SetupStatus = { setupOpen: boolean };
 type SetupValues = { name: string; email: string; companyName: string; timezone: string; weekStart: string };
@@ -46,7 +47,7 @@ export default function SetupView() {
 
   async function submit(event: FormEvent) {
     event.preventDefault(); setError(''); setNotice('');
-    if (code && password.length < 12) { setError('Choose a password with at least 12 characters.'); return; }
+    if (code && !isValidPassword(password)) { setError(passwordRequirement); return; }
     if (code && password !== confirmPassword) { setError('The passwords do not match.'); return; }
     setBusy(true);
     try {
@@ -76,8 +77,9 @@ export default function SetupView() {
       <Label>Email<Input required type="email" autoComplete="email" value={values.email} onChange={(e) => change('email', e.target.value)} /></Label>
       {code && <>
       <Label>Full name<Input required autoComplete="name" value={values.name} onChange={(e) => change('name', e.target.value)} /></Label>
-      <Label>Password<Input required type="password" autoComplete="new-password" minLength={12} value={password} onChange={(e) => setPassword(e.target.value)} /><small className="muted">At least 12 characters.</small></Label>
-      <Label>Confirm password<Input required type="password" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></Label>
+      <Label>Password<Input required type="password" autoComplete="new-password" minLength={passwordMin} aria-describedby="setup-password-requirement" value={password} onChange={(e) => setPassword(e.target.value)} /></Label>
+      <small id="setup-password-requirement" className="muted">{passwordRequirement}</small>
+      <Label>Confirm password<Input required type="password" autoComplete="new-password" minLength={passwordMin} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></Label>
       <Label>Company name<Input required maxLength={120} autoComplete="organization" value={values.companyName} onChange={(e) => change('companyName', e.target.value)} /></Label>
       <Label>Timezone (IANA)<Input required value={values.timezone} onChange={(e) => change('timezone', e.target.value)} /></Label>
       <Label>Week starts on<select value={values.weekStart} onChange={(e) => change('weekStart', e.target.value)}><option value="1">Monday</option><option value="0">Sunday</option><option value="6">Saturday</option></select></Label>

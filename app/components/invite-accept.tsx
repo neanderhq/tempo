@@ -6,6 +6,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AuthCard, ErrorNote } from './app-shell';
 import { ApiError, apiRequest, companyStorageKey, errorMessage, sendJson } from '../lib/client-api';
+import { isValidPassword, passwordMin, passwordRequirement } from '../lib/password-policy';
 
 // The link in an invitation email. A signed-in person accepts it directly; anyone else creates an account
 // (or signs in) first, then accepts. Only Tempo's invitation and enrollment requests receive the token.
@@ -39,6 +40,7 @@ export default function InviteAccept({ token }: { token: string }) {
 
   async function createAccount(event: FormEvent) {
     event.preventDefault();
+    if (!isValidPassword(account.password)) { setError(passwordRequirement); return; }
     await run(async () => {
       await apiRequest('/api/auth/sign-up/email', { method: 'POST', body: JSON.stringify({ ...account, token }) });
       setStatus('signed-in');
@@ -54,7 +56,8 @@ export default function InviteAccept({ token }: { token: string }) {
     <form onSubmit={createAccount}>
       <label>Your name<Input required autoComplete="name" value={account.name} onChange={(event) => setAccount({ ...account, name: event.target.value })} /></label>
       <label>Email<Input required type="email" autoComplete="email" value={account.email} onChange={(event) => setAccount({ ...account, email: event.target.value })} /></label>
-      <label>Password<Input required type="password" minLength={12} autoComplete="new-password" value={account.password} onChange={(event) => setAccount({ ...account, password: event.target.value })} /></label>
+      <label>Password<Input required type="password" minLength={passwordMin} aria-describedby="invite-password-requirement" autoComplete="new-password" value={account.password} onChange={(event) => setAccount({ ...account, password: event.target.value })} /></label>
+      <small id="invite-password-requirement" className="muted">{passwordRequirement}</small>
       <Button className="start-button" disabled={busy}>{busy ? 'Creating account…' : 'Create account and join'}</Button>
     </form>
     <ErrorNote message={error} />

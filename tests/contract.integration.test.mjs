@@ -907,7 +907,12 @@ test('password reset HTTP request queues a public reset link and completes the r
   const token = landing.searchParams.get('token');
   assert.ok(token);
 
-  const nextPassword = `New-${randomUUID()}-password`;
+  for (const length of [11, 129]) {
+    const rejected = await request('/api/auth/reset-password', { token, newPassword: 'x'.repeat(length) });
+    assert.equal(rejected.status, 400);
+    assert.match(await rejected.text(), /Choose a password with 12 to 128 characters\./);
+  }
+  const nextPassword = randomUUID().repeat(4).slice(0, 128);
   const changed = await request('/api/auth/reset-password', { token, newPassword: nextPassword });
   assert.equal(changed.status, 200, await changed.clone().text());
   await assert.rejects(auth.api.resetPassword({ body: { token, newPassword: `Replay-${randomUUID()}-password` } }));

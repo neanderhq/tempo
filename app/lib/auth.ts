@@ -6,11 +6,10 @@ import { authAccount, authSession, authUser, authVerification, auditEvents, comp
 import { authSecret } from './auth-secret';
 import { authenticateIdentity, enrollIdentity, managedAuth, managedUser } from './identity';
 import { appOrigin, queueMail } from './jobs';
+import { isValidPassword, passwordMax, passwordRequirement } from './password-policy';
 
 const sessionLifetime = 7 * 24 * 60 * 60;
 const sessionCookie = 'tempo.session_token';
-const passwordMin = 12;
-const passwordMax = 128;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const invalidCredentials = () => new Response('That email and password do not match an account.', { status: 401 });
 const invalidReset = () => new Response('This password reset link is invalid, expired, or already used.', { status: 400 });
@@ -24,8 +23,8 @@ export function accountAddress(value: unknown) {
 }
 
 export function requirePassword(value: unknown) {
-  if (typeof value !== 'string' || value.length < passwordMin || value.length > passwordMax) {
-    throw new Response('Choose a password with 12 to 128 characters.', { status: 400 });
+  if (!isValidPassword(value)) {
+    throw new Response(passwordRequirement, { status: 400 });
   }
   return value;
 }
