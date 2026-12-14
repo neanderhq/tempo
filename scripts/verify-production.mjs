@@ -27,6 +27,7 @@ async function verifyPasswordForms(page) {
       await route.fulfill({ status: 400, json: { error: `Received test password of length ${password.length}.` } });
     });
     await page.goto(origin + path, { waitUntil: 'networkidle' });
+    const alert = page.locator('.auth-card').getByRole('alert');
     for (const [label, value] of Object.entries(fields)) await page.getByLabel(label, { exact: true }).fill(value);
     const passwords = page.locator('input[autocomplete="new-password"]');
     const first = passwords.first();
@@ -38,14 +39,14 @@ async function verifyPasswordForms(page) {
 
     for (const input of await passwords.all()) await input.fill('x'.repeat(129));
     await button.click();
-    await expect(page.getByRole('alert')).toHaveText(requirement);
+    await expect(alert).toHaveText(requirement);
     await expect(first).toHaveValue('x'.repeat(129));
 
     const accepted = ['x'.repeat(12), 'x'.repeat(128)];
     for (const password of accepted) {
       for (const input of await passwords.all()) await input.fill(password);
       await button.click();
-      await expect(page.getByRole('alert')).toContainText(`Received test password of length ${password.length}.`);
+      await expect(alert).toContainText(`Received test password of length ${password.length}.`);
     }
     assert.deepEqual(submitted, accepted, path);
   }
