@@ -3,6 +3,7 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import './globals.css';
 import './style.css';
+import "./family-controls.css";
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 

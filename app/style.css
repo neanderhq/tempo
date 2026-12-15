@@ -175,7 +175,7 @@ nav { display: grid; gap: 4px; }
 .day-label { display: block; color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500; }
 .day-column strong { display: block; margin: 12px 0 0; font-size: 1rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .day-bar, .progress-track { overflow: hidden; height: 8px; background: color-mix(in oklab, var(--primary) 20%, transparent); border-radius: 999px; }
-.day-bar i, .progress-track i { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
+.day-bar i, .progress-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(#3376b7, #1769b0 55%, #2069aa); }
 .entry-list { display: grid; }
 .entry-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); font-size: 0.875rem; }
 .project-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--primary); }
@@ -200,8 +200,8 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 .jobs-toolbar select { margin-left: 8px; }
 .job-row { flex-wrap: wrap; }
 .job-status { display: inline-flex; align-items: center; padding: 2px 8px; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); font-size: 0.75rem; font-weight: 500; white-space: nowrap; color: var(--foreground); background: transparent; }
-.job-status.good { color: var(--primary-foreground); background: var(--primary); border-color: transparent; }
-.job-status.bad { color: var(--destructive-foreground); background: var(--destructive); border-color: transparent; }
+.job-status.good { color: #166534; background: #dcfce7; border-color: transparent; }
+.job-status.bad { color: #991b1b; background: #fee2e2; border-color: transparent; }
 .job-status.quiet { color: var(--secondary-foreground); background: var(--secondary); border-color: transparent; }
 .job-history summary { margin-top: 4px; color: var(--muted-foreground); font-size: 0.75rem; cursor: pointer; }
 .job-history small { overflow-wrap: anywhere; }
@@ -213,9 +213,9 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 
 /* Review tabs, filters, forms, tables */
 .scroll-x { position: relative; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 8px; }
-.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.tab { flex: 0 0 auto; color: var(--foreground); background: var(--background); border-color: var(--border); }
-.tab.active { color: var(--primary-foreground); background: var(--primary); border-color: var(--primary); }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; width: fit-content; max-width: 100%; background: var(--muted); border-radius: 10px; margin-bottom: 16px; }
+.tab { flex: 0 0 auto; color: var(--muted-foreground); background: transparent; border-color: transparent; box-shadow: none; }
+.tab.active { color: var(--foreground); background: var(--background); border-color: transparent; box-shadow: 0 1px 3px #0002; }
 .tab .count { margin-left: 4px; font-variant-numeric: tabular-nums; }
 .filter-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
 .form-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); align-items: end; margin-top: 16px; }

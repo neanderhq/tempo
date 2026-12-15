@@ -1,5 +1,8 @@
 'use client';
 
+import { Sidebar, Drawer } from "@/components/family-sidebar";
+import { Account, AccountAction } from "@/components/family-account";
+import { Timer as ProductIcon } from "lucide-react";
 import { Card } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
@@ -16,12 +19,12 @@ type Page = 'timesheet' | 'review' | 'reports' | 'settings' | 'invitations' | 'i
 
 export const canReview = (viewer: Viewer) => viewer.member.role !== 'member' || viewer.company.fallbackApproverId === viewer.member.id;
 
-function Brand() {
-  return <div className="brand"><span className="brand-mark">T</span><span>Tempo</span></div>;
+export function Brand({ auth = false }: { auth?: boolean }) {
+  return <div className="brand"><span className="brand-mark" data-ui="brand-mark" data-auth={auth ? "" : undefined} aria-hidden="true"><ProductIcon /></span><span data-ui="brand-name">Tempo</span></div>;
 }
 
 export function AuthCard({ children }: { children: ReactNode }) {
-  return <main className="auth-shell"><div className="auth-column"><Brand /><Card className="auth-card">{children}</Card><p className="auth-footer">Your team&apos;s time, in rhythm.</p></div></main>;
+  return <main className="auth-shell"><div className="auth-column"><Brand auth /><Card className="auth-card">{children}</Card><p className="auth-footer">Your team&apos;s time, in rhythm.</p></div></main>;
 }
 
 export function ErrorNote({ message }: { message: string }) {
@@ -109,17 +112,24 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
   if (status === 'choose') return <AuthCard><h1>Choose a company</h1><p className="muted">You belong to more than one Tempo company.</p><div className="choice-list">{memberships.map((row) => <button key={row.company.id} className="outline-button" onClick={() => chooseCompany(row.company.id)}>{row.company.name} <small>({row.membership.role})</small></button>)}</div></AuthCard>;
   if (status === 'error' || !viewer) return <AuthCard><h1>Tempo could not load</h1><ErrorNote message={error} /><button className="start-button" onClick={() => void load()}>Retry</button></AuthCard>;
 
+  const brand = <Brand />;
+  const destinations = <nav aria-label="Main">{pages.filter((item) => item.show(viewer)).map((item) => <Link key={item.id} className={`nav-link${item.id === page ? ' active' : ''}`} href={item.href} aria-current={item.id === page ? 'page' : undefined} title={item.label}><item.icon aria-hidden="true" /><span className="nav-label">{item.label}</span></Link>)}</nav>;
   return (
     <div className="tempo-shell">
-      <aside className="sidebar">
-        <Brand />
-        <nav aria-label="Main">{pages.filter((item) => item.show(viewer)).map((item) => <Link key={item.id} className={`nav-link${item.id === page ? ' active' : ''}`} href={item.href} aria-current={item.id === page ? 'page' : undefined} title={item.label}><item.icon aria-hidden="true" /><span className="nav-label">{item.label}</span></Link>)}</nav>
-        <div className="sidebar-foot"><div><strong>{viewer.session.user.name}</strong><small>{viewer.member.role} · {viewer.company.name}</small>{memberships.length > 1 && <button className="text-button" onClick={switchCompany}>Switch company</button>}</div><button className="avatar" title="Sign out" aria-label="Sign out" data-initials={viewer.session.user.name?.slice(0, 2).toUpperCase()} onClick={() => void signOut()} /></div>
-      </aside>
-      <main className="workspace">
+      <Sidebar brand={brand}>{destinations}</Sidebar>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <header data-ui="shell-header">
+          <Drawer brand={brand}>{destinations}</Drawer>
+          <nav aria-label="Breadcrumb"><Link href="/">Tempo</Link> / <span aria-current="page">{title}</span></nav>
+          <Account name={viewer.session.user.name} detail={`${viewer.member.role} · ${viewer.company.name}`}>
+            {memberships.length > 1 && <AccountAction onSelect={() => switchCompany()}>Switch company</AccountAction>}
+            <AccountAction onSelect={() => void signOut()}>Sign out</AccountAction>
+          </Account>
+        </header>
+        <main className="workspace">
         <header className="topbar"><div><p className="eyebrow">{eyebrow ?? viewer.company.name}</p><h1 ref={heading} tabIndex={-1}>{title}</h1>{subtitle && <p className="muted">{subtitle}</p>}</div>{actions && <div className="top-actions">{actions}</div>}</header>
         {children(viewer)}
-      </main>
+      </main></div>
     </div>
   );
 }
