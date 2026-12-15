@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { auth } from '../app/lib/auth.ts';
-import { pool, trackCompany, trackUser } from './support/fixtures.mjs';
+import { db, pool, trackCompany, trackUser } from './support/fixtures.mjs';
 import { GET as status } from '../app/api/setup/status/route.ts';
 import { POST as setup } from '../app/api/setup/route.ts';
 import { startPublisherFixture, findPublisherLink } from '../scripts/identity-fixture.mjs';
@@ -84,10 +84,21 @@ test('the verified first publisher can establish one administrator and sign back
   }
   assert.equal((await postSetup({...payload,account:{...payload.account,email:'other@tempo.test'}})).status,403);
 
+  let passwordUpdates = 0;
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const pathname = new URL(url instanceof Request ? url.url : url).pathname;
+    if (pathname === '/identitytoolkit.googleapis.com/v1/accounts:update') passwordUpdates++;
+    return fetch(url, options);
+  });
   const update = pauseIdentityRequest(t, 'update');
   const winner = postSetup(payload);
   let first;
   let competitor;
+  const { promise: lateReady, resolve: markLateReady } = Promise.withResolvers();
+  const { promise: winnerFinished, resolve: releaseLateClaim } = Promise.withResolvers();
+  let lateClaim;
+  let lateResponse;
   try {
     await update.waitFor(winner);
     assert.equal((await postSetup({action:'send-link',email})).status,200);
@@ -98,10 +109,32 @@ test('the verified first publisher can establish one administrator and sign back
     assert.ok(conflict, 'the competing claim returns while the winning password update is paused');
     assert.equal(conflict.status, 409);
     assert.match((await conflict.json()).error, /setup is in progress/);
+
+    assert.equal((await postSetup({action:'send-link',email})).status,200);
+    const { oobCode: lateCode } = await findPublisherLink(email, process.env);
+    assert.notEqual(lateCode, secondCode);
+    // Let the overlapping claim finish verification, then pause before it takes the lock.
+    const transaction = db.transaction.bind(db);
+    const pause = t.mock.method(db, 'transaction', async (...args) => {
+      pause.mock.restore();
+      markLateReady();
+      await winnerFinished;
+      return transaction(...args);
+    });
+    lateClaim = postSetup({...payload,code:lateCode});
+    await Promise.race([lateReady, lateClaim.then((response) => {
+      assert.fail(`Setup returned ${response.status} before opening the overlapping transaction`);
+    })]);
   } finally {
     update.resume();
-    first = await winner;
-    for (const response of [first, await competitor]) {
+    try {
+      first = await winner;
+    } finally {
+      // The route resolves after its transaction commits and releases the lock.
+      releaseLateClaim();
+    }
+    lateResponse = await lateClaim;
+    for (const response of [first, await competitor, lateResponse]) {
       if (response?.status !== 201) continue;
       const { company, member } = await response.clone().json();
       trackCompany(company.id);
@@ -110,6 +143,9 @@ test('the verified first publisher can establish one administrator and sign back
     }
   }
   assert.equal(first.status, 201);
+  assert.equal(lateResponse.status, 409);
+  assert.deepEqual(await lateResponse.json(), { error: 'Tempo is already set up.' });
+  assert.equal(passwordUpdates, 1);
   assert.match(first.headers.get('set-cookie'),/^tempo\.session_token=/);
   const result=await first.json();
   const {response:{user}}=await auth.api.signInEmail({body:{email,password}});
