@@ -142,9 +142,13 @@ try {
   const companyId = (await pool.query("INSERT INTO companies (name, timezone, week_start) VALUES ('Tempo UI Check', 'UTC', 1) RETURNING id")).rows[0].id;
   for (const person of Object.values(people)) {
     const token = randomBytes(32).toString('base64url');
+    const proof = randomBytes(32).toString('base64url');
     const hash = createHash('sha256').update(token).digest('hex');
-    await pool.query("INSERT INTO company_invitations (company_id,email,role,token_hash,expires_at) VALUES ($1,$2,$3,$4,now()+interval '1 day')", [companyId, person.email, person.role, hash]);
-    const response = await fetch(`${origin}/api/auth/sign-up/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ name: person.name, email: person.email, password, token }) });
+    const { rows: [invitation] } = await pool.query("INSERT INTO company_invitations (company_id,email,role,token_hash,expires_at) VALUES ($1,$2,$3,$4,now()+interval '1 day') RETURNING id, expires_at", [companyId, person.email, person.role, hash]);
+    await pool.query('INSERT INTO verification (id, identifier, value, expires_at) VALUES ($1,$2,$3,$4)', [
+      `tempo-invite:${invitation.id}`, 'tempo-invite:' + createHash('sha256').update(proof).digest('hex'), invitation.id, invitation.expires_at,
+    ]);
+    const response = await fetch(`${origin}/api/auth/sign-up/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ name: person.name, email: person.email, password, token, proof }) });
     assert.equal(response.status, 200, await response.clone().text());
     person.userId = (await response.json()).user.id;
   }
@@ -336,13 +340,13 @@ try {
     assert.equal(download.suggestedFilename(), filename);
   }
 
-  const invitee = { name: 'UI Invitee', email: `ui-invitee-${randomUUID().slice(0, 8)}@tempo.test` };
+  const inviteeEmail = `ui-invitee-${randomUUID().slice(0, 8)}@tempo.test`;
   await visit(g, '/invitations', 'Invitations');
-  await g.getByLabel('Email').fill(invitee.email);
+  await g.getByLabel('Email').fill(inviteeEmail);
   await g.getByRole('button', { name: 'Send invitation' }).click();
   const link = await g.getByLabel('Invitation link').inputValue();
   assert.match(link, new RegExp(`^${origin}/invite/`));
-  await g.locator('.entry-row', { hasText: invitee.email }).waitFor();
+  await g.locator('.entry-row', { hasText: inviteeEmail }).waitFor();
   await assertFits(g, 'manager invitation at 375px');
 
   const guest = await browser.newContext({ viewport: phone, timezoneId: 'UTC' });
@@ -350,12 +354,9 @@ try {
   join.on('pageerror', (error) => pageErrors.push(`invitee: ${error.message}`));
   await join.goto(link);
   assert.equal(await join.title(), 'Accept invitation · Tempo');
-  await join.getByLabel('Your name').fill(invitee.name);
-  await join.getByLabel('Email').fill(invitee.email);
-  await join.getByLabel('Password').fill(password);
-  await assertFits(join, 'invitation acceptance at 375px');
-  await join.getByRole('button', { name: 'Create account and join' }).click();
-  await join.locator('.topbar h1', { hasText: 'Weekly timesheet' }).waitFor();
+  await join.getByText('Open the link sent to your invited email address to create an account.').waitFor();
+  assert.equal(await join.getByRole('button', { name: 'Create account and join' }).count(), 0);
+  await assertFits(join, 'shared invitation at 375px');
   await guest.close();
 
   // Admin at 375 px: demoting the only admin is refused (409) and the unsaved choice stays selected.

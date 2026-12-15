@@ -5,7 +5,7 @@ import { AppShell, ErrorNote, Role, Viewer } from './app-shell';
 import { apiRequest, errorMessage, sendJson } from '../lib/client-api';
 import { Person, loadPeople, personName } from './settings-view';
 
-type Invitation = { id: string; email: string; role: Role; status: string; expiresAt: string; createdAt: string };
+type Invitation = { id: string; email: string; role: Role; status: string; expiresAt: string; createdAt: string; canReplace: boolean };
 
 export default function InvitationsView() {
   return <AppShell page="invitations" title="Invitations" subtitle="Invite people to this Tempo company. Links expire after 7 days.">{(viewer) => <Invitations viewer={viewer} />}</AppShell>;
@@ -41,6 +41,16 @@ function Invitations({ viewer }: { viewer: Viewer }) {
     finally { setBusy(false); }
   }
 
+  async function replaceInvitation(invitationId: string) {
+    setBusy(true); setError(''); setLink('');
+    try {
+      const result = await sendJson<{ acceptPath: string }>('/api/invitations', 'POST', { action: 'replace', invitationId });
+      setLink(`${window.location.origin}${result.acceptPath}`);
+      await load();
+    } catch (caught) { setError(errorMessage(caught, 'Could not replace the invitation.')); }
+    finally { setBusy(false); }
+  }
+
   return <>
     <ErrorNote message={error} />
     <section className="panel">
@@ -50,10 +60,14 @@ function Invitations({ viewer }: { viewer: Viewer }) {
         {admin && <label>Manager<select aria-label="Manager" value={draft.managerId} onChange={(event) => setDraft({ ...draft, managerId: event.target.value })}><option value="">None</option>{people.filter((person) => person.active && person.role !== 'member').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}
         <button className="outline-button" disabled={busy}>{busy ? 'Sending…' : 'Send invitation'}</button>
       </form>
-      {link && <div className="auth-message" role="status"><p>Invitation created. An email is queued if email delivery is configured; you can also share this link directly:</p><input className="copy-field" readOnly value={link} aria-label="Invitation link" onFocus={(event) => event.target.select()} /></div>}
+      {link && <div className="auth-message" role="status"><p>Invitation created. New users need the link sent to their invited email address. You can share this link with someone who already has an account.</p><input className="copy-field" readOnly value={link} aria-label="Invitation link" onFocus={(event) => event.target.select()} /></div>}
     </section>
     <section className="panel"><h2>Sent invitations</h2>
-      <div className="entry-list">{items.map((item) => <div className="entry-row" key={item.id}><div className="entry-main"><strong>{item.email}</strong><small>{item.role} · expires {new Date(item.expiresAt).toLocaleDateString()}</small></div><span className={`job-status ${item.status === 'accepted' ? 'good' : new Date(item.expiresAt) < new Date() ? 'quiet' : ''}`}>{item.status === 'pending' && new Date(item.expiresAt) < new Date() ? 'expired' : item.status}</span></div>)}</div>
+      <div className="entry-list">{items.map((item) => <div className="entry-row" key={item.id}>
+        <div className="entry-main"><strong>{item.email}</strong><small>{item.role} · expires {new Date(item.expiresAt).toLocaleDateString()}</small></div>
+        <span className={`job-status ${item.status === 'accepted' ? 'good' : new Date(item.expiresAt) < new Date() ? 'quiet' : ''}`}>{item.status === 'pending' && new Date(item.expiresAt) < new Date() ? 'expired' : item.status}</span>
+        {item.canReplace && <button className="quiet-button" disabled={busy} onClick={() => replaceInvitation(item.id)}>Send replacement</button>}
+      </div>)}</div>
       {!items.length && <p className="muted">No invitations yet.</p>}
     </section>
   </>;

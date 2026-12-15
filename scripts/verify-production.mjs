@@ -15,7 +15,7 @@ async function verifyPasswordForms(page) {
   await page.route('**/api/auth/get-session', route => route.fulfill({ contentType: 'application/json', body: 'null' }));
   const requirement = 'Choose a password with 12 to 128 characters.';
   for (const { path, endpoint, submit, fields } of [
-    { path: '/invite/fixture', endpoint: '/api/auth/sign-up/email', submit: 'Create account and join', fields: { 'Your name': 'Test Invitee', Email: 'invitee@tempo.test' } },
+    { path: '/invite/fixture#proof=fixture', endpoint: '/api/auth/sign-up/email', submit: 'Create account and join', fields: { 'Your name': 'Test Invitee', Email: 'invitee@tempo.test' } },
     { path: '/setup?oobCode=fixture', endpoint: '/api/setup', submit: 'Create company', fields: { Email: 'admin@tempo.test', 'Full name': 'Test Admin', 'Company name': 'Test Company' } },
     { path: '/reset-password?token=fixture', endpoint: '/api/auth/reset-password', submit: 'Save new password', fields: {} },
   ]) {

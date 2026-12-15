@@ -1,31 +1,50 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, notExists, sql } from 'drizzle-orm';
 import { auth } from '../../lib/auth';
-import { getDatabase } from '../../db';
+import { getDatabase, type Database } from '../../db';
 import { appOrigin, queueMail } from '../../lib/jobs';
-import { companyInvitations, members } from '../../db/schema';
-import { assertSameOrigin, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
+import { authVerification, companyInvitations, members } from '../../db/schema';
+import { assertSameOrigin, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute, type Actor } from '../../lib/api';
 
 function hashToken(token: string) { return createHash('sha256').update(token).digest('hex'); }
+
+const invitationFields = {
+  id: companyInvitations.id,
+  email: companyInvitations.email,
+  role: companyInvitations.role,
+  managerId: companyInvitations.managerId,
+  teamId: companyInvitations.teamId,
+  status: companyInvitations.status,
+  expiresAt: companyInvitations.expiresAt,
+  acceptedAt: companyInvitations.acceptedAt,
+  createdAt: companyInvitations.createdAt,
+};
+
+function invitationScope(actor: Actor) {
+  return and(
+    eq(companyInvitations.companyId, actor.companyId),
+    actor.role === 'manager' ? eq(companyInvitations.managerId, actor.memberId) : undefined,
+  );
+}
+
+function canReplace(db: Pick<Database, 'select'>, actor: Actor) {
+  const verification = db.select({ id: authVerification.id }).from(authVerification)
+    .where(eq(authVerification.id, sql`'tempo-invite:' || ${companyInvitations.id}`));
+  return sql<boolean>`(${and(
+    eq(companyInvitations.status, 'pending'),
+    actor.role === 'manager' ? eq(companyInvitations.role, 'member') : undefined,
+    notExists(verification),
+  )})`;
+}
 
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
     requireRole(actor, ['admin', 'manager']);
     const invitations = await db.select({
-      id: companyInvitations.id,
-      email: companyInvitations.email,
-      role: companyInvitations.role,
-      managerId: companyInvitations.managerId,
-      teamId: companyInvitations.teamId,
-      status: companyInvitations.status,
-      expiresAt: companyInvitations.expiresAt,
-      acceptedAt: companyInvitations.acceptedAt,
-      createdAt: companyInvitations.createdAt,
-    }).from(companyInvitations).where(and(
-      eq(companyInvitations.companyId, actor.companyId),
-      actor.role === 'manager' ? eq(companyInvitations.managerId, actor.memberId) : undefined,
-    ));
+      ...invitationFields,
+      canReplace: canReplace(db, actor),
+    }).from(companyInvitations).where(invitationScope(actor));
     return jsonOk(invitations);
   });
 }
@@ -33,7 +52,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return runRoute(async () => {
     assertSameOrigin(request);
-    const body = await readJson<{ action?: 'create' | 'accept'; token?: string; email?: string; role?: 'admin' | 'manager' | 'member'; managerId?: string | null; teamId?: string | null }>(request);
+    const body = await readJson<{ action?: 'create' | 'accept' | 'replace'; invitationId?: string; token?: string; email?: string; role?: 'admin' | 'manager' | 'member'; managerId?: string | null; teamId?: string | null }>(request);
     if (body.action === 'accept') {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session || !body.token) return jsonError('Sign in and invitation token are required.', 401);
@@ -50,31 +69,46 @@ export async function POST(request: Request) {
           managerId: invitation.managerId, teamId: invitation.teamId, invitedAt: new Date(),
         }).onConflictDoNothing().returning();
         await tx.update(companyInvitations).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(companyInvitations.id, invitation.id));
+        await tx.delete(authVerification).where(eq(authVerification.id, `tempo-invite:${invitation.id}`));
         return jsonOk({ member }, 201);
       });
     }
     const { db, actor } = await requireActor(request);
     requireRole(actor, ['admin', 'manager']);
-    if (!body.email?.includes('@')) return jsonError('A valid invitation email is required.');
-    if (actor.role === 'manager' && body.role && body.role !== 'member') return jsonError('Managers may only invite members.', 403);
-    const email = body.email.trim().toLowerCase();
-    const token = randomBytes(32).toString('base64url');
-    const acceptPath = `/invite/${token}`;
-    const invitation = await db.transaction(async (tx) => {
-      const [created] = await tx.insert(companyInvitations).values({ companyId: actor.companyId, email, role: body.role ?? 'member', managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null), teamId: body.teamId ?? null, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning({
-        id: companyInvitations.id,
-        email: companyInvitations.email,
-        role: companyInvitations.role,
-        managerId: companyInvitations.managerId,
-        teamId: companyInvitations.teamId,
-        status: companyInvitations.status,
-        expiresAt: companyInvitations.expiresAt,
-        acceptedAt: companyInvitations.acceptedAt,
-        createdAt: companyInvitations.createdAt,
+    const replacing = body.action === 'replace';
+    const replacementId = replacing && typeof body.invitationId === 'string' ? body.invitationId : '';
+    if (replacing && !replacementId) return jsonError('Invitation id is required.');
+    if (!replacing && !body.email?.includes('@')) return jsonError('A valid invitation email is required.');
+    if (!replacing && actor.role === 'manager' && body.role && body.role !== 'member') return jsonError('Managers may only invite members.', 403);
+    return db.transaction(async (tx) => {
+      let previous: typeof companyInvitations.$inferSelect | undefined;
+      if (replacementId) {
+        [previous] = await tx.select().from(companyInvitations)
+          .where(and(eq(companyInvitations.id, replacementId), invitationScope(actor))).for('update');
+        if (!previous) return jsonError('Invitation not found.', 404);
+        const [revoked] = await tx.update(companyInvitations).set({ status: 'revoked' })
+          .where(and(eq(companyInvitations.id, previous.id), canReplace(tx, actor))).returning({ id: companyInvitations.id });
+        if (!revoked) return jsonError('This invitation cannot be replaced.', 409);
+      }
+      const token = randomBytes(32).toString('base64url');
+      const proof = randomBytes(32).toString('base64url');
+      const acceptPath = `/invite/${token}`;
+      const { email, role, managerId, teamId } = previous ?? {
+        email: body.email!.trim().toLowerCase(),
+        role: body.role ?? 'member',
+        managerId: body.managerId ?? (actor.role === 'manager' ? actor.memberId : null),
+        teamId: body.teamId ?? null,
+      };
+      const [created] = await tx.insert(companyInvitations).values({
+        companyId: actor.companyId, email, role, managerId, teamId,
+        tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000),
+      }).returning(invitationFields);
+      await tx.insert(authVerification).values({
+        id: `tempo-invite:${created.id}`, identifier: 'tempo-invite:' + hashToken(proof),
+        value: created.id, expiresAt: created.expiresAt,
       });
-      await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}`, invitationId: created.id } });
-      return created;
+      await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}#proof=${proof}`, invitationId: created.id } });
+      return jsonOk({ invitation: created, token, acceptPath }, 201);
     });
-    return jsonOk({ invitation, token, acceptPath }, 201);
   });
 }

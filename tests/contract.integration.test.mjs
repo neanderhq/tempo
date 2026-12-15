@@ -591,6 +591,127 @@ test('clients and projects can be restored after archiving while their existing 
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND project_id=$2 AND deleted_at IS NULL', [companyId, target.id]), 1);
 });
 
+test('manager invitations require mailbox proof for enrollment and the invited session for acceptance', async () => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const email = `${randomUUID()}@tempo.test`;
+  const create = (actor) => call(invitationRoute.POST, actor, '/api/invitations', { body: { email } });
+  const created = await expectStatus(await create(manager), 201);
+  const { token, invitation } = created;
+  const { rows: [job] } = await pool.query('SELECT payload FROM delivery_jobs WHERE event_key=$1', [`invitation:${invitation.id}`]);
+  const mail = unseal(job.payload);
+  const proof = new URLSearchParams(new URL(mail.link).hash.slice(1)).get('proof');
+  assert.equal(mail.to, email);
+  assert.match(proof, /^[A-Za-z0-9_-]{43}$/);
+  assert.ok(!JSON.stringify(created).includes(proof));
+
+  const guest = { cookie: '', companyId };
+  const enroll = (proof) => call(authHttp.POST, guest, '/api/auth/sign-up/email', {
+    body: { name: 'Invited teammate', email, password: randomUUID(), token, proof },
+  });
+  const accept = (actor, token) => call(invitationRoute.POST, actor, '/api/invitations', { body: { action: 'accept', token } });
+  for (const credential of [undefined, token]) {
+    const denied = await enroll(credential);
+    await expectStatus(denied, 403);
+    assert.equal(denied.headers.get('set-cookie'), null);
+  }
+  await expectStatus(await accept(guest, token), 401);
+  await expectStatus(await accept(manager, token), 403);
+  assert.equal(await count('SELECT count(*)::int AS n FROM "user" WHERE email=$1', [email]), 0);
+  assert.equal(await count('SELECT count(*)::int AS n FROM members WHERE company_id=$1', [companyId]), 1);
+
+  const enrolled = await enroll(proof);
+  const { user } = await expectStatus(enrolled, 200);
+  trackUser(user.id);
+  const recipient = { ...guest, cookie: enrolled.headers.get('set-cookie').split(';')[0] };
+  const replay = await enroll(proof);
+  await expectStatus(replay, 403);
+  assert.equal(replay.headers.get('set-cookie'), null);
+  const { member } = await expectStatus(await accept(recipient, token), 201);
+  assert.deepEqual([member.companyId, member.userId, member.role, member.managerId], [companyId, user.id, 'member', manager.id]);
+  await expectStatus(await accept(recipient, token), 410);
+
+  const otherCompany = await company();
+  const otherManager = await person(otherCompany, 'manager');
+  const shared = await expectStatus(await create(otherManager), 201);
+  const existing = await expectStatus(await accept(recipient, shared.token), 201);
+  assert.deepEqual([existing.member.companyId, existing.member.userId, existing.member.role], [otherCompany, user.id, 'member']);
+});
+
+test('a manager can replace a legacy pending invitation once without changing its assignment', async () => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const otherManager = await person(companyId, 'manager');
+  const foreignAdmin = await person(await company(), 'admin');
+  const teamId = await team(companyId, 'Design');
+  const email = `${randomUUID()}@tempo.test`;
+  const oldToken = createHash('sha256').update(randomUUID()).digest('base64url');
+  const { rows: [{ id }] } = await pool.query(
+    `INSERT INTO company_invitations (company_id, email, role, manager_id, team_id, token_hash, expires_at)
+     VALUES ($1, $2, 'member', $3, $4, $5, now() + interval '1 day') RETURNING id`,
+    [companyId, email, manager.id, teamId, createHash('sha256').update(oldToken).digest('hex')],
+  );
+  const list = () => call(invitationRoute.GET, manager, '/api/invitations', { method: 'GET' });
+  const replace = (actor, invitationId = id) => call(invitationRoute.POST, actor, '/api/invitations', {
+    body: { action: 'replace', invitationId, email: otherManager.email, role: 'admin', managerId: otherManager.id, teamId: null },
+  });
+  assert.equal((await expectStatus(await list(), 200)).find(item => item.id === id).canReplace, true);
+  await expectStatus(await replace(otherManager), 404);
+  await expectStatus(await replace(foreignAdmin), 404);
+  const results = await Promise.all([replace(manager), replace(manager)]);
+  assert.deepEqual(results.map(response => response.status).sort(), [201, 409]);
+  const created = await expectStatus(results.find(response => response.status === 201), 201);
+  const { invitation, token } = created;
+  assert.notEqual(invitation.id, id);
+  assert.notEqual(token, oldToken);
+  assert.deepEqual([invitation.email, invitation.role, invitation.managerId, invitation.teamId], [email, 'member', manager.id, teamId]);
+  const invitations = await expectStatus(await list(), 200);
+  assert.equal(invitations.find(item => item.id === id).status, 'revoked');
+  assert.equal(invitations.find(item => item.id === invitation.id).canReplace, false);
+  await expectStatus(await replace(manager, invitation.id), 409);
+  const { rows: [job] } = await pool.query('SELECT company_id, payload FROM delivery_jobs WHERE event_key=$1', [`invitation:${invitation.id}`]);
+  const mail = unseal(job.payload);
+  const mailLink = new URL(mail.link);
+  const proof = new URLSearchParams(mailLink.hash.slice(1)).get('proof');
+  assert.equal(job.company_id, companyId);
+  assert.equal(mail.to, email);
+  assert.equal(mailLink.pathname, created.acceptPath);
+  assert.match(proof, /^[A-Za-z0-9_-]{43}$/);
+  assert.ok(!JSON.stringify(created).includes(proof));
+
+  const guest = { cookie: '', companyId };
+  const enroll = (token, proof) => call(authHttp.POST, guest, '/api/auth/sign-up/email', {
+    body: { name: 'Legacy invitee', email, password: randomUUID(), token, proof },
+  });
+  const oldLink = await enroll(oldToken);
+  await expectStatus(oldLink, 403);
+  assert.equal(oldLink.headers.get('set-cookie'), null);
+  const enrolled = await enroll(token, proof);
+  const { user } = await expectStatus(enrolled, 200);
+  trackUser(user.id);
+  await expectStatus(await replace(manager, invitation.id), 409);
+  const replay = await enroll(token, proof);
+  await expectStatus(replay, 403);
+  assert.equal(replay.headers.get('set-cookie'), null);
+  const recipient = { ...guest, cookie: enrolled.headers.get('set-cookie').split(';')[0] };
+  const accept = (token) => call(invitationRoute.POST, recipient, '/api/invitations', { body: { action: 'accept', token } });
+  await expectStatus(await accept(oldToken), 410);
+  const { member } = await expectStatus(await accept(token), 201);
+  assert.deepEqual([member.companyId, member.userId, member.role, member.managerId, member.teamId], [companyId, user.id, 'member', manager.id, teamId]);
+  await expectStatus(await accept(token), 410);
+
+  // A signed-in recipient can still use an unchanged legacy link to join another workspace.
+  const existingCompany = await company();
+  const existingToken = createHash('sha256').update(randomUUID()).digest('base64url');
+  await pool.query(
+    `INSERT INTO company_invitations (company_id, email, role, token_hash, expires_at)
+     VALUES ($1, $2, 'member', $3, now() + interval '1 day')`,
+    [existingCompany, email, createHash('sha256').update(existingToken).digest('hex')],
+  );
+  const existing = await expectStatus(await accept(existingToken), 201);
+  assert.deepEqual([existing.member.companyId, existing.member.userId], [existingCompany, user.id]);
+});
+
 test('invitation responses omit company and token hashes while managers only see their invitations', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
