@@ -46,7 +46,7 @@ export async function sendPublisherLink(email: string, origin: string) {
   if (!response.ok) throw unavailable();
 }
 
-export async function claimPublisher(email: string, name: string, password: string, code: string) {
+export async function verifyPublisherClaim(email: string, code: string) {
   if (email !== await publisherEmail()) throw new Response('Use the email address you published with in Neander.', { status: 403 });
   const signIn = await identityRequest('signInWithEmailLink', { email, oobCode: code });
   if (!signIn.ok) throw new Response('The sign-in link is invalid or expired. Request a new link.', { status: 401 });
@@ -56,9 +56,16 @@ export async function claimPublisher(email: string, name: string, password: stri
   if (!claims.email_verified || claims.email?.toLowerCase() !== email || claims.firebase.tenant !== managedAuthConfiguration().tenantId) {
     throw new Response('Use the email address you published with in Neander.', { status: 403 });
   }
+  return { idToken, id: claims.uid, email };
+}
+
+export async function completePublisherClaim(
+  proof: Awaited<ReturnType<typeof verifyPublisherClaim>>, name: string, password: string,
+) {
+  const { idToken, id, email } = proof;
   const updated = await identityRequest('update', { idToken, password, returnSecureToken: true });
   if (!updated.ok) throw new Response('Request a new sign-in link to finish setting up Tempo.', { status: 401 });
-  const user = { id: claims.uid, email, name, emailVerified: true };
+  const user = { id, email, name, emailVerified: true };
   const authenticated = await authenticateIdentity(user, password);
   if (!authenticated) throw unavailable();
   return { user, authenticatedAt: authenticated.auth_time };
