@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { accountAddress, issueSession, localUser, requirePassword } from '../../lib/auth';
 import { assertSameOrigin, jsonError, readJson, runRoute } from '../../lib/api';
 import { setupIsOpen } from '../../lib/first-company';
-import { claimPublisher, sendPublisherLink } from '../../lib/publisher';
+import { completePublisherClaim, sendPublisherLink, verifyPublisherClaim } from '../../lib/publisher';
 import { appOrigin } from '../../lib/jobs';
 import { getDatabase } from '../../db';
 import { authUser, companies, members } from '../../db/schema';
@@ -35,10 +35,13 @@ export async function POST(request: Request) {
     if (!name || name.length > 120 || !timezone || !Number.isInteger(weekStart) || weekStart < 0 || weekStart > 6) return jsonError('Company name, IANA timezone, and week start are required.');
     try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(); } catch { return jsonError('Timezone must be a valid IANA timezone.'); }
 
+    if (!(await setupIsOpen(db))) return setupComplete();
+    const verified = await verifyPublisherClaim(email, code);
     return db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(684921037)`);
+      const { rows: [lock] } = await tx.execute<{ locked: boolean }>(sql`select pg_try_advisory_xact_lock(684921037) as locked`);
+      if (!lock.locked) return jsonError('Tempo setup is in progress. If it does not finish, request a new sign-in link.', 409);
       if (!(await setupIsOpen(tx))) return setupComplete();
-      const proof = await claimPublisher(email, accountName, password, code);
+      const proof = await completePublisherClaim(verified, accountName, password);
       const [user] = await tx.insert(authUser).values(proof.user).onConflictDoUpdate({
         target: authUser.id, set: { emailVerified: true }, setWhere: sql`lower(${authUser.email}) = ${email}`,
       }).returning();
