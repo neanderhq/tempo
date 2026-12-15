@@ -1,0 +1,153 @@
+[data-ui="brand-mark"] {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #e0e7ff;
+  color: #3730a3;
+}
+[data-ui="brand-mark"] svg { width: 16px; height: 16px; }
+[data-ui="brand-name"] { font-size: 14px; font-weight: 600; line-height: 20px; white-space: nowrap; }
+[data-ui="brand-mark"][data-auth] { width: 44px; height: 44px; }
+[data-ui="brand-mark"][data-auth] svg { width: 24px; height: 24px; }
+[data-auth] + [data-ui="brand-name"] { font-size: 28px; line-height: 1.2; }
+
+/* Import once after the app theme. Keep focus, disabled and sizing behavior
+   on the underlying Button. Apply data-progress-fill to the indicator only. */
+/* Use the same paint without giving selection controls the action role. */
+body :is(.family-primary,.start-button), [data-progress-fill="neutral"],
+:is([data-slot="checkbox"], [data-slot="radio-group-item"], [data-slot="switch"])[data-state="checked"],
+[data-slot="checkbox"][data-state="indeterminate"],
+[data-slot="toggle"][data-state="on"] {
+  --action-blue: linear-gradient(to bottom, #3376b7, #1769b0 55%, #2069aa);
+  background-color: #1769b0;
+  background-image: var(--action-blue);
+}
+input:is([type="checkbox"], [type="radio"]) { accent-color: #1769b0; }
+:is([data-slot="checkbox"], [data-slot="radio-group-item"], [data-slot="switch"])[data-state="checked"],
+[data-slot="checkbox"][data-state="indeterminate"],
+[data-slot="toggle"][data-state="on"] {
+  color: white;
+  border-color: #0c589c;
+  &[aria-invalid="true"] { border-color: var(--destructive, #b91c1c); }
+}
+[data-slot="radio-group-item"][data-state="checked"] [data-slot="radio-group-indicator"] svg {
+  fill: currentColor;
+}
+[data-slot="switch"][data-state="checked"] [data-slot="switch-thumb"] {
+  background-color: white;
+}
+:is(body :is(.family-primary,.start-button), body .family-secondary) {
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 7%);
+}
+body :is(.family-primary,.start-button) {
+  border-color: #0c589c;
+  color: white;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%), 0 1px 2px rgb(0 0 0 / 10%);
+}
+body .family-secondary {
+  background: var(--background);
+  color: var(--foreground);
+}
+@media (hover: hover) {
+  body :is(.family-primary,.start-button):hover:where(:not(:disabled, [aria-disabled="true"], [aria-busy="true"])) {
+    background-image: linear-gradient(#205c97, #0c4781);
+    border-color: #083d70;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 25%), 0 2px 4px rgb(12 71 129 / 22%);
+  }
+  body .family-secondary:hover:where(:not(:disabled, [aria-disabled="true"])) {
+    background: var(--muted);
+  }
+}
+body :is(.family-primary,.start-button):active:where(:not(:disabled, [aria-disabled="true"])) {
+  background: #10528d;
+}
+body .family-secondary:active:where(:not(:disabled, [aria-disabled="true"])) {
+  background: var(--accent);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 10%);
+}
+
+
+body :is(input, textarea, select):not([type="checkbox"], [type="radio"]):focus {
+  border-color: #626262;
+  box-shadow: none;
+}
+
+[data-ui="shell-header"] {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 56px;
+  padding-inline: 20px;
+  border-bottom: 1px solid var(--border);
+}
+[data-ui="shell-header"] nav { display: flex; align-items: center; gap: 8px; min-width: 0; }
+[data-ui="shell-header"] [aria-current="page"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-ui="account"] { display: inline-flex; align-items: center; gap: 6px; padding: 4px; background: transparent; border: 0; color: inherit; cursor: pointer; }
+[data-ui="avatar"] { display: grid; place-items: center; border-radius: 50%; width: 32px; height: 32px; font: 600 12px/1 system-ui; background: #ccfbf1; color: #115e59; }
+.family-menu { z-index: 100; width: min(240px, 90vw); padding: 6px; background: var(--background); color: var(--foreground); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 20px #0002; overflow-wrap: anywhere; }
+.family-menu > div, .family-menu [role="menuitem"] { padding: 8px 10px; }
+.family-menu small { display: block; color: var(--muted-foreground); }
+.family-menu [role="menuitem"] { display: block; width: 100%; text-align: left; border-radius: 6px; cursor: pointer; }
+.family-menu [data-highlighted] { background: var(--muted); outline: none; }
+@media (min-width: 1024px) {
+  .family-sidebar {
+    box-sizing: border-box;
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    overflow: auto;
+    flex: none;
+    width: 256px;
+    background: var(--sidebar, var(--background));
+    border-right: 1px solid var(--border);
+    padding: 0 8px 12px;
+  }
+  .family-brand { height: 56px; margin: 0 0 12px; padding: 0 6px; display: flex; align-items: center; justify-content: space-between; }
+  .family-brand > span { display: inline-flex; align-items: center; gap: 8px; }
+  .family-brand button { width: 32px; height: 32px; display: grid; place-items: center; background: transparent; border: 0; color: inherit; padding: 0; cursor: pointer; border-radius: 8px; }
+  .family-brand button > svg { width: 16px; height: 16px; grid-area: 1 / 1; }
+  .family-brand button > :first-child { grid-area: 1 / 1; }
+  .family-brand button:hover { background: var(--muted); }
+  .family-sidebar nav { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; }
+  .family-sidebar nav :is(a,button) { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 8px; font-size: 14px; line-height: 20px; border-radius: 8px; color: inherit; }
+  .family-sidebar nav :is(a,button):is(:hover,[aria-current],.selected,.active) { background: var(--sidebar-accent,var(--muted)); }
+  .family-sidebar nav svg { width: 16px; height: 16px; flex: none; }
+  .family-sidebar[data-compact="true"] {
+    width: 48px;
+    padding-inline: 5px;
+    & .family-brand { padding: 0; justify-content: center; }
+    & .family-brand button svg:last-child, & [data-ui="brand-name"], & nav p, & nav [data-badge], & nav .nav-count { display: none; }
+    & .family-brand button:is(:hover,:focus-visible) svg:last-child { display: block; }
+    & .family-brand button:is(:hover,:focus-visible) [data-ui="brand-mark"] svg:first-child { display: none; }
+    & nav :is(a,button) { justify-content: center; gap: 0; font-size: 0; }
+    & nav :is(a,button) span { font-size: 0; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .family-sidebar { transition: width 180ms ease; }
+  }
+}
+.family-mobile { display: none; }
+@media (max-width: 1023px) {
+  aside.family-sidebar { display: none; }
+  .family-mobile { display: grid; place-items: center; flex: none; width: 36px; height: 36px; }
+  [data-ui="shell-header"] { padding-inline: 8px; gap: 6px; }
+}
+.family-overlay { position: fixed; inset: 0; background: #0005; z-index: 110; }
+.family-drawer { position: fixed; inset: 0 auto 0 0; width: min(85vw, 300px); padding: 0 12px; overflow: auto; background: var(--background); color: var(--foreground); z-index: 111; }
+.family-drawer .family-brand { display: flex; align-items: center; justify-content: space-between; height: 56px; margin-bottom: 12px; }
+.family-drawer .family-brand > span { display: inline-flex; gap: 8px; align-items: center; }
+.family-drawer nav { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; }
+.family-drawer nav :is(a,button) { display: flex; align-items: center; gap: 10px; padding: 10px; color: inherit; font-size: 14px; }
+.family-drawer nav [aria-current] { background: var(--muted); border-radius: 8px; }
+.family-drawer nav svg { flex: none; width: 16px; height: 16px; }
+.brand [data-ui="brand-mark"].brand-mark { border-radius: 50%; background: #e0e7ff; color: #3730a3; }
+.family-brand .brand { margin: 0; padding: 0; height: auto; }
+.family-drawer .brand > [data-ui="brand-name"], .family-drawer .nav-label { position: static; clip: auto; width: auto; height: auto; }
