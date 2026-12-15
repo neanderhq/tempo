@@ -32,29 +32,41 @@ function session(response) {
   return value;
 }
 
-async function mailbox(path) {
+async function mailRequest(path, { token, method = 'GET', body, status = 200 } = {}) {
   const response = await fetch(new URL(path, 'https://api.mail.tm'), {
-    headers: { Authorization: `Bearer ${mailToken}` }, redirect: 'error', signal: AbortSignal.timeout(15_000),
+    method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: JSON.stringify(body),
   });
-  assert.equal(response.status, 200, 'Read the disposable mailbox');
-  return response.json();
+  assert.equal(response.status, status, `Disposable mailbox ${method} returned the expected status`);
+  return status === 204 ? undefined : response.json();
 }
 
-async function waitForMail(subject, link, timeout = 180_000) {
+async function waitForInvitation(recipient, acceptPath) {
   const inspected = new Set();
-  const deadline = Date.now() + timeout;
+  const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
-    for (const listed of (await mailbox('/messages'))['hydra:member']) {
-      if (inspected.has(listed.id) || !subject.test(listed.subject)) continue;
-      const message = await mailbox(`/messages/${encodeURIComponent(listed.id)}`);
-      const content = [message.text, ...(message.html || [])].join('\n');
-      if (message.to.some(item => item.address === inbox) && content.includes(origin.origin + link)) return message.id;
+    for (const listed of (await mailRequest('/messages', recipient))['hydra:member']) {
+      if (inspected.has(listed.id) || listed.subject !== 'You have been invited to Tempo') continue;
       inspected.add(listed.id);
+      const message = await mailRequest(`/messages/${encodeURIComponent(listed.id)}`, recipient);
+      if (!message.to.some(item => item.address === recipient.address)) continue;
+      for (const raw of message.text?.match(/https:\/\/[^\s<>]+/g) || []) {
+        const link = URL.parse(raw);
+        if (link?.origin !== origin.origin || link.pathname !== acceptPath || link.search) continue;
+        const proof = /^#proof=([A-Za-z0-9_-]{43})$/.exec(link.hash)?.[1];
+        if (proof) return { messageId: message.id, token: link.pathname.split('/').at(-1), proof };
+      }
     }
     await pause(3_000);
   }
   throw new Error('No matching email arrived from this deployment');
 }
+
+const mailbox = (path) => mailRequest(path, { token: mailToken });
 
 const ready = await app('/ready');
 assert.equal(await ready.text(), '');
@@ -104,21 +116,63 @@ assert.ok(actor.member.id);
 
 let invitationId;
 let messageId;
+let recipient;
+let recipientSession;
 try {
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
     const { checkTimesheet } = await import('/clone-browser.mjs');
     await checkTimesheet(origin.origin, cookie);
   }
-  const created = await (await app('/api/invitations', {
-    status: 201, method: 'POST', body: { email: inbox, role: 'member' },
-  })).json();
+  const domains = (await mailRequest('/domains'))['hydra:member'];
+  const publicDomains = domains.filter(item => item.isActive && !item.isPrivate);
+  const domain = publicDomains.find(item => item.domain === inbox.split('@').at(-1)) ?? publicDomains[0];
+  assert.ok(domain, 'A public domain is available for the disposable invitee');
+  const credentials = { address: `tempo-${randomUUID()}@${domain.domain}`, password: `Tempo-${randomUUID()}` };
+  const { id } = await mailRequest('/accounts', { method: 'POST', body: credentials, status: 201 });
+  const { token } = await mailRequest('/token', { method: 'POST', body: credentials });
+  recipient = { id, address: credentials.address, token };
+  const creation = await app('/api/invitations', {
+    status: 201, method: 'POST', body: { email: recipient.address, role: 'member' },
+  });
+  const creationBody = await creation.text();
+  const created = JSON.parse(creationBody);
   invitationId = created.invitation.id;
   assert.ok(invitationId && /^\/invite\/[\w-]+$/.test(created.acceptPath));
-  const loaded = await (await app('/api/invitations')).json();
+  const listing = await app('/api/invitations');
+  const listingBody = await listing.text();
+  const loaded = JSON.parse(listingBody);
   assert.ok(loaded.some(item => item.id === invitationId && item.status === 'pending'));
-  messageId = await waitForMail(/^You have been invited to Tempo$/, created.acceptPath);
+  const delivered = await waitForInvitation(recipient, created.acceptPath);
+  messageId = delivered.messageId;
+  const jobs = await app('/api/jobs');
+  const jobsBody = await jobs.text();
+  assert.ok(JSON.parse(jobsBody).items.some(item => item.kind === 'invitation' && item.to === recipient.address));
+  for (const [response, body] of [[creation, creationBody], [listing, listingBody], [jobs, jobsBody]]) {
+    assert.ok(!body.includes(delivered.proof) && !JSON.stringify([...response.headers]).includes(delivered.proof),
+      'Inviter-visible responses omit the mailbox proof');
+  }
+  const enrollment = await app('/api/auth/sign-up/email', {
+    method: 'POST', anonymous: true,
+    body: {
+      name: 'Fictional Tempo invitee', email: recipient.address, password: `Tempo-${randomUUID()}`,
+      token: delivered.token, proof: delivered.proof,
+    },
+  });
+  recipientSession = session(enrollment);
+  const joined = await (await app('/api/invitations', {
+    status: 201, method: 'POST', anonymous: true, headers: { Cookie: recipientSession },
+    body: { action: 'accept', token: delivered.token },
+  })).json();
+  assert.equal(joined.member.role, 'member');
+  assert.equal(joined.member.companyId, actor.member.companyId);
+  const invitee = await (await app('/api/me', { anonymous: true, headers: { Cookie: recipientSession } })).json();
+  assert.ok(invitee.member.id && invitee.member.id === joined.member.id, 'The invitee session can access its new membership');
 } finally {
-  await app('/api/auth/sign-out', { method: 'POST', body: {} });
+  await Promise.all([
+    app('/api/auth/sign-out', { method: 'POST', body: {} }),
+    recipientSession && app('/api/auth/sign-out', { method: 'POST', anonymous: true, headers: { Cookie: recipientSession }, body: {} }),
+    recipient && mailRequest(`/accounts/${encodeURIComponent(recipient.id)}`, { token: recipient.token, method: 'DELETE', status: 204 }),
+  ]);
 }
 
 await writeFile(process.argv[2], JSON.stringify({

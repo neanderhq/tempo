@@ -88,13 +88,15 @@ export async function signUpWithInvitation(body: { name?: unknown; email?: unkno
     )).for('update').limit(1);
     const now = new Date();
     if (!invitation || invitation.expiresAt <= now || invitation.email.toLowerCase() !== email) throw invalidInvitation();
-    const [claim] = await tx.delete(authVerification).where(and(
+    const [claim] = await tx.update(authVerification)
+      .set({ identifier: 'tempo-invite:consumed', expiresAt: now }).where(and(
       eq(authVerification.id, `tempo-invite:${invitation.id}`),
       eq(authVerification.identifier, 'tempo-invite:' + digest(proof)),
       gt(authVerification.expiresAt, now),
     )).returning({ id: authVerification.id });
     if (!claim) throw invalidInvitation();
-    // Commit the claim together with the local account and session so failed enrollments can retry.
+    // Keep the consumed marker until acceptance so the invitation is still recognized as having issued mailbox proof.
+    // Commit it together with the local account and session so failed enrollments can retry.
     return signUpEmail({ body, headers }, tx);
   });
 }
