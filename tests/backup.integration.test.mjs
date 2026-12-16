@@ -6,6 +6,8 @@ import { call, company, entry, expectStatus, origin, person, pool, project, trac
 // tampering, a restore into a new company that leaves the source untouched, and audit rows for each step.
 const backupRoute = await import('../app/api/backups/route.ts');
 const companyRoute = await import('../app/api/company/route.ts');
+const invitationRoute = await import('../app/api/invitations/route.ts');
+const membersRoute = await import('../app/api/members/route.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
 const { backupTables, tableSha256 } = await import('../app/lib/backup.ts');
 
@@ -173,6 +175,48 @@ test('an admin backup restores into a new company with every row and total, and 
     assert.equal(restored.managed_request, null);
   }
   assert.deepEqual(copy.audit_events.filter((row) => row.action === 'backup_restored').map((row) => row.actor_id), [report.idMap[admin.id]]);
+});
+
+test('a restored mailbox-only invitation stays hidden from its manager after admin replacement until acceptance', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const recipient = await person(await company(), 'member');
+  const path = '/api/invitations';
+  const list = async (actor) => expectStatus(await call(invitationRoute.GET, actor, path, { method: 'GET' }), 200);
+
+  await expectStatus(await call(invitationRoute.POST, manager, path, { body: { email: recipient.email } }), 202);
+  const backup = await expectStatus(await create(admin, { origin }), 200);
+  const report = await expectStatus(await restore(admin, backup), 201);
+  trackCompany(report.restoredCompanyId);
+  const restoredAdmin = { ...admin, companyId: report.restoredCompanyId };
+  const restoredManager = { ...manager, companyId: report.restoredCompanyId, id: report.idMap[manager.id] };
+  await expectStatus(await call(membersRoute.PATCH, restoredAdmin, '/api/members', {
+    method: 'PATCH', body: { id: restoredManager.id, active: true },
+  }), 200);
+
+  const [previous] = await list(restoredAdmin);
+  assert.equal(previous.email, recipient.email);
+  assert.equal(previous.canReplace, true);
+  assert.deepEqual(await list(restoredManager), []);
+
+  const { invitation, token, acceptPath } = await expectStatus(await call(invitationRoute.POST, restoredAdmin, path, {
+    body: { action: 'replace', invitationId: previous.id },
+  }), 201);
+  assert.notEqual(invitation.id, previous.id);
+  assert.equal(invitation.email, recipient.email);
+  assert.equal(invitation.managerId, restoredManager.id);
+  assert.equal(invitation.status, 'pending');
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(acceptPath, `/invite/${token}`);
+  assert.deepEqual(await list(restoredManager), []);
+
+  const { member } = await expectStatus(await call(invitationRoute.POST, recipient, path, {
+    body: { action: 'accept', token },
+  }), 201);
+  assert.equal(member.companyId, report.restoredCompanyId);
+  const visible = await list(restoredManager);
+  assert.deepEqual(visible.map(({ id, status }) => [id, status]), [[invitation.id, 'accepted']]);
 });
 
 test('a backup that is not a Tempo backup is refused with 400', async () => {

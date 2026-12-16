@@ -84,7 +84,7 @@ export async function POST(request: Request) {
     if (replacing && !replacementId) return jsonError('Invitation id is required.');
     if (!replacing && !body.email?.includes('@')) return jsonError('A valid invitation email is required.');
     if (!replacing && actor.role === 'manager' && body.role && body.role !== 'member') return jsonError('Managers may only invite members.', 403);
-    const mailboxOnly = !replacing && actor.role === 'manager';
+    const managerSubmission = !replacing && actor.role === 'manager';
     const acknowledged = () => jsonOk({ message: 'Invitation request received.' }, 202);
     return db.transaction(async (tx) => {
       let previous: typeof companyInvitations.$inferSelect | undefined;
@@ -106,7 +106,7 @@ export async function POST(request: Request) {
         teamId: body.teamId ?? null,
       };
       // Check references before the insert so a pending-email conflict cannot mask an invalid assignment.
-      if (mailboxOnly) {
+      if (managerSubmission) {
         const [manager] = await tx.select({ id: members.id }).from(members)
           .where(and(eq(members.companyId, actor.companyId), eq(members.id, managerId ?? actor.memberId))).for('key share');
         if (!manager) return jsonError('A referenced record does not exist in this company.');
@@ -117,7 +117,8 @@ export async function POST(request: Request) {
         }
       }
       const [created] = await tx.insert(companyInvitations).values({
-        companyId: actor.companyId, email, role, managerId, teamId, mailboxOnly,
+        companyId: actor.companyId, email, role, managerId, teamId,
+        mailboxOnly: previous?.mailboxOnly ?? managerSubmission,
         tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 7 * 86_400_000),
       }).returning(invitationFields);
       await tx.insert(authVerification).values({
@@ -125,12 +126,12 @@ export async function POST(request: Request) {
         value: created.id, expiresAt: created.expiresAt,
       });
       await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}#proof=${proof}`, invitationId: created.id } });
-      return mailboxOnly ? acknowledged() : jsonOk({ invitation: created, token, acceptPath }, 201);
+      return managerSubmission ? acknowledged() : jsonOk({ invitation: created, token, acceptPath }, 201);
     }).catch((error: unknown) => {
       const databaseError = routeDatabaseError(error);
       if (databaseError?.sqlState !== '23505' || databaseError.constraint !== 'company_invitations_company_email_pending') throw error;
       const errorId = logRouteFailure(databaseError.sqlState);
-      if (mailboxOnly) return acknowledged();
+      if (managerSubmission) return acknowledged();
       const response = jsonError('An invitation is already pending.', 409);
       response.headers.set('x-error-id', errorId);
       return response;
