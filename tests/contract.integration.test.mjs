@@ -595,15 +595,20 @@ test('manager invitations require mailbox proof for enrollment and the invited s
   const companyId = await company();
   const manager = await person(companyId, 'manager');
   const email = `${randomUUID()}@tempo.test`;
-  const create = (actor) => call(invitationRoute.POST, actor, '/api/invitations', { body: { email } });
-  const created = await expectStatus(await create(manager), 201);
-  const { token, invitation } = created;
-  const { rows: [job] } = await pool.query('SELECT payload FROM delivery_jobs WHERE event_key=$1', [`invitation:${invitation.id}`]);
-  const mail = unseal(job.payload);
+  const create = async (actor) => {
+    const acknowledgment = await expectStatus(await call(invitationRoute.POST, actor, '/api/invitations', { body: { email } }), 202);
+    assert.deepEqual(acknowledgment, { message: 'Invitation request received.' });
+    const { rows: [job] } = await pool.query(`
+      SELECT j.payload FROM company_invitations i JOIN delivery_jobs j
+        ON j.company_id=i.company_id AND j.event_key='invitation:' || i.id
+      WHERE i.company_id=$1 AND i.email=$2`, [actor.companyId, email]);
+    return unseal(job.payload);
+  };
+  const mail = await create(manager);
+  const token = new URL(mail.link).pathname.split('/').at(-1);
   const proof = new URLSearchParams(new URL(mail.link).hash.slice(1)).get('proof');
   assert.equal(mail.to, email);
   assert.match(proof, /^[A-Za-z0-9_-]{43}$/);
-  assert.ok(!JSON.stringify(created).includes(proof));
 
   const guest = { cookie: '', companyId };
   const enroll = (proof) => call(authHttp.POST, guest, '/api/auth/sign-up/email', {
@@ -633,8 +638,8 @@ test('manager invitations require mailbox proof for enrollment and the invited s
 
   const otherCompany = await company();
   const otherManager = await person(otherCompany, 'manager');
-  const shared = await expectStatus(await create(otherManager), 201);
-  const existing = await expectStatus(await accept(recipient, shared.token), 201);
+  const otherMail = await create(otherManager);
+  const existing = await expectStatus(await accept(recipient, new URL(otherMail.link).pathname.split('/').at(-1)), 201);
   assert.deepEqual([existing.member.companyId, existing.member.userId, existing.member.role], [otherCompany, user.id, 'member']);
 });
 
@@ -722,12 +727,13 @@ test('invitation responses omit company and token hashes while managers only see
   const managerInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, manager.id), 201);
   const otherManagerInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, otherManager.id), 201);
   const adminInvite = await expectStatus(await create(admin, `${randomUUID()}@tempo.test`, null), 201);
-  const ownManagerCreate = await expectStatus(await create(manager, `${randomUUID()}@tempo.test`), 201);
+  const managerEmail = `${randomUUID()}@tempo.test`;
+  await expectStatus(await create(manager, managerEmail), 202);
   const otherCompanyId = await company();
   const otherCompanyAdmin = await person(otherCompanyId, 'admin');
   const foreignInvite = await expectStatus(await create(otherCompanyAdmin, `${randomUUID()}@tempo.test`), 201);
 
-  for (const created of [managerInvite, otherManagerInvite, adminInvite, ownManagerCreate, foreignInvite]) {
+  for (const created of [managerInvite, otherManagerInvite, adminInvite, foreignInvite]) {
     assert.ok(created.token);
     assert.equal(created.acceptPath, `/invite/${created.token}`);
     assert.equal(Object.hasOwn(created.invitation, 'companyId'), false);
@@ -740,10 +746,10 @@ test('invitation responses omit company and token hashes while managers only see
   assert.ok(adminList.some((invite) => invite.id === managerInvite.invitation.id));
   assert.ok(adminList.some((invite) => invite.id === otherManagerInvite.invitation.id));
   assert.ok(adminList.some((invite) => invite.id === adminInvite.invitation.id));
-  assert.ok(adminList.some((invite) => invite.id === ownManagerCreate.invitation.id));
+  assert.ok(adminList.some((invite) => invite.email === managerEmail));
 
   const managerList = await expectStatus(await call(invitationRoute.GET, manager, '/api/invitations', { method: 'GET' }), 200);
-  assert.deepEqual(managerList.map((invite) => invite.id).sort(), [managerInvite.invitation.id, ownManagerCreate.invitation.id].sort());
+  assert.deepEqual(managerList.map((invite) => invite.id), [managerInvite.invitation.id]);
   assert.ok(managerList.every((invite) => invite.managerId === manager.id));
   for (const invite of [...adminList, ...managerList]) {
     assert.equal(Object.hasOwn(invite, 'companyId'), false);
@@ -752,6 +758,55 @@ test('invitation responses omit company and token hashes while managers only see
   }
   assert.ok(!managerList.some((invite) => [otherManagerInvite.invitation.id, adminInvite.invitation.id, foreignInvite.invitation.id].includes(invite.id)));
   await expectStatus(await call(invitationRoute.GET, member, '/api/invitations', { method: 'GET' }), 403);
+});
+
+test('pending invitation conflicts log only safe metadata and manager submissions keep pending state private', async (t) => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const otherManager = await person(companyId, 'manager');
+  const pending = `${randomUUID()}@tempo.test`;
+  const fresh = `${randomUUID()}@tempo.test`;
+  const create = (actor, email, assignment = {}) => call(invitationRoute.POST, actor, '/api/invitations', { body: { email, ...assignment } });
+  const list = () => call(invitationRoute.GET, manager, '/api/invitations', { method: 'GET' });
+  await expectStatus(await create(admin, pending, { managerId: otherManager.id }), 201);
+  const baseline = await expectStatus(await list(), 200);
+  const log = t.mock.method(console, 'error', () => {});
+
+  const accepted = await create(manager, fresh);
+  const conflict = await create(manager, pending);
+  assert.deepEqual([...accepted.headers], [...conflict.headers]);
+  assert.deepEqual(await expectStatus(accepted, 202), { message: 'Invitation request received.' });
+  assert.deepEqual(await expectStatus(conflict, 202), { message: 'Invitation request received.' });
+  assert.deepEqual(await expectStatus(await list(), 200), baseline);
+
+  const badTeam = { teamId: await team(await company(), 'Other company') };
+  const invalid = { error: 'A referenced record does not exist in this company.' };
+  assert.deepEqual(await expectStatus(await create(manager, `${randomUUID()}@tempo.test`, badTeam), 400), invalid);
+  assert.deepEqual(await expectStatus(await create(manager, pending, badTeam), 400), invalid);
+
+  const duplicate = await create(admin, pending);
+  assert.deepEqual(await expectStatus(duplicate, 409), { error: 'An invitation is already pending.' });
+  assert.equal(log.mock.callCount(), 2);
+  for (const { arguments: args } of log.mock.calls) {
+    const [event, metadata] = args;
+    assert.deepEqual(args, ['route_error', { category: 'database', sqlState: '23505', errorId: metadata.errorId }]);
+    assert.match(metadata.errorId, /^[0-9a-f-]{36}$/);
+    assert.ok(!JSON.stringify([event, metadata]).includes(pending));
+  }
+  assert.equal(duplicate.headers.get('x-error-id'), log.mock.calls[1].arguments[1].errorId);
+  assert.equal(await count('SELECT count(*)::int AS n FROM company_invitations WHERE company_id=$1', [companyId]), 2);
+  assert.equal(await count("SELECT count(*)::int AS n FROM delivery_jobs WHERE company_id=$1 AND kind='invitation'", [companyId]), 2);
+});
+
+test('unexpected route errors keep exception messages out of response and logs', async (t) => {
+  const { runRoute } = await import('../app/lib/api.ts');
+  const log = t.mock.method(console, 'error', () => {});
+  const response = await runRoute(async () => { throw new Error('Private fixture', { cause: { code: 'PRIVATE' } }); });
+  assert.deepEqual(await expectStatus(response, 500), { error: 'Unexpected server error' });
+  const errorId = response.headers.get('x-error-id');
+  assert.match(errorId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['route_error', { category: 'unexpected', sqlState: null, errorId }]]);
 });
 
 test('every API route and method refuses another company: header switching is denied and foreign ids are never reachable', async () => {
