@@ -92,6 +92,13 @@
       "when": 1796213159652,
       "tag": "0012_managed_email_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797379200000,
+      "tag": "0013_mailbox_only_invitations",
+      "breakpoints": true
     }
   ]
 }

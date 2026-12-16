@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { auth } from './auth';
@@ -117,22 +118,41 @@ export async function requireTeamInCompany(db: Database, actor: Actor, teamId: s
   return team;
 }
 
+const sqlStates = ['22P02', '23502', '23503', '23505', '23514', '23P01', '40001', '40P01', '57014'] as const;
+type SqlState = (typeof sqlStates)[number];
+
+export function routeDatabaseError(error: unknown) {
+  // Drizzle wraps PostgreSQL errors in a query error.
+  let cause = error;
+  const seen = new Set<object>();
+  while (cause && typeof cause === 'object' && !seen.has(cause)) {
+    seen.add(cause);
+    if ('code' in cause) {
+      const code = cause.code;
+      const sqlState = sqlStates.find((allowed) => allowed === code);
+      if (sqlState) return { sqlState, constraint: 'constraint' in cause ? cause.constraint : undefined };
+    }
+    cause = 'cause' in cause ? cause.cause : null;
+  }
+}
+
+export function logRouteFailure(sqlState: SqlState | null) {
+  const errorId = randomUUID();
+  console.error('route_error', { category: sqlState ? 'database' : 'unexpected', sqlState, errorId });
+  return errorId;
+}
+
 export function handleRouteError(error: unknown) {
   if (error instanceof Response) return error;
   if (error instanceof ValidationError) return jsonError(error.message);
-  // Drizzle wraps PostgreSQL errors in a query error.
-  let cause: unknown = error;
-  const seen = new Set();
-  while (cause && typeof cause === 'object' && !seen.has(cause)) {
-    seen.add(cause);
-    if ('code' in cause && cause.code === '23514') return jsonError('The supplied values do not meet the record constraints.');
-    // Company-scoped foreign keys refuse references to another company's records.
-    if ('code' in cause && cause.code === '23503') return jsonError('A referenced record does not exist in this company.');
-    if ('code' in cause && cause.code === '22P02') return jsonError('An id or value has an invalid format.');
-    cause = 'cause' in cause ? cause.cause : null;
-  }
-  console.error(error);
-  return jsonError('Unexpected server error', 500);
+  const sqlState = routeDatabaseError(error)?.sqlState ?? null;
+  if (sqlState === '23514') return jsonError('The supplied values do not meet the record constraints.');
+  if (sqlState === '23503') return jsonError('A referenced record does not exist in this company.');
+  if (sqlState === '22P02') return jsonError('An id or value has an invalid format.');
+  const errorId = logRouteFailure(sqlState);
+  const response = jsonError('Unexpected server error', 500);
+  response.headers.set('x-error-id', errorId);
+  return response;
 }
 
 export async function runRoute<T>(handler: () => Promise<T>) {

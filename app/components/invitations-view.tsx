@@ -17,6 +17,7 @@ function Invitations({ viewer }: { viewer: Viewer }) {
   const [people, setPeople] = useState<Person[]>([]);
   const [draft, setDraft] = useState({ email: '', role: 'member' as Role, managerId: '' });
   const [link, setLink] = useState('');
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -31,10 +32,11 @@ function Invitations({ viewer }: { viewer: Viewer }) {
 
   async function invite(event: FormEvent) {
     event.preventDefault();
-    setBusy(true); setError(''); setLink('');
+    setBusy(true); setError(''); setLink(''); setNotice('');
     try {
-      const result = await sendJson<{ acceptPath: string }>('/api/invitations', 'POST', { action: 'create', email: draft.email, role: admin ? draft.role : 'member', managerId: admin && draft.managerId ? draft.managerId : undefined });
-      setLink(`${window.location.origin}${result.acceptPath}`);
+      const result = await sendJson<{ acceptPath: string } | { message: string }>('/api/invitations', 'POST', { action: 'create', email: draft.email, role: admin ? draft.role : 'member', managerId: admin && draft.managerId ? draft.managerId : undefined });
+      if ('acceptPath' in result) setLink(`${window.location.origin}${result.acceptPath}`);
+      else setNotice(result.message);
       setDraft({ email: '', role: 'member', managerId: '' });
       await load();
     } catch (caught) { setError(errorMessage(caught, 'Could not create the invitation.')); }
@@ -42,7 +44,7 @@ function Invitations({ viewer }: { viewer: Viewer }) {
   }
 
   async function replaceInvitation(invitationId: string) {
-    setBusy(true); setError(''); setLink('');
+    setBusy(true); setError(''); setLink(''); setNotice('');
     try {
       const result = await sendJson<{ acceptPath: string }>('/api/invitations', 'POST', { action: 'replace', invitationId });
       setLink(`${window.location.origin}${result.acceptPath}`);
@@ -60,6 +62,7 @@ function Invitations({ viewer }: { viewer: Viewer }) {
         {admin && <label>Manager<select aria-label="Manager" value={draft.managerId} onChange={(event) => setDraft({ ...draft, managerId: event.target.value })}><option value="">None</option>{people.filter((person) => person.active && person.role !== 'member').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}
         <button className="outline-button" disabled={busy}>{busy ? 'Sending…' : 'Send invitation'}</button>
       </form>
+      {notice && <p className="auth-message" role="status">{notice}</p>}
       {link && <div className="auth-message" role="status"><p>Invitation created. New users need the link sent to their invited email address. You can share this link with someone who already has an account.</p><input className="copy-field" readOnly value={link} aria-label="Invitation link" onFocus={(event) => event.target.select()} /></div>}
     </section>
     <section className="panel"><h2>Sent invitations</h2>
