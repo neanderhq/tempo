@@ -10,3 +10,4 @@ overrides:
   'minimatch@>=7 <11.0.1': '11.0.1'
   'firebase-tools>tar@<8.0.2': '8.0.2'
   'node-gyp>tar@<8.0.2': '8.0.2'
+  'semver@>=7.0.0 <7.8.6': '7.8.6'
