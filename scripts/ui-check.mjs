@@ -344,11 +344,17 @@ try {
   await visit(g, '/invitations', 'Invitations');
   await g.getByLabel('Email').fill(inviteeEmail);
   await g.getByRole('button', { name: 'Send invitation' }).click();
-  const link = await g.getByLabel('Invitation link').inputValue();
-  assert.match(link, new RegExp(`^${origin}/invite/`));
-  await g.locator('.entry-row', { hasText: inviteeEmail }).waitFor();
+  await g.getByRole('status').filter({ hasText: 'Invitation request received.' }).waitFor();
+  assert.equal(await g.getByLabel('Invitation link').count(), 0);
+  assert.equal(await g.locator('.entry-row', { hasText: inviteeEmail }).count(), 0);
   await assertFits(g, 'manager invitation at 375px');
 
+  const a = pages.admin;
+  await visit(a, '/invitations', 'Invitations');
+  await a.getByLabel('Email').fill(`ui-invitee-${randomUUID().slice(0, 8)}@tempo.test`);
+  await a.getByRole('button', { name: 'Send invitation' }).click();
+  const link = await a.getByLabel('Invitation link').inputValue();
+  assert.match(link, new RegExp(`^${origin}/invite/`));
   const guest = await browser.newContext({ viewport: phone, timezoneId: 'UTC' });
   const join = await guest.newPage();
   join.on('pageerror', (error) => pageErrors.push(`invitee: ${error.message}`));
@@ -360,7 +366,6 @@ try {
   await guest.close();
 
   // Admin at 375 px: demoting the only admin is refused (409) and the unsaved choice stays selected.
-  const a = pages.admin;
   await visit(a, '/settings', 'Settings');
   await a.getByLabel(`Role for ${people.admin.name}`).selectOption('member');
   await a.locator('tr', { hasText: people.admin.email }).getByRole('button', { name: 'Save' }).click();

@@ -156,6 +156,7 @@ export const companyInvitations = pgTable('company_invitations', {
   managerId: uuid('manager_id'),
   teamId: uuid('team_id'),
   tokenHash: text('token_hash').notNull().unique(),
+  mailboxOnly: boolean('mailbox_only').notNull().default(false),
   status: invitationStatus('status').notNull().default('pending'),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   acceptedAt: timestamp('accepted_at', { withTimezone: true }),
