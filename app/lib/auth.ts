@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { verifyPassword } from 'better-auth/crypto';
 import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import { getDatabase, type Database } from '../db';
-import { authAccount, authSession, authUser, authVerification, auditEvents, companyInvitations, members } from '../db/schema';
+import { authAccount, authSession, authUser, authVerification, auditEvents, companyInvitations, deliveryJobs, members } from '../db/schema';
 import { authSecret } from './auth-secret';
 import { authenticateIdentity, enrollIdentity, managedAuth, managedUser } from './identity';
 import { appOrigin, queueMail } from './jobs';
@@ -10,6 +10,8 @@ import { isValidPassword, passwordMax, passwordRequirement } from './password-po
 
 const sessionLifetime = 7 * 24 * 60 * 60;
 const sessionCookie = 'tempo.session_token';
+// Leave room in the minute worker's normal 20-job batch for other mail.
+const resetAggregateLimit = 10;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const invalidCredentials = () => new Response('That email and password do not match an account.', { status: 401 });
 const invalidReset = () => new Response('This password reset link is invalid, expired, or already used.', { status: 400 });
@@ -142,6 +144,15 @@ export async function requestPasswordReset(value: unknown) {
       .where(and(eq(authVerification.value, user.id), sql`${authVerification.identifier} like 'tempo-reset:%'`,
         sql`${authVerification.createdAt} > now() - interval '1 minute'`)).limit(1);
     if (existing.length) return;
+    // Use a separate advisory lock namespace from the per-account locks.
+    // Count committed admissions and enqueue under the same transaction lock.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('tempo'), hashtext('password-reset-admission'))`);
+    const recent = await tx.select({ id: deliveryJobs.id }).from(deliveryJobs).where(and(
+      eq(deliveryJobs.kind, 'password_reset'),
+      sql`${deliveryJobs.createdAt} > statement_timestamp() - interval '1 minute'`,
+      sql`${deliveryJobs.eventKey} not like '%:restored:%' and ${deliveryJobs.eventKey} not like 'reissue:%'`,
+    )).limit(resetAggregateLimit);
+    if (recent.length >= resetAggregateLimit) return;
     const token = randomBytes(32).toString('base64url');
     const tokenHash = digest(token);
     await tx.insert(authVerification).values({ id: randomUUID(), identifier: 'tempo-reset:' + tokenHash, value: user.id, expiresAt: new Date(Date.now() + 3_600_000) });
