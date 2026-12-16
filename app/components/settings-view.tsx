@@ -215,7 +215,7 @@ function People({ viewer, people, teams, reload }: { viewer: Viewer; people: Per
         <td><select aria-label={`Manager for ${personName(person)}`} disabled={!admin} value={value.managerId ?? ''} onChange={(event) => edit(person, { managerId: event.target.value || null })}><option value="">None</option>{managers.filter((manager) => manager.id !== person.id).map((manager) => <option key={manager.id} value={manager.id}>{personName(manager)}</option>)}</select></td>
         <td><select aria-label={`Team for ${personName(person)}`} disabled={!admin} value={value.teamId ?? ''} onChange={(event) => edit(person, { teamId: event.target.value || null })}><option value="">None</option>{teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></td>
         <td><label className="cell-check"><input type="checkbox" aria-label={`${personName(person)} is active`} disabled={!admin} checked={value.active} onChange={(event) => edit(person, { active: event.target.checked })} /></label></td>
-        <td>{drafts[person.id] && <button className="outline-button" disabled={action.busy} onClick={() => void save(person)}>Save</button>}</td>
+        <td>{!drafts[person.id] ? <span className="muted">—</span> : <button className="outline-button" disabled={action.busy} onClick={() => void save(person)}>Save</button>}</td>
       </tr>; })}</tbody></table></div>
     {!people.length && <p className="muted">Nobody to show yet. Invite people from the Invitations page.</p>}
   </section>;

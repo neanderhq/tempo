@@ -1,5 +1,6 @@
 'use client';
 
+import { LogOut } from "lucide-react";
 import { Sidebar, Drawer } from "@/components/family-sidebar";
 import { Account, AccountAction } from "@/components/family-account";
 import { Timer as ProductIcon } from "lucide-react";
@@ -121,9 +122,9 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
         <header data-ui="shell-header">
           <Drawer brand={brand}>{destinations}</Drawer>
           <nav aria-label="Breadcrumb"><Link href="/">Tempo</Link> / <span aria-current="page">{title}</span></nav>
-          <Account name={viewer.session.user.name} detail={`${viewer.member.role} · ${viewer.company.name}`}>
+          <Account name={viewer.session.user.name} email={viewer.session.user.email} detail={[viewer.company.name, viewer.member.role]}>
             {memberships.length > 1 && <AccountAction onSelect={() => switchCompany()}>Switch company</AccountAction>}
-            <AccountAction onSelect={() => void signOut()}>Sign out</AccountAction>
+            <AccountAction onSelect={() => void signOut()}><LogOut size={16} aria-hidden="true" /><span>Sign out</span></AccountAction>
           </Account>
         </header>
         <main className="workspace">
