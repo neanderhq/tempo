@@ -402,6 +402,41 @@ test('D10 the sole-admin guard holds under concurrent demotion and deactivation'
   await expectStatus(await call(memberRoute.PATCH, lastAdmin, '/api/members', { method: 'PATCH', body: { id: lastAdmin.id, active: false } }), 409);
 });
 
+test('a pending member role update is denied after the requester is demoted', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  await person(companyId, 'admin');
+  const report = await person(companyId, 'member', { managerId: admin.id });
+  const blocker = await pool.connect();
+  let pending, response;
+  try {
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT id FROM companies WHERE id=$1 FOR UPDATE', [companyId]);
+    pending = call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: report.id, role: 'manager' } });
+    let waiting = false;
+    for (let attempt = 0; attempt < 150 && !waiting; attempt++) {
+      const blocked = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND query ILIKE '%from "companies"%for update%' AND $1=ANY(pg_blocking_pids(pid))`, [pid]);
+      waiting = blocked.rowCount > 0;
+      if (!waiting) await delay(20);
+    }
+    assert.ok(waiting, 'The member update is waiting for the company lock');
+    await blocker.query("UPDATE members SET role='manager' WHERE company_id=$1 AND id=$2", [companyId, admin.id]);
+    await blocker.query('COMMIT');
+  } catch (error) {
+    await blocker.query('ROLLBACK');
+    throw error;
+  } finally {
+    blocker.release();
+    response = await pending;
+  }
+  const denial = await expectStatus(response, 403);
+  assert.equal(denial.error, 'Managers may only update member timezone.');
+  assert.equal((await pool.query('SELECT role FROM members WHERE company_id=$1 AND id=$2', [companyId, report.id])).rows[0].role, 'member');
+  assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE company_id=$1 AND action='member_updated'", [companyId])).rowCount, 0);
+});
+
 test('D10 the last active admin cannot be demoted or deactivated; once another admin exists the change saves', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
