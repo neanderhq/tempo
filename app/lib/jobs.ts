@@ -61,7 +61,11 @@ export function appOrigin() {
 // was queued; the event key dedupes repeats.
 export async function queueMail(tx: Tx | Database, input: { companyId: string | null; kind: string; eventKey: string; payload: MailPayload }) {
   const payload: StoredMailPayload = { ...input.payload, templateVersion: 2 };
-  const result = await tx.insert(deliveryJobs).values({ companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(payload) }).onConflictDoNothing({ target: deliveryJobs.eventKey });
+  const result = await tx.insert(deliveryJobs).values({
+    companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(payload),
+    // Start the reset admission window when the job is queued, after any lock wait.
+    createdAt: input.kind === 'password_reset' ? sql`statement_timestamp()` : undefined,
+  }).onConflictDoNothing({ target: deliveryJobs.eventKey });
   return (result.rowCount ?? 0) > 0;
 }
 

@@ -43,6 +43,68 @@ async function invite(admin) {
   return { ...created, record: await job(`invitation:${created.invitation.id}`) };
 }
 
+test('concurrent password resets share the last admission across companies', async (t) => {
+  const firstCompany = await company();
+  const secondCompany = await company();
+  const earlierRecipients = [];
+  for (let index = 0; index < 9; index++) earlierRecipients.push(await person(firstCompany, 'member'));
+  const contenders = [await person(firstCompany, 'member'), await person(secondCompany, 'member')];
+  const recipientIds = [...earlierRecipients, ...contenders].map(({ userId }) => userId);
+  t.after(async () => {
+    await pool.query("DELETE FROM verification WHERE value=ANY($1::text[]) AND identifier LIKE 'tempo-reset:%'", [recipientIds]);
+    await pool.query("DELETE FROM delivery_jobs WHERE company_id=ANY($1::uuid[]) AND kind='password_reset'", [[firstCompany, secondCompany]]);
+  });
+
+  const request = async (email) => expectStatus(await authRoute.POST(new Request(origin + '/api/auth/request-password-reset', {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ email }),
+  })), 200);
+  const generic = await request(`${randomUUID()}@tempo.test`);
+  for (const { email } of earlierRecipients) assert.deepEqual(await request(email), generic);
+
+  const admissions = async (recipients) => {
+    const ids = recipients.map(({ userId }) => userId);
+    const { rows } = await pool.query(`SELECT
+      (SELECT count(*)::int FROM verification WHERE value=ANY($1::text[]) AND identifier LIKE 'tempo-reset:%') AS verification,
+      (SELECT count(*)::int FROM audit_events WHERE subject=ANY($1::text[]) AND action='password_reset_requested') AS audit,
+      (SELECT count(*)::int FROM delivery_jobs WHERE kind='password_reset' AND split_part(event_key, ':', 2)=ANY($1::text[])) AS jobs`, [ids]);
+    return rows[0];
+  };
+  assert.deepEqual(await admissions(earlierRecipients), { verification: 9, audit: 9, jobs: 9 });
+
+  const blocker = await pool.connect();
+  let requests;
+  let overlapping = false;
+  try {
+    await blocker.query('BEGIN');
+    // Pause the winner before it writes anything. Without serialization both requests reach the insert.
+    await blocker.query('LOCK TABLE verification IN SHARE MODE');
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    requests = Promise.allSettled(contenders.map(({ email }) => request(email)));
+    for (let attempt = 0; attempt < 250 && !overlapping; attempt++) {
+      const { rows: [{ waiting }] } = await pool.query(`WITH first_waiters AS (
+        SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
+      )
+      SELECT count(*)::int AS waiting FROM pg_stat_activity
+      WHERE pid IN (SELECT pid FROM first_waiters)
+        OR pg_blocking_pids(pid) && ARRAY(SELECT pid FROM first_waiters)`, [pid]);
+      overlapping = waiting === 2;
+      if (!overlapping) await delay(20);
+    }
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+    await requests;
+  }
+  assert.ok(overlapping, 'Both reset requests overlapped before the first write');
+  assert.deepEqual(await requests, [
+    { status: 'fulfilled', value: generic },
+    { status: 'fulfilled', value: generic },
+  ]);
+  assert.deepEqual(await admissions(contenders), { verification: 1, audit: 1, jobs: 1 });
+});
+
 test('queueMail dedupes on event_key and stores the payload encrypted', async () => {
   const companyId = await company();
   const eventKey = await queued(companyId);
