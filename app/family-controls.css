@@ -92,10 +92,10 @@ body :is(input, textarea, select):not([type="checkbox"], [type="radio"]):focus {
 [data-ui="shell-header"] [aria-current="page"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-ui="account"] { display: inline-flex; align-items: center; gap: 6px; padding: 4px; background: transparent; border: 0; color: inherit; cursor: pointer; }
 [data-ui="avatar"] { display: grid; place-items: center; border-radius: 50%; width: 32px; height: 32px; font: 600 12px/1 system-ui; background: #ccfbf1; color: #115e59; }
-.family-menu { z-index: 100; width: min(240px, 90vw); padding: 6px; background: var(--background); color: var(--foreground); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 20px #0002; overflow-wrap: anywhere; }
+.family-menu { z-index: 100; width: min(240px, calc(100vw - 32px)); padding: 6px; background: var(--background); color: var(--foreground); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 20px #0002; overflow-wrap: anywhere; }
 .family-menu > div, .family-menu [role="menuitem"] { padding: 8px 10px; }
 .family-menu small { display: block; color: var(--muted-foreground); }
-.family-menu [role="menuitem"] { display: block; width: 100%; text-align: left; border-radius: 6px; cursor: pointer; }
+.family-menu [role="menuitem"] { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border-radius: 6px; cursor: pointer; }
 .family-menu [data-highlighted] { background: var(--muted); outline: none; }
 @media (min-width: 1024px) {
   .family-sidebar {
@@ -151,3 +151,103 @@ body :is(input, textarea, select):not([type="checkbox"], [type="radio"]):focus {
 .brand [data-ui="brand-mark"].brand-mark { border-radius: 50%; background: #e0e7ff; color: #3730a3; }
 .family-brand .brand { margin: 0; padding: 0; height: auto; }
 .family-drawer .brand > [data-ui="brand-name"], .family-drawer .nav-label { position: static; clip: auto; width: auto; height: auto; }
+
+.family-menu [data-account-name] { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+.family-menu small { font-size: 12px; line-height: 18px; font-weight: 400; }
+.family-menu [role="separator"] { height: 1px; padding: 0; margin: 4px 0; background: var(--border); }
+.family-menu [role="menuitem"] svg { width: 16px; height: 16px; flex: none; }
+
+.family-sidebar nav :is(a,button) { font-weight: 400; }
+.family-sidebar nav :is(a,button) svg { stroke-width: 2; }
+.family-sidebar.family-drawer nav :is(a,button) { min-height: 44px; line-height: 20px; }
+.family-sidebar.family-drawer .family-brand { padding-inline: 2px; }
+.family-sidebar[data-compact="true"] .family-brand { padding-inline-start: 1px; }
+.family-sidebar nav :is(a,button)[aria-current="page"] { background: #eff6ff; color: #172554; font-weight: 600; }
+.family-sidebar nav :is(a,button)[aria-current="page"] svg { color: #1d4ed8; }
+
+.family-drawer .family-brand button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.family-drawer .family-brand button:hover { background: var(--muted); }
+
+@media (min-width: 621px) {
+  .manual-entry input[type="date"] { width: auto; }
+}
+
+/* Single-select fields keep the native picker and keyboard behavior. */
+body select:not([multiple]):is(:not([size]),[size="1"],[size="0"]) {
+  appearance: none;
+  padding-inline-end: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px 16px;
+  text-overflow: ellipsis;
+}
+body select:not([multiple]):dir(rtl) { background-position: left 12px center; }
+@media (forced-colors: active) {
+  body select:not([multiple]):is(:not([size]),[size="1"],[size="0"]) {
+    appearance: auto;
+    background-image: none;
+    padding-inline-end: 0;
+  }
+}
+body :is([data-slot="select-trigger"],[data-field-trigger],button[aria-haspopup="menu"]:has(>svg.lucide-chevron-down):not([data-ui="account"])) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 12px;
+}
+body :is([data-slot="select-trigger"],[data-field-trigger],button[aria-haspopup="menu"]:not([data-ui="account"])) > :is(svg.lucide-chevron-down,svg[data-chevron]) {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
+  flex: none;
+  margin-inline-start: auto;
+  opacity: 1;
+  color: var(--muted-foreground, #6b7280);
+}
+body [data-slot="select-trigger"] > [data-slot="select-value"] {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.content-grid > .metric-row { grid-column: 1 / -1; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.metric-row .metric-label { display: flex; align-items: center; gap: 8px; }
+.metric-label svg { color: #2563eb; flex: none; }
+.metric-row > div:nth-child(2) svg { color: #0f766e; }
+.metric-row > div:nth-child(3) svg { color: #7c3aed; }
+@media (max-width: 540px) {
+  .content-grid > .metric-row { grid-template-columns: 1fr; }
+  .content-grid > .metric-row > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border: 0; }
+  .content-grid > .metric-row > div + div { border-top: 1px solid var(--border); }
+  .content-grid > .metric-row strong { margin-left: auto; font-size: 16px; }
+}
+
+@media (max-width: 767px) {
+  .form-grid :is(select, input:not([type=radio],[type=checkbox],[type=hidden])) { min-height: 44px; }
+}
+
+@media (max-width: 767px) {
+  .form-grid .check, .people-picker label, .cell-check { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
+}
+
+/* Keep the current location available without pinning the entire action area. */
+body [data-ui="shell-header"] {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background-color: var(--background, Canvas);
+}
+
+@media (min-width: 769px) { .manual-entry { align-items: center; } .manual-entry :is(input, select) { height: 36px; } }

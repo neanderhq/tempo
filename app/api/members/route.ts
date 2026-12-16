@@ -23,33 +23,44 @@ export async function PATCH(request: Request) {
     const body = await readJson<Record<string, unknown> | null>(request);
     if (!body || typeof body.id !== 'string' || !body.id) return jsonError('Member id is required.');
     const { id, role, managerId, teamId, timezone, active } = body;
-    const [target] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, id))).limit(1);
-    if (!target) return jsonError('Member not found.', 404);
-    if (!canManageMember(actor, target) && target.id !== actor.memberId) return jsonError('You cannot manage this member.', 403);
-    if (actor.role !== 'admin' && Object.keys(body).some((field) => field !== 'id' && field !== 'timezone')) {
-      return jsonError(actor.role === 'member' ? 'Members may only update their own timezone.' : 'Managers may only update member timezone.', 403);
-    }
-    if (role !== undefined && role !== 'admin' && role !== 'manager' && role !== 'member') return jsonError('Invalid member role.');
-    if (managerId != null && (typeof managerId !== 'string' || !uuidPattern.test(managerId))) return jsonError('Invalid manager id.');
-    if (teamId != null && (typeof teamId !== 'string' || !uuidPattern.test(teamId))) return jsonError('Invalid team id.');
-    if (timezone != null && typeof timezone !== 'string') return jsonError('Timezone must be a string or null.');
-    if (active !== undefined && typeof active !== 'boolean') return jsonError('Active must be a boolean.');
-    const values: Partial<typeof members.$inferInsert> = {};
-    if (role !== undefined) values.role = role;
-    if (managerId !== undefined) values.managerId = managerId;
-    if (teamId !== undefined) values.teamId = teamId;
-    if (timezone !== undefined) values.timezone = timezone;
-    if (active !== undefined) { values.active = active; values.deactivatedAt = active ? null : new Date(); }
     return db.transaction(async (tx) => {
       await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, actor.companyId)).for('update');
-      const [current] = await tx.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, target.id)));
-      if (current.role === 'admin' && current.active && (active === false || (role !== undefined && role !== 'admin'))) {
+      const [requester] = await tx.select({
+        companyId: members.companyId,
+        memberId: members.id,
+        role: members.role,
+      }).from(members).where(and(
+        eq(members.companyId, actor.companyId),
+        eq(members.id, actor.memberId),
+        eq(members.userId, actor.userId),
+        eq(members.active, true),
+      ));
+      if (!requester) throw new Response('Active company membership required', { status: 403 });
+      const targetScope = and(eq(members.companyId, actor.companyId), eq(members.id, id));
+      const [target] = await tx.select().from(members).where(targetScope);
+      if (!target) return jsonError('Member not found.', 404);
+      if (!canManageMember(requester, target) && target.id !== requester.memberId) return jsonError('You cannot manage this member.', 403);
+      if (requester.role !== 'admin' && Object.keys(body).some((field) => field !== 'id' && field !== 'timezone')) {
+        return jsonError(requester.role === 'member' ? 'Members may only update their own timezone.' : 'Managers may only update member timezone.', 403);
+      }
+      if (role !== undefined && role !== 'admin' && role !== 'manager' && role !== 'member') return jsonError('Invalid member role.');
+      if (managerId != null && (typeof managerId !== 'string' || !uuidPattern.test(managerId))) return jsonError('Invalid manager id.');
+      if (teamId != null && (typeof teamId !== 'string' || !uuidPattern.test(teamId))) return jsonError('Invalid team id.');
+      if (timezone != null && typeof timezone !== 'string') return jsonError('Timezone must be a string or null.');
+      if (active !== undefined && typeof active !== 'boolean') return jsonError('Active must be a boolean.');
+      const values: Partial<typeof members.$inferInsert> = {};
+      if (role !== undefined) values.role = role;
+      if (managerId !== undefined) values.managerId = managerId;
+      if (teamId !== undefined) values.teamId = teamId;
+      if (timezone !== undefined) values.timezone = timezone;
+      if (active !== undefined) { values.active = active; values.deactivatedAt = active ? null : new Date(); }
+      if (target.role === 'admin' && target.active && (active === false || (role !== undefined && role !== 'admin'))) {
         const [{ adminCount }] = await tx.select({ adminCount: count() }).from(members).where(and(eq(members.companyId, actor.companyId), eq(members.role, 'admin'), eq(members.active, true)));
         if (adminCount <= 1) return jsonError('The company must keep one active admin.', 409);
       }
-      const [updated] = await tx.update(members).set(values).where(and(eq(members.companyId, actor.companyId), eq(members.id, target.id))).returning();
+      const [updated] = await tx.update(members).set(values).where(targetScope).returning();
       await audit(tx, actor.companyId, actor.memberId, 'member_updated', target.id, { changes: values });
       return jsonOk(updated);
-    });
+    }, { isolationLevel: 'read committed' });
   });
 }
