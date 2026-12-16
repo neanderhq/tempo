@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sql } from 'drizzle-orm';
 import { call, company, db, dbTotals, entry, entryCsv, expectStatus, exportText, person, pool, project } from './support/fixtures.mjs';
 
 // Route-level checks for review defects D2-D14, run against the real handlers and the isolated test database.
 // scripts/run-tests.mjs loads tests/support/resolve-app.mjs so the app's bundler-style imports resolve.
-const { timeEntries } = await import('../app/db/schema.ts');
+const { companies, timeEntries } = await import('../app/db/schema.ts');
 const { handleRouteError } = await import('../app/lib/api.ts');
 const timesheetRoute = await import('../app/api/timesheets/route.ts');
 const reviewRoute = await import('../app/api/review/route.ts');
@@ -434,6 +435,61 @@ test('a pending member role update is denied after the requester is demoted', as
   const denial = await expectStatus(response, 403);
   assert.equal(denial.error, 'Managers may only update member timezone.');
   assert.equal((await pool.query('SELECT role FROM members WHERE company_id=$1 AND id=$2', [companyId, report.id])).rows[0].role, 'member');
+  assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE company_id=$1 AND action='member_updated'", [companyId])).rowCount, 0);
+});
+
+// Change the isolated fixture after the real lock query and before authorization reads.
+function changeFixtureAfterCompanyLock(t, change) {
+  const transaction = db.transaction.bind(db);
+  t.mock.method(db, 'transaction', (run, options) => transaction(async (tx) => {
+    const select = tx.select.bind(tx);
+    t.mock.method(tx, 'select', (...args) => {
+      const builder = select(...args);
+      const from = builder.from.bind(builder);
+      t.mock.method(builder, 'from', (table) => {
+        const query = from(table);
+        if (table === companies) {
+          const execute = query.execute.bind(query);
+          t.mock.method(query, 'execute', async (...params) => {
+            assert.match(query.toSQL().sql, /\bfor update\b/i);
+            const rows = await execute(...params);
+            assert.equal((await tx.execute(change)).rowCount, 1);
+            return rows;
+          });
+        }
+        return query;
+      });
+      return builder;
+    });
+    return run(tx);
+  }, options));
+}
+
+test('the locked member update denies an inactive requester', async (t) => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  await person(companyId, 'admin');
+  const target = await person(companyId, 'member');
+  changeFixtureAfterCompanyLock(t, sql`UPDATE members SET active=false, deactivated_at=now() WHERE company_id=${companyId} AND id=${admin.id}`);
+
+  const response = await call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: target.id, role: 'manager' } });
+  assert.equal(await expectStatus(response, 403), 'Active company membership required');
+  assert.equal((await pool.query('SELECT role FROM members WHERE company_id=$1 AND id=$2', [companyId, target.id])).rows[0].role, 'member');
+  assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE company_id=$1 AND action='member_updated'", [companyId])).rowCount, 0);
+});
+
+test('the locked member update denies a timezone change after reassignment', async (t) => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const newManager = await person(companyId, 'manager');
+  const target = await person(companyId, 'member', { managerId: manager.id, timezone: 'UTC' });
+  changeFixtureAfterCompanyLock(t, sql`UPDATE members SET manager_id=${newManager.id} WHERE company_id=${companyId} AND id=${target.id}`);
+
+  const response = await call(memberRoute.PATCH, manager, '/api/members', { method: 'PATCH', body: { id: target.id, timezone: 'Europe/Paris' } });
+  assert.deepEqual(await expectStatus(response, 403), { error: 'You cannot manage this member.' });
+  assert.deepEqual((await pool.query('SELECT timezone, manager_id FROM members WHERE company_id=$1 AND id=$2', [companyId, target.id])).rows[0], {
+    timezone: 'UTC', manager_id: newManager.id,
+  });
   assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE company_id=$1 AND action='member_updated'", [companyId])).rowCount, 0);
 });
 
