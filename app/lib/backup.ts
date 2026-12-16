@@ -179,7 +179,10 @@ export async function restoreBackup(db: Database, actor: Actor, input: unknown) 
       copy.deactivated_at = restorer ? null : row.deactivated_at ?? restoredAt;
     }
     // Globally unique keys get a suffix; old invitation links cannot open the copy.
-    if (table === 'company_invitations') copy.token_hash = `${String(row.token_hash)}:restored:${newCompanyId}`;
+    if (table === 'company_invitations') {
+      copy.token_hash = `${String(row.token_hash)}:restored:${newCompanyId}`;
+      copy.mailbox_only = row.mailbox_only ?? false;
+    }
     if (table === 'delivery_jobs') {
       copy.event_key = `${String(row.event_key)}:restored:${newCompanyId}`;
       // A restored record has a new job ID and cannot use the source provider's receipt or request.
