@@ -103,7 +103,7 @@ test('managed Preview loads the mounted owner helper and rejects a null or missi
   t.after(() => rm(directory, { recursive: true, force: true }));
   const helper = join(directory, 'preview.cjs');
   const noOwner = join(directory, 'no-owner.cjs');
-  await writeFile(helper, `exports.requestPreviewOwner = async () => ${JSON.stringify(owner)};\n`);
+  await writeFile(helper, "exports.requestPreviewOwner = async () => 'owner@tempo.test';\n");
   await writeFile(noOwner, 'exports.requestPreviewOwner = async () => null;\n');
   configure(t, { NEANDER_AUTH_FIRST_PUBLISHER_URL: undefined, NEANDER_PREVIEW_ACCOUNT_LINK_HELPER: helper });
   const direct = t.mock.method(globalThis, 'fetch', () => assert.fail('Preview uses the mounted owner helper'));

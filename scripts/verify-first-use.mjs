@@ -150,7 +150,7 @@ try {
   identity = await startAuthEmulator();
   // Verify the standalone server loads the Preview adapter from outside its bundle.
   const previewHelper = join(dir, 'preview-owner.cjs');
-  writeFileSync(previewHelper, `exports.requestPreviewOwner = async () => ${JSON.stringify(publisherEmail)};\n`);
+  writeFileSync(previewHelper, "exports.requestPreviewOwner = async () => 'avery@tempo.test';\n");
   delete env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
   env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER = previewHelper;
   mail = await startManagedEmailFixture();
