@@ -70,6 +70,13 @@ jobs:
         run: pnpm test:ui
       - name: Verify the empty-database journey, scheduled mail and approval
         run: pnpm test:first-use
+      - name: Verify the gallery replays with matching pixels
+        run: |
+          captures="$(mktemp -d)"
+          trap 'rm -rf "$captures"' EXIT
+          pnpm gallery "$captures/first"
+          pnpm gallery "$captures/second"
+          node scripts/check-gallery.mjs "$captures/first" "$captures/second"
   production:
     name: Runtime security
     runs-on: ubuntu-24.04

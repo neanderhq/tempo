@@ -22,7 +22,7 @@ included:
   - PostgreSQL migrations and tenant authentication
   - Fictional studio, teammates, projects and sample timesheets
   - First-company setup, email delivery status and scheduled reminders
-thumbnail: .neander/thumbnail.png
+thumbnail: .neander/screenshots/cover.png
 screenshots:
   - .neander/screenshots/review.png
   - .neander/screenshots/reports.png
