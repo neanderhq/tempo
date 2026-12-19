@@ -2,20 +2,21 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { Client } from 'pg';
 import { freePort, waitReady } from './test-server.mjs';
-import { startAuthEmulator, startPublisherFixture, findPublisherLink } from './identity-fixture.mjs';
+import { startAuthEmulator, findPublisherLink } from './identity-fixture.mjs';
 import { startManagedEmailFixture } from './managed-email-fixture.mjs';
 import { handler as scheduleHandler } from '../lambda/jobs.mjs';
 
 const capture = process.env.TEMPO_FIRST_USE_CAPTURE;
 const port = await freePort(), dbPort = await freePort();
 const dir = mkdtempSync(join(tmpdir(), 'tempo-first-use-'));
+const dataDir = join(dir, 'postgres');
 const origin = `http://127.0.0.1:${port}`;
 const testServer = process.env.TEST_DATABASE_URL;
 const testDatabaseName = 'tempo_first_use_' + randomBytes(8).toString('hex');
@@ -34,7 +35,7 @@ const env = {
   APP_ORIGIN: origin, BETTER_AUTH_URL: origin,
   BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), JOB_TICK_SECRET: tickKey,
 };
-let server, browser, databaseStarted = false, identity, mail, scheduler, db, databaseAdmin, publisher, testDatabaseCreated = false;
+let server, browser, databaseStarted = false, identity, mail, scheduler, db, databaseAdmin, testDatabaseCreated = false;
 const scheduled = [];
 const errors = [];
 
@@ -138,8 +139,8 @@ try {
     await databaseAdmin.query('CREATE DATABASE ' + testDatabaseName);
     testDatabaseCreated = true;
   } else {
-    execFileSync('initdb', ['-D', dir, '--no-locale', '--encoding=UTF8', '-A', 'trust', '-U', 'tempo'], { env, stdio: 'ignore' });
-    execFileSync('pg_ctl', ['-D', dir, '-o', `-p ${dbPort} -h 127.0.0.1`, '-l', join(dir, 'postgres.log'), '-w', 'start'], { env, stdio: 'ignore' });
+    execFileSync('initdb', ['-D', dataDir, '--no-locale', '--encoding=UTF8', '-A', 'trust', '-U', 'tempo'], { env, stdio: 'ignore' });
+    execFileSync('pg_ctl', ['-D', dataDir, '-o', `-p ${dbPort} -h 127.0.0.1`, '-l', join(dir, 'postgres.log'), '-w', 'start'], { env, stdio: 'ignore' });
     databaseStarted = true;
   }
   execFileSync(process.execPath, ['.neander/migrate.mjs'], { env, stdio: 'inherit' });
@@ -147,8 +148,11 @@ try {
   await db.connect();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM companies')).rows[0].count, 0);
   identity = await startAuthEmulator();
-  publisher = await startPublisherFixture(publisherEmail);
-  env.NEANDER_AUTH_FIRST_PUBLISHER_URL = publisher.url;
+  // Verify the standalone server loads the Preview adapter from outside its bundle.
+  const previewHelper = join(dir, 'preview-owner.cjs');
+  writeFileSync(previewHelper, "exports.requestPreviewOwner = async () => 'avery@tempo.test';\n");
+  delete env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
+  env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER = previewHelper;
   mail = await startManagedEmailFixture();
   scheduler = createServer(async (request, response) => {
     const chunks = [];
@@ -282,7 +286,7 @@ try {
   await checkpoint(member, 'member-reopened-after-restart');
   assert.equal((await db.query('SELECT count(*)::int AS n FROM time_entries WHERE seconds=4500')).rows[0].n, 1);
   assert.deepEqual(errors, []);
-  console.log('PASS: normal entry and corrected admin setup, native identity, first client/project/task, scheduled invitations, keyboard entry and approval at 375 CSS px, no member backup access, and exact saved time after restart.');
+  console.log('PASS: standalone Preview owner lookup and corrected admin setup, native identity, first client/project/task, scheduled invitations, keyboard entry and approval at 375 CSS px, no member backup access, and exact saved time after restart.');
 } finally {
   if (browser) {
     for (const context of browser.contexts()) await context.close();
@@ -294,10 +298,9 @@ try {
     if (testDatabaseCreated) await databaseAdmin.query('DROP DATABASE ' + testDatabaseName);
     await databaseAdmin.end();
   }
-  publisher?.close();
   await identity?.close();
   await mail?.close();
   if (scheduler?.listening) await new Promise(resolve => scheduler.close(resolve));
-  if (databaseStarted) spawnSync('pg_ctl', ['-D', dir, '-m', 'immediate', 'stop'], { env, stdio: 'ignore' });
+  if (databaseStarted) spawnSync('pg_ctl', ['-D', dataDir, '-m', 'immediate', 'stop'], { env, stdio: 'ignore' });
   rmSync(dir, { recursive: true, force: true });
 }

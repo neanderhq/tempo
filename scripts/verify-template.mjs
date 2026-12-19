@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, request } from '@playwright/test';
 import { Client } from 'pg';
 import { templateFixture } from './seed-template.mjs';
-import { startAuthEmulator } from './identity-fixture.mjs';
+import { findPublisherLink, startAuthEmulator } from './identity-fixture.mjs';
 import { reviewTemplateScreens } from './template-screens.mjs';
 const exec = promisify(execFile);
 async function json(response, status = 200) {
@@ -34,8 +34,8 @@ async function main() {
   const contexts = [];
   const hostPort = Number(new URL(process.env.NEANDER_TEMPLATE_TEST_ORIGIN || 'http://127.0.0.1:8080').port || 8080);
   let identity, browser, proxy, started = false, port = hostPort;
-  async function ready() {
-    if (process.platform !== 'linux') port = Number((await exec('docker', ['port', name, '8080/tcp'])).stdout.trim().split(':').at(-1));
+  async function ready(container = name) {
+    if (process.platform !== 'linux') port = Number((await exec('docker', ['port', container, '8080/tcp'])).stdout.trim().split(':').at(-1));
     for (let attempt = 0; attempt < 120; attempt++) {
       try { if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return; } catch {}
       await delay(500);
@@ -44,6 +44,48 @@ async function main() {
   }
   async function seed() {
     await exec('pnpm', ['db:seed:template'], { env: { ...process.env, DATABASE_URL: database }, timeout: 120000 });
+  }
+  async function verifyPublishedSetup(origin, writeBundle, networking) {
+    const emptyDatabaseName = 'tempo_publish_' + randomBytes(8).toString('hex');
+    const emptyDatabase = new URL(database);
+    emptyDatabase.pathname = '/' + emptyDatabaseName;
+    const runtime = 'https://runtime.example.test';
+    const owner = 'published-owner@tempo.test';
+    const other = 'other@tempo.test';
+    const container = name + '-publish';
+    const adapter = join(directory, 'publisher.cjs');
+    const bundle = join(directory, 'publish-environment');
+    await writeFile(adapter, "exports.requestFirstPublisher = async () => Response.json({ email: 'published-owner@tempo.test' });\n", { mode: 0o644 });
+    await writeBundle(bundle, emptyDatabase, {
+      NEANDER_AUTH_CREDENTIAL_MODE: 'app-pass',
+      NEANDER_AUTH_FIRST_PUBLISHER_URL: runtime + '/cloud/auth/first-publisher',
+      NEANDER_PUBLISHED_RUNTIME_URL: runtime,
+    });
+    await db.query('CREATE DATABASE ' + emptyDatabaseName);
+    let started = false;
+    let context;
+    try {
+      await exec(process.execPath, ['.neander/migrate.mjs'], { env: { ...process.env, DATABASE_URL: emptyDatabase.href }, timeout: 120000 });
+      await exec('docker', ['run', '--detach', '--rm', '--name', container,
+        '--mount', `type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`,
+        '--mount', `type=bind,src=${adapter},dst=/run/secrets/publisher.cjs,readonly`,
+        ...networking, image], { timeout: 60000 });
+      started = true;
+      await ready(container);
+      context = await request.newContext({ baseURL: origin, ignoreHTTPSErrors: true, extraHTTPHeaders: { origin } });
+      assert.deepEqual(await json(await context.get('/api/setup/status')), { setupOpen: true });
+      const send = (email) => context.post('/api/setup', { data: { action: 'send-link', email } });
+      assert.deepEqual(await json(await send(other)), { sent: true });
+      assert.equal(await findPublisherLink(other, identity.environment), undefined);
+      assert.deepEqual(await json(await send(owner)), { sent: true });
+      assert.ok((await findPublisherLink(owner, identity.environment))?.oobCode,
+        'The built image must load the mounted publisher adapter and send the owner sign-in link');
+      console.info('PASS: empty built image loads the mounted app-pass publisher adapter and sends a sign-in link only to the verified publisher.');
+    } finally {
+      await context?.dispose();
+      if (started) await exec('docker', ['stop', container], { timeout: 30000 });
+      await db.query('DROP DATABASE ' + emptyDatabaseName);
+    }
   }
   try {
     identity = await startAuthEmulator();
@@ -57,16 +99,29 @@ async function main() {
     });
     await new Promise((resolve, reject) => { proxy.once('error', reject); proxy.listen(0, '127.0.0.1', resolve); });
     const origin = `https://127.0.0.1:${proxy.address().port}`;
-    const runtimeDatabase = new URL(database);
-    if (process.platform === 'darwin') runtimeDatabase.hostname = 'host.docker.internal';
-    const bundle = join(directory, 'environment');
-    const fixtureEnvironment = Object.entries(identity.containerEnvironment).map(([key, value]) => `${key}=${value}`).join('\n');
-    await writeFile(bundle, `${fixtureEnvironment}\nDATABASE_URL=${runtimeDatabase.href}\nBETTER_AUTH_SECRET=${secret}\nAPP_ORIGIN=${origin}\nBETTER_AUTH_URL=${origin}\nJOB_TICK_SECRET=${process.env.JOB_TICK_SECRET || secret}\n`, { mode: 0o644 });
+    async function writeBundle(path, databaseUrl, extra = {}) {
+      const runtimeDatabase = new URL(databaseUrl);
+      if (process.platform === 'darwin') runtimeDatabase.hostname = 'host.docker.internal';
+      const values = {
+        ...identity.containerEnvironment,
+        DATABASE_URL: runtimeDatabase.href,
+        BETTER_AUTH_SECRET: secret,
+        APP_ORIGIN: origin,
+        BETTER_AUTH_URL: origin,
+        JOB_TICK_SECRET: process.env.JOB_TICK_SECRET || secret,
+        ...extra,
+      };
+      const lines = Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join('');
+      await writeFile(path, lines, { mode: 0o644 });
+    }
     // Linux host networking shares the runner's loopback PostgreSQL service.
     // Docker Desktop uses its host gateway and a published container port.
     const networking = process.platform === 'linux'
       ? ['--network', 'host', '--env', `PORT=${hostPort}`]
       : ['--publish', '127.0.0.1::8080'];
+    await verifyPublishedSetup(origin, writeBundle, networking);
+    const bundle = join(directory, 'environment');
+    await writeBundle(bundle, database);
     await exec('docker', ['run', '--detach', '--name', name, '--mount', `type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`, ...networking, image], { timeout: 60000 });
     started = true;
     await ready();

@@ -15,6 +15,15 @@ require(not (ROOT / '.neander_tmp').exists(), 'Keep private tool outputs outside
 package = json.loads((ROOT / 'package.json').read_text())
 require(package['name'] == 'tempo' and package['license'] == 'MIT', 'Keep Tempo identity and MIT license')
 require(not set(package['scripts']).intersection(['preinstall', 'install', 'postinstall', 'prepare']), 'Review lifecycle hooks before execution')
+recipe = yaml.safe_load((ROOT / '.neander/compose.yaml').read_text())
+bindings = recipe['x-neander']['environment']
+require({
+    'service': 'web',
+    'name': 'NEANDER_AUTH_CREDENTIAL_MODE',
+    'required': False,
+    'source': 'provisioned',
+    'provider': 'IdentityPlatform',
+} in bindings, 'Tempo first-publisher lookup requires the web service shared credential-mode binding')
 for filename in (ROOT / '.github/workflows').glob('*.yml'):
     raw = filename.read_text()
     data = yaml.load(raw, Loader=yaml.BaseLoader)
