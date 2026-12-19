@@ -213,7 +213,8 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 
 /* Review tabs, filters, forms, tables */
 .scroll-x { position: relative; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 8px; }
-.tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; width: fit-content; max-width: 100%; background: var(--muted); border-radius: 10px; margin-bottom: 16px; }
+.tabs > button { flex: none; white-space: nowrap; }
+.tabs { display: flex; flex-wrap: nowrap; min-width: 0; gap: 2px; padding: 2px; width: fit-content; max-width: 100%; background: var(--muted); border-radius: 10px; margin-bottom: 16px; }
 .tab { flex: 0 0 auto; color: var(--muted-foreground); background: transparent; border-color: transparent; box-shadow: none; }
 .tab.active { color: var(--foreground); background: var(--background); border-color: transparent; box-shadow: 0 1px 3px #0002; }
 .tab .count { margin-left: 4px; font-variant-numeric: tabular-nums; }
