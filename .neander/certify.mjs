@@ -116,21 +116,14 @@ assert.ok(actor.member.id);
 
 let invitationId;
 let messageId;
-let recipient;
+const recipient = { address: process.env.NEANDER_CERTIFICATION_EDITOR_INBOX, token: process.env.NEANDER_CERTIFICATION_EDITOR_MAIL_TOKEN };
+assert.ok(recipient.address && recipient.token && recipient.address !== inbox, 'Require the certifier’s separate invitee inbox');
 let recipientSession;
 try {
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
     const { checkTimesheet } = await import('/clone-browser.mjs');
     await checkTimesheet(origin.origin, cookie);
   }
-  const domains = (await mailRequest('/domains'))['hydra:member'];
-  const publicDomains = domains.filter(item => item.isActive && !item.isPrivate);
-  const domain = publicDomains.find(item => item.domain === inbox.split('@').at(-1)) ?? publicDomains[0];
-  assert.ok(domain, 'A public domain is available for the disposable invitee');
-  const credentials = { address: `tempo-${randomUUID()}@${domain.domain}`, password: `Tempo-${randomUUID()}` };
-  const { id } = await mailRequest('/accounts', { method: 'POST', body: credentials, status: 201 });
-  const { token } = await mailRequest('/token', { method: 'POST', body: credentials });
-  recipient = { id, address: credentials.address, token };
   const creation = await app('/api/invitations', {
     status: 201, method: 'POST', body: { email: recipient.address, role: 'member' },
   });
@@ -171,7 +164,6 @@ try {
   await Promise.all([
     app('/api/auth/sign-out', { method: 'POST', body: {} }),
     recipientSession && app('/api/auth/sign-out', { method: 'POST', anonymous: true, headers: { Cookie: recipientSession }, body: {} }),
-    recipient && mailRequest(`/accounts/${encodeURIComponent(recipient.id)}`, { token: recipient.token, method: 'DELETE', status: 204 }),
   ]);
 }
 
