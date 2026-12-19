@@ -64,7 +64,17 @@ export async function startAuthEmulator({ env = process.env } = {}) {
     if (admin) await deleteApp(admin);
     if (previousEmulator === undefined) delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
     else process.env.FIREBASE_AUTH_EMULATOR_HOST = previousEmulator;
-    if (child.exitCode === null) { child.kill('SIGINT'); await once(child, 'exit'); }
+    if (child.exitCode === null && child.signalCode === null) {
+      // The CLI can hang during shutdown after the Auth emulator has stopped.
+      const exited = once(child, 'exit');
+      const fallback = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      try {
+        child.kill('SIGINT');
+        await exited;
+      } finally {
+        clearTimeout(fallback);
+      }
+    }
     await log.close();
     await rm(directory, { recursive: true, force: true });
   }

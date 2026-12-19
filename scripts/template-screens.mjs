@@ -39,7 +39,7 @@ async function verifyGalleryContent(page, filename) {
       break;
     case 'review':
       await page.getByRole('button', { name: 'Approve', exact: true }).first().waitFor();
-      await page.getByLabel('Client', { exact: true }).locator('option', { hasText: 'Harbor Market' }).waitFor({ state: 'attached' });
+      await page.getByRole('combobox', { name: 'Client', exact: true }).locator('option', { hasText: 'Harbor Market' }).waitFor({ state: 'attached' });
       break;
     case 'reports':
       for (const title of ['By person', 'By project', 'By client', 'By task']) {
