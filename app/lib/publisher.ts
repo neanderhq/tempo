@@ -1,28 +1,43 @@
-import { GoogleAuth } from 'google-auth-library';
+import { createRequire } from "node:module";
+import { isAbsolute } from "node:path";
 import { managedAuth, managedAuthConfiguration, authenticateIdentity } from './identity';
 
-const google = new GoogleAuth();
+const requireRuntime = createRequire("/run/secrets/package.json");
+const publisherPath = "/cloud/auth/first-publisher";
 const unavailable = () => new Response('The verified Neander publisher is temporarily unavailable.', { status: 503 });
 
 export async function publisherEmail() {
-  const endpoint = process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
-  if (!endpoint) throw new Response('Publish in Neander before setting up Tempo.', { status: 503 });
-  const url = URL.parse(endpoint);
-  const local = url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
+  const address = process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
+  const mode = process.env.NEANDER_AUTH_CREDENTIAL_MODE;
+  if (!address && !mode) {
+    const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
+    if (!helper || !isAbsolute(helper)) throw new Response("Publish in Neander before setting up Tempo.", { status: 503 });
+    let owner: unknown;
+    try { owner = await requireRuntime(helper).requestPreviewOwner(); } catch { throw unavailable(); }
+    if (owner === null) throw new Response("The original publisher needs to verify their account in Neander.", { status: 409 });
+    if (typeof owner !== "string" || !owner.trim()) throw unavailable();
+    return owner;
+  }
+  const url = URL.parse(address ?? "");
+  const local = mode === undefined && url?.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname)
     && Boolean(managedAuthConfiguration().emulator);
-  if (!url || (!local && url.protocol !== 'https:') || url.pathname !== '/cloud/auth/first-publisher'
-    || url.username || url.password || url.search || url.hash) throw unavailable();
+  if (!url || url.pathname !== publisherPath || url.username || url.password || url.search || url.hash) throw unavailable();
+  if (!local) {
+    const runtime = URL.parse(process.env.NEANDER_PUBLISHED_RUNTIME_URL ?? "");
+    if (mode !== "app-pass" || runtime?.protocol !== "https:" || runtime.href !== `${runtime.origin}/` ||
+        url.href !== new URL(publisherPath, runtime).href) throw unavailable();
+  }
   let response: Response;
   try {
-    const token = local ? undefined : await (await google.getIdTokenClient(url.href)).idTokenProvider.fetchIdToken(url.href);
-    response = await fetch(url, { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : undefined,
-      redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    response = local
+      ? await fetch(url, { method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000) })
+      : await requireRuntime("./publisher.cjs").requestFirstPublisher();
   } catch { throw unavailable(); }
-  if (response.status === 409) throw new Response('The original publisher needs to verify their account in Neander.', { status: 409 });
+  if (response.status === 409) throw new Response("The original publisher needs to verify their account in Neander.", { status: 409 });
   if (!response.ok) throw unavailable();
-  const result = await response.json();
-  if (typeof result?.email !== 'string') throw unavailable();
-  return result.email as string;
+  const body = await response.json().catch(() => null);
+  if (typeof body?.email !== "string" || !body.email.trim()) throw unavailable();
+  return body.email as string;
 }
 
 async function identityRequest(action: string, body: Record<string, unknown>) {
