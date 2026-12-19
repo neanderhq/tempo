@@ -41,7 +41,7 @@ export async function findPublisherLink(email, environment) {
   return oobCodes.findLast(link=>link.email===email&&link.requestType==='EMAIL_SIGNIN');
 }
 
-export async function startAuthEmulator() {
+export async function startAuthEmulator({ env = process.env } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tempo-auth-'));
   const [authPort, hubPort, loggingPort] = await Promise.all([unusedPort(), unusedPort(), unusedPort()]);
   const projectId = 'demo-tempo-' + randomUUID().slice(0, 8);
@@ -54,7 +54,7 @@ export async function startAuthEmulator() {
   const log = await open(logPath, 'wx+', 0o600);
   const child = spawn(process.execPath, [require.resolve('firebase-tools/lib/bin/firebase.js'), 'emulators:start',
     '--only', 'auth', '--project', projectId, '--config', configFile], {
-    cwd: directory, env: { ...process.env, CI: 'true', FIREBASE_CLI_DISABLE_UPDATE_CHECK: 'true' },
+    cwd: directory, env: { ...env, CI: 'true', FIREBASE_CLI_DISABLE_UPDATE_CHECK: 'true' },
     stdio: ['ignore', log.fd, log.fd],
   });
   const endpoint = '127.0.0.1:' + authPort;

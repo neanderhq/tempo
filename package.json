@@ -21,6 +21,7 @@
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
     "test:production": "node scripts/verify-production.mjs",
     "test:ui": "node scripts/ui-check.mjs",
+    "gallery": "node scripts/gallery.mjs",
     "test:first-use": "node scripts/verify-first-use.mjs",
     "perf": "node scripts/perf.mjs",
     "db:seed:template": "node --env-file-if-exists=.env.local scripts/seed-template.mjs",
