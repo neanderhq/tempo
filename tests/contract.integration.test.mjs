@@ -196,6 +196,66 @@ test('an active demoted manager loses timesheet access and the fallback reviewer
   assert.deepEqual(parseCsv(await exportText(fallbackExport)).slice(1, -1).map(row => row[0]), [visible]);
 });
 
+test('a member corrects a saved manual entry in place and the reviewer sees the corrected allocation', async () => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const worker = await person(companyId, 'member', { managerId: manager.id });
+  const original = await project(companyId, [worker.id]);
+  const destination = await project(companyId, [worker.id]);
+  const unassigned = await project(companyId);
+  const createTask = async (target, name, archivedAt = null) => (await pool.query(
+    'INSERT INTO tasks (company_id, project_id, name, archived_at) VALUES ($1, $2, $3, $4) RETURNING id',
+    [companyId, target.id, name, archivedAt],
+  )).rows[0].id;
+  const originalTask = await createTask(original, 'Discovery');
+  const destinationTask = await createTask(destination, 'Design');
+  const archivedTask = await createTask(destination, 'Archived design', new Date());
+  const week = '2026-10-05';
+  const workDate = '2026-10-06';
+  const created = await expectStatus(await addEntry(worker, { projectId: original.id, taskId: originalTask, workDate, seconds: 1800 }), 201);
+  const captured = await expectStatus(await addEntry(worker, {
+    projectId: original.id, workDate: '2026-10-13', startedAt: '2026-10-13T09:00:00Z', endedAt: '2026-10-13T09:30:00Z',
+  }), 201);
+  const patch = (changes, actor = worker) => call(entryRoute.PATCH, actor, '/api/time-entries', {
+    method: 'PATCH', body: { id: created.id, expectedVersion: created.version, ...changes },
+  });
+  const correction = { projectId: destination.id, taskId: destinationTask, duration: '1:15', notes: 'Corrected project allocation' };
+
+  await expectStatus(await patch({ projectId: unassigned.id }), 403);
+  await expectStatus(await patch({ projectId: unassigned.id }, manager), 403);
+  await expectStatus(await patch({ ...correction, taskId: originalTask }), 400);
+  await expectStatus(await patch({ ...correction, taskId: archivedTask }), 409);
+  await expectStatus(await patch({ ...correction, id: captured[0].id }), 409);
+  await expectStatus(await patch({ ...correction, expectedVersion: created.version + 1 }), 409);
+  await pool.query('UPDATE projects SET archived_at=now() WHERE id=$1', [destination.id]);
+  await expectStatus(await patch(correction), 409);
+  await pool.query('UPDATE projects SET archived_at=NULL WHERE id=$1', [destination.id]);
+
+  const moved = await expectStatus(await patch({ projectId: destination.id }), 200);
+  assert.deepEqual([moved.id, moved.projectId, moved.taskId], [created.id, destination.id, null]);
+  const corrected = await expectStatus(await patch({ ...correction, expectedVersion: moved.version }), 200);
+  assert.deepEqual([corrected.id, corrected.projectId, corrected.taskId, corrected.seconds, corrected.notes, corrected.version],
+    [created.id, destination.id, destinationTask, 4500, correction.notes, moved.version + 1]);
+  await expectStatus(await patch(correction), 409);
+
+  const saved = await expectStatus(await call(entryRoute.GET, worker, `/api/time-entries?from=${workDate}&to=${workDate}`, { method: 'GET' }), 200);
+  assert.deepEqual(saved, [corrected]);
+  const report = await expectStatus(await call(reportRoute.GET, worker, `/api/reports?from=${workDate}&to=${workDate}`, { method: 'GET' }), 200);
+  assert.equal(report.totals.seconds, 4500);
+  assert.deepEqual(report.byProject.map((row) => [row.projectId, Number(row.seconds)]), [[destination.id, 4500]]);
+
+  const submitted = await submit(worker, week);
+  const latestCorrection = { projectId: original.id, taskId: originalTask, expectedVersion: corrected.version };
+  await expectStatus(await patch(latestCorrection), 409);
+  const review = await expectStatus(await call(timesheetRoute.GET, manager, `/api/timesheets?memberId=${worker.id}&weekStartDate=${week}`, { method: 'GET' }), 200);
+  assert.equal(review.timesheet.state, 'submitted');
+  assert.equal(review.totals.totalSeconds, 4500);
+  assert.deepEqual(review.entries.map(({ id, projectId, taskId, seconds, notes }) => [id, projectId, taskId, seconds, notes]),
+    [[created.id, destination.id, destinationTask, 4500, correction.notes]]);
+  await approve(manager, submitted);
+  await expectStatus(await patch(latestCorrection), 409);
+});
+
 test('an approved week is frozen on every day, including empty days and timer stops; the cutoff locks earlier dates and imports', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');

@@ -116,14 +116,11 @@ assert.ok(actor.member.id);
 
 let invitationId;
 let messageId;
+let correctedEntryId;
 const recipient = { address: process.env.NEANDER_CERTIFICATION_EDITOR_INBOX, token: process.env.NEANDER_CERTIFICATION_EDITOR_MAIL_TOKEN };
 assert.ok(recipient.address && recipient.token && recipient.address !== inbox, 'Require the certifier’s separate invitee inbox');
 let recipientSession;
 try {
-  if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
-    const { checkTimesheet } = await import('/clone-browser.mjs');
-    await checkTimesheet(origin.origin, cookie);
-  }
   const creation = await app('/api/invitations', {
     status: 201, method: 'POST', body: { email: recipient.address, role: 'member' },
   });
@@ -160,6 +157,60 @@ try {
   assert.equal(joined.member.companyId, actor.member.companyId);
   const invitee = await (await app('/api/me', { anonymous: true, headers: { Cookie: recipientSession } })).json();
   assert.ok(invitee.member.id && invitee.member.id === joined.member.id, 'The invitee session can access its new membership');
+
+  const post = async (path, body) => (await app(path, { method: 'POST', status: 201, body })).json();
+  const memberApp = (path, options) => app(path, { ...options, headers: { Cookie: recipientSession } });
+  const client = await post('/api/clients', { name: 'Fictional certification client' });
+  const original = await post('/api/projects', { clientId: client.id, name: 'Fictional Discovery', code: 'DISC', memberIds: [invitee.member.id] });
+  const destination = await post('/api/projects', { clientId: client.id, name: 'Fictional Design', code: 'DSGN', memberIds: [invitee.member.id] });
+  const originalTask = await post('/api/tasks', { projectId: original.id, name: 'Discovery workshop' });
+  const destinationTask = await post('/api/tasks', { projectId: destination.id, name: 'Interface design' });
+  const notes = 'Corrected project allocation';
+  const correction = { projectId: destination.id, taskId: destinationTask.id, duration: '1:15', notes };
+
+  let created;
+  if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
+    const { checkTimesheet } = await import('/clone-browser.mjs');
+    created = await checkTimesheet(origin.origin, recipientSession, { original, originalTask, destination, destinationTask, notes });
+  } else {
+    const workDate = new Date().toISOString().slice(0, 10);
+    created = await (await memberApp('/api/time-entries', {
+      method: 'POST', status: 201, body: { projectId: original.id, taskId: originalTask.id, workDate, duration: '0:30' },
+    })).json();
+    const saved = await (await memberApp('/api/time-entries', {
+      method: 'PATCH', body: { id: created.id, expectedVersion: created.version, ...correction },
+    })).json();
+    assert.equal(saved.id, created.id, 'The edit preserves the saved entry ID');
+  }
+
+  const range = `from=${created.workDate}&to=${created.workDate}`;
+  const [rows, report] = await Promise.all([
+    memberApp(`/api/time-entries?${range}`).then(response => response.json()),
+    memberApp(`/api/reports?${range}`).then(response => response.json()),
+  ]);
+  const expected = [created.id, destination.id, destinationTask.id, 4500, notes];
+  const fields = ({ id, projectId, taskId, seconds, notes }) => [id, projectId, taskId, seconds, notes];
+  assert.deepEqual(rows.map(fields), [expected], 'Reload returns one corrected row and the daily total is 4,500 seconds');
+  assert.equal(report.totals.seconds, 4500);
+  assert.deepEqual(report.byProject.map(row => [row.projectId, Number(row.seconds)]), [[destination.id, 4500]],
+    'The project report counts the correction only under the destination project');
+
+  const day = `workDate=${created.workDate}`;
+  if (!process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
+    const draft = await (await memberApp(`/api/timesheets?${day}`)).json();
+    assert.equal(draft.totals.totalSeconds, 4500, 'The draft week totals 4,500 seconds');
+    await memberApp('/api/timesheets', {
+      method: 'POST', body: { action: 'submit', workDate: created.workDate, expectedVersion: draft.timesheet.version },
+    });
+  }
+  const review = await (await app(`/api/timesheets?memberId=${invitee.member.id}&${day}`)).json();
+  assert.equal(review.timesheet.state, 'submitted');
+  assert.equal(review.totals.totalSeconds, 4500);
+  assert.deepEqual(review.entries.map(fields), [expected], 'The reviewer sees the corrected entry exactly once');
+  await memberApp('/api/time-entries', {
+    method: 'PATCH', status: 409, body: { id: created.id, expectedVersion: rows[0].version, projectId: original.id, taskId: originalTask.id },
+  });
+  correctedEntryId = created.id;
 } finally {
   await Promise.all([
     app('/api/auth/sign-out', { method: 'POST', body: {} }),
@@ -169,7 +220,7 @@ try {
 
 await writeFile(process.argv[2], JSON.stringify({
   auth: { status: 'passed', reference: `member:${actor.member.id}` },
-  database: { status: 'passed', reference: `invitation:${invitationId}` },
+  database: { status: 'passed', reference: `corrected-time-entry:${correctedEntryId}` },
   email: { status: 'passed', reference: `message:${messageId}` },
   scheduling: { status: 'passed', reference: `scheduled-invitation:${messageId}` },
   functions: { status: 'passed', reference: `tempo-jobs-delivery:${messageId}` },

@@ -1,7 +1,7 @@
 import { and, eq, gte, isNull, lte } from 'drizzle-orm';
-import { companies, members, projectMembers, projects, tasks, timeEntries } from '../../db/schema';
+import { companies, members, projectMembers, tasks, timeEntries } from '../../db/schema';
 import { parseDuration, splitByLocalDate, validateCapturedInterval } from '../../lib/time';
-import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks } from '../../lib/timesheet';
+import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, type Tx } from '../../lib/timesheet';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
 import { validateEntryTarget, validateWorkDates } from '../../lib/time-entry-validation';
 import type { Database } from '../../db';
@@ -14,12 +14,22 @@ async function targetMember(db: Parameters<typeof requireProjectAccess>[0], acto
   return member;
 }
 
-async function requireTargetProject(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string, projectId: string) {
-  await requireProjectAccess(db, actor, projectId, true);
+async function requireTargetProject(db: Database | Tx, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string, projectId: string, lock?: 'share') {
+  const project = await requireProjectAccess(db, actor, projectId, true, lock);
   if (memberId !== actor.memberId) {
-    const [membership] = await db.select({ id: projectMembers.memberId }).from(projectMembers).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.projectId, projectId), eq(projectMembers.memberId, memberId))).limit(1);
+    const query = db.select({ id: projectMembers.memberId }).from(projectMembers).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.projectId, projectId), eq(projectMembers.memberId, memberId))).limit(1);
+    const [membership] = await (lock ? query.for(lock) : query);
     if (!membership) throw new Response('The target member requires project membership.', { status: 403 });
   }
+  return project;
+}
+
+async function requireEntryTask(db: Database | Tx, companyId: string, projectId: string, taskId: string, lock?: 'share') {
+  const query = db.select().from(tasks).where(and(eq(tasks.companyId, companyId), eq(tasks.id, taskId), eq(tasks.projectId, projectId))).limit(1);
+  const [task] = await (lock ? query.for(lock) : query);
+  if (!task) throw jsonError('Task does not belong to the project.');
+  if (task.archivedAt) throw jsonError('Archived tasks cannot receive new time.', 409);
+  return task;
 }
 
 export async function GET(request: Request) {
@@ -43,20 +53,12 @@ export async function POST(request: Request) {
     const body = await readJson<EntryBody>(request);
     const member = await targetMember(db, actor, body.memberId ?? actor.memberId);
     if (!body.projectId || !body.workDate) return jsonError('Project and work date are required.');
-    await requireTargetProject(db, actor, member.id, body.projectId);
-    const [project] = await db.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, body.projectId))).limit(1);
-    if (!project) return jsonError('Project not found.', 404);
+    const project = await requireTargetProject(db, actor, member.id, body.projectId);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     const memberTimezone = member.timezone ?? company?.timezone ?? 'UTC';
     const targetError = await validateEntryTarget(db, actor.companyId, member, project, body.workDate, memberTimezone, company?.cutoffLockDate ?? null, member.id !== actor.memberId);
     if (targetError) return jsonError(targetError.message, targetError.status);
-    let taskBillable: boolean | undefined;
-    if (body.taskId) {
-      const [task] = await db.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, body.taskId), eq(tasks.projectId, body.projectId))).limit(1);
-      if (!task) return jsonError('Task does not belong to the project.', 400);
-      if (task.archivedAt) return jsonError('Archived tasks cannot receive new time.', 409);
-      taskBillable = task.billable;
-    }
+    const taskBillable = body.taskId ? (await requireEntryTask(db, actor.companyId, body.projectId, body.taskId)).billable : undefined;
     const notes = body.notes?.trim() ?? '';
     const billable = body.billable ?? taskBillable ?? project.billableDefault;
     if (body.startedAt || body.endedAt) {
@@ -106,6 +108,14 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     await requireTargetProject(db, actor, entry.memberId, entry.projectId);
     const expectedVersion = body.expectedVersion;
+    const correcting = !body.deleted && (body.projectId !== undefined || body.taskId !== undefined);
+    if (correcting) {
+      if (body.projectId !== undefined && (typeof body.projectId !== 'string' || !body.projectId.trim())) return jsonError('Project id is required.');
+      if (body.taskId != null && (typeof body.taskId !== 'string' || !body.taskId.trim())) return jsonError('Choose a task or use null to clear it.');
+      if (entry.source !== 'manual' || entry.startedAt || entry.endedAt || body.startedAt !== undefined || body.endedAt !== undefined) {
+        return jsonError('Only manual duration entries can be reassigned.', 409);
+      }
+    }
     let segment: ReturnType<typeof splitByLocalDate>[number] | undefined;
     // Existing captured intervals remain authoritative even for a notes-only edit.
     if (!body.deleted && (body.startedAt !== undefined || body.endedAt !== undefined || entry.startedAt || entry.endedAt)) {
@@ -123,9 +133,20 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     const result = await db.transaction(async (tx) => {
       const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, workDate], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
       const [current] = await tx.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), isNull(timeEntries.deletedAt))).for('update');
-      if (!current || current.version !== expectedVersion) return { conflict: true, current: current ?? entry };
+      if (!current || current.version !== expectedVersion || current.version !== entry.version) return { conflict: true, current: current ?? entry };
       if (body.deleted) { const [deleted] = await tx.update(timeEntries).set({ deletedAt: new Date(), version: current.version + 1 }).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning(); await invalidateSubmitted(tx, actor.memberId, locked); return { row: deleted }; }
       const values: Partial<typeof timeEntries.$inferInsert> = { notes: body.notes, billable: body.billable, version: current.version + 1, updatedAt: new Date() };
+      if (correcting) {
+        if (locked.some((week) => week.state === 'submitted')) throw jsonError('Withdraw the submitted week before editing this entry.', 409);
+        const projectId = body.projectId ?? current.projectId;
+        const projectChanged = projectId !== current.projectId;
+        const taskId = body.taskId === undefined ? (projectChanged ? null : current.taskId) : body.taskId;
+        const project = await requireTargetProject(tx, actor, current.memberId, projectId, 'share');
+        if (project.archivedAt && (projectChanged || taskId !== current.taskId)) throw jsonError('Archived projects cannot receive new time.', 409);
+        if (taskId && (projectChanged || taskId !== current.taskId)) await requireEntryTask(tx, actor.companyId, projectId, taskId, 'share');
+        values.projectId = projectId;
+        values.taskId = taskId;
+      }
       values.workDate = workDate;
       if (seconds !== undefined) values.seconds = seconds;
       if (segment) {
