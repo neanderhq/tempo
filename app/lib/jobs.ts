@@ -58,7 +58,8 @@ export function appOrigin() {
 }
 
 export async function canAdmitInvitation(tx: Tx, companyId: string) {
-  const limit = 20;
+  // The normal worker handles up to 20 jobs per minute. One company can admit half that many invitations.
+  const limit = 10;
   // Serialize admission and insertion for this company. Count against the clock after acquiring the lock.
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext('tempo-invitation-admission'), hashtext(${companyId}))`);
   const recent = await tx.select({ id: deliveryJobs.id }).from(deliveryJobs).where(and(
@@ -361,9 +362,10 @@ export async function runJobs(options: { db?: Database; now?: Date; limit?: numb
     return rows[0]?.locked ? enqueueDueReminders(tx, options.now) : 0;
   });
   const results: { id: string; status: string }[] = [];
-  // Reserve up to five claims for recovery. Unused slots go back to the shared queue.
-  let recoverySlots = 5;
-  for (let index = 0; index < (options.limit ?? 20); index += 1) {
+  const limit = options.limit ?? 20;
+  // Reserve a quarter of the batch, up to five claims. Unused slots go back to the shared queue.
+  let recoverySlots = Math.min(5, Math.floor(limit / 4));
+  for (let index = 0; index < limit; index += 1) {
     const recovery = index < recoverySlots ? await claimNext(db, true) : null;
     if (!recovery) recoverySlots = 0;
     const job = recovery ?? await claimNext(db);

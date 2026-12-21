@@ -676,7 +676,7 @@ test('invitation creation, replacement and reissue share a per-company admission
   const { invitation, record } = await invite(admin);
   await pool.query("DELETE FROM verification WHERE id = 'tempo-invite:' || $1", [invitation.id]);
   await pool.query("UPDATE delivery_jobs SET status='rejected', managed_request='fixture' WHERE id=$1", [record.id]);
-  for (let index = 0; index < 18; index += 1) await queued(companyId);
+  for (let index = 0; index < 8; index += 1) await queued(companyId);
 
   const create = (actor) => call(invitationRoute.POST, actor, '/api/invitations', {
     body: { email: `${randomUUID()}@example.invalid` },
@@ -694,7 +694,7 @@ test('invitation creation, replacement and reissue share a per-company admission
   assert.equal(rows.length, 2);
   assert.equal(rows.find(({ id }) => id === invitation.id).status, 'pending');
   const { rowCount } = await pool.query("SELECT id FROM delivery_jobs WHERE company_id=$1 AND kind='invitation'", [companyId]);
-  assert.equal(rowCount, 20);
+  assert.equal(rowCount, 10);
   await expectStatus(await create(otherAdmin), 201);
   await pool.query("UPDATE delivery_jobs SET created_at = now() - interval '2 minutes' WHERE company_id=$1", [companyId]);
   await expectStatus(await create(admin), 201);
