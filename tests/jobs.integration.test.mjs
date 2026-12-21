@@ -678,12 +678,14 @@ test('invitation creation, replacement and reissue share a per-company admission
   await pool.query("UPDATE delivery_jobs SET status='rejected', managed_request='fixture' WHERE id=$1", [record.id]);
   for (let index = 0; index < 8; index += 1) await queued(companyId);
 
-  const create = (actor) => call(invitationRoute.POST, actor, '/api/invitations', {
-    body: { email: `${randomUUID()}@example.invalid` },
+  const create = (actor, email = `${randomUUID()}@example.invalid`) => call(invitationRoute.POST, actor, '/api/invitations', {
+    body: { email },
   });
   const responses = await Promise.all([create(admin), create(admin)]);
   assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 429]);
-  assert.deepEqual(await expectStatus(await create(manager), 202), { message: 'Invitation request received.' });
+  const rateLimited = { error: 'Too many invitations. Try again in a minute.' };
+  assert.deepEqual(await expectStatus(await create(manager), 429), rateLimited);
+  assert.deepEqual(await expectStatus(await create(manager, invitation.email), 429), rateLimited);
   await expectStatus(await call(invitationRoute.POST, admin, '/api/invitations', {
     body: { action: 'replace', invitationId: invitation.id },
   }), 429);
@@ -697,7 +699,9 @@ test('invitation creation, replacement and reissue share a per-company admission
   assert.equal(rowCount, 10);
   await expectStatus(await create(otherAdmin), 201);
   await pool.query("UPDATE delivery_jobs SET created_at = now() - interval '2 minutes' WHERE company_id=$1", [companyId]);
-  await expectStatus(await create(admin), 201);
+  const acknowledgment = { message: 'Invitation request received.' };
+  assert.deepEqual(await expectStatus(await create(manager, invitation.email), 202), acknowledgment);
+  assert.deepEqual(await expectStatus(await create(manager), 202), acknowledgment);
 });
 
 test('a scheduled tick reserves five claims for password resets and keeps the shared limit', async () => {

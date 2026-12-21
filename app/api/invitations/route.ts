@@ -88,7 +88,7 @@ export async function POST(request: Request) {
     const acknowledged = () => jsonOk({ message: 'Invitation request received.' }, 202);
     return db.transaction(async (tx) => {
       if (!await canAdmitInvitation(tx, actor.companyId)) {
-        return managerSubmission ? acknowledged() : jsonError('Too many invitations. Try again in a minute.', 429);
+        return jsonError('Too many invitations. Try again in a minute.', 429);
       }
       let previous: typeof companyInvitations.$inferSelect | undefined;
       if (replacementId) {
