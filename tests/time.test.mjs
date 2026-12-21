@@ -4,10 +4,11 @@ import { intervalsOverlap, parseDuration, splitByLocalDate } from '../app/lib/ti
 
 test('duration parsing preserves exact whole seconds', () => {
   assert.equal(parseDuration('1:30'), 5400);
+  assert.equal(parseDuration('1:30:01'), 5401);
   assert.equal(parseDuration(' 1.25 '), 4500);
   assert.equal(parseDuration('0.01'), 36);
   assert.equal(parseDuration('24:00'), 86400);
-  for (const value of ['0', '24:01', '1:60', '-1', '1.0001', '1e2', '']) {
+  for (const value of ['0', '24:01', '24:00:01', '1:60', '0:00:60', '-1', '1.0001', '1e2', '']) {
     assert.throws(() => parseDuration(value), value);
   }
 });
