@@ -585,7 +585,7 @@ test('ordinary routes and scheduled jobs emit complete matching HTML and text fo
       await run({ now });
       const post = providerCalls(record.id).find(({ method }) => method === 'POST');
       assert.equal(post.body.to, to);
-      assert.match(post.body.subject, /Tempo/);
+      assert.match(post.body.subject, /Time Tracking/);
       assert.match(post.body.html, /<html lang="en">/);
       assert.match(post.body.html, /data-preview/);
       assert.ok(!post.body.html.includes('<strong>Studio</strong>'));

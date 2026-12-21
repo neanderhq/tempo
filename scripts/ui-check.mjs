@@ -59,7 +59,7 @@ async function signIn(context, person, { wrongFirst = false } = {}) {
   const page = await context.newPage();
   page.on('pageerror', (error) => pageErrors.push(`${person.role}: ${error.message}`));
   await page.goto(`${origin}/login`);
-  assert.equal(await page.title(), 'Sign in · Tempo');
+  assert.equal(await page.title(), 'Sign in · Time Tracking');
   await page.getByLabel('Email').fill(person.email);
   if (wrongFirst) {
     await page.getByLabel('Password').fill(`${password}-wrong`);
@@ -105,9 +105,9 @@ try {
   browser = await chromium.launch({ headless: true });
   const setupPage = await browser.newPage({ viewport: phone, timezoneId: 'Europe/Rome' });
   await setupPage.goto(origin);
-  await setupPage.getByRole('link', { name: 'Set up Tempo', exact: true }).press('Enter');
+  await setupPage.getByRole('link', { name: 'Set up Time Tracking', exact: true }).press('Enter');
   setupPage.on('pageerror', (error) => pageErrors.push(`setup: ${error.message}`));
-  await setupPage.getByRole('heading', { name: 'Set up Tempo' }).waitFor();
+  await setupPage.getByRole('heading', { name: 'Set up Time Tracking' }).waitFor();
   await setupPage.getByLabel('Email',{exact:true}).fill(setupEmail);
   await setupPage.getByRole('button',{name:'Send sign-in link'}).click();
   await setupPage.getByRole('status').filter({hasText:'check your email'}).waitFor();

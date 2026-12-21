@@ -56,7 +56,7 @@ test('renderEmail escapes user content in HTML and keeps a plain-text version', 
   assert.ok(html.includes('Join &quot;Acme &amp; Co&quot; &lt;script&gt;'));
   assert.ok(html.includes('on behalf of &lt;Acme&gt;'));
   assert.ok(html.includes('href="https://tempo.example.com/invite/abc?x=1&amp;y=2"'));
-  assert.ok(text.startsWith('Tempo\n'));
+  assert.ok(text.startsWith('Time Tracking\n'));
   assert.ok(text.includes('Accept invitation: https://tempo.example.com/invite/abc?x=1&y=2'));
   assert.ok(!renderEmail({ kind: 'invitation', subject: 's', text: 't', link: 'javascript:alert(1)' }).html.includes('javascript:'));
 });
@@ -97,7 +97,7 @@ test('current attribution bounds oversized company names without splitting a gra
   }
 });
 
-test('every queued email names Tempo in its subject and body', async () => {
+test('every queued email names Time Tracking in its subject and body', async () => {
   const { readFile } = await import('node:fs/promises');
   const sources = ['app/lib/auth.ts', 'app/lib/jobs.ts', 'app/api/invitations/route.ts'];
   const found = [];
@@ -107,7 +107,7 @@ test('every queued email names Tempo in its subject and body', async () => {
   }
   assert.equal(found.length, 4, JSON.stringify(found));
   for (const mail of found) {
-    assert.match(mail.subject, /\bTempo\b/, `${mail.file}: ${mail.subject}`);
-    assert.match(renderEmail({ kind: 'review_due', subject: mail.subject, text: mail.text }).html, /Tempo/);
+    assert.match(mail.subject, /\bTime Tracking\b/, `${mail.file}: ${mail.subject}`);
+    assert.match(renderEmail({ kind: 'review_due', subject: mail.subject, text: mail.text }).html, /Time Tracking/);
   }
 });
