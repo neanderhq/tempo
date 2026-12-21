@@ -1,12 +1,12 @@
-# Tempo
+# Time Tracking
 
-Tempo is an open-source team time-tracking application, inspired by Harvest's time and approval workflows. Record time with a timer or manual entries, organize clients and projects, submit weekly timesheets and review team effort. Tempo has its own branding and implementation and is not affiliated with Harvest.
+Time Tracking is an open-source team time-tracking application, inspired by Harvest's time and approval workflows. Record time with a timer or manual entries, organize clients and projects, submit weekly timesheets and review team effort. Time Tracking has its own branding and implementation and is not affiliated with Harvest.
 
-![Tempo timesheet](.neander/thumbnail.png)
+![Time Tracking timesheet](.neander/thumbnail.png)
 
 ## Use with Neander
 
-Tempo is a reusable [Neander](https://neander.ai) template. Selecting it creates an ordinary project from a pinned source revision, with fresh Git history. The initial Publish uses a verified application image, runs PostgreSQL migrations and initializes fictional sample data. Continue by prompting Neander to edit your project, then republish through the normal workflow.
+Time Tracking is a reusable [Neander](https://neander.ai) template. Selecting it creates an ordinary project from a pinned source revision, with fresh Git history. The initial Publish uses a verified application image, runs PostgreSQL migrations and initializes fictional sample data. Continue by prompting Neander to edit your project, then republish through the normal workflow.
 
 The public repository contains the application, publishing recipe, sample data and credential-free CI. Neander's private publisher builds and verifies committed source, scans the actual image and registers completed releases. It stores images in Artifact Registry and release metadata/gallery assets in Cloud Storage; source stays on GitHub. This repository is not a hosted demo, and selecting a template does not update someone else's project.
 
@@ -30,7 +30,7 @@ mise exec -- pnpm db:seed:template
 mise exec -- pnpm dev
 ```
 
-Publish through Neander for the managed identity, mail and scheduling services. The normal workspace entry offers **Set up Tempo** when the database is empty. Verify the email address you published with in Neander. Use that email link to create your workspace, then create a client and project and invite the first manager and member.
+Publish through Neander for the managed identity, mail and scheduling services. The normal workspace entry offers **Set up Time Tracking** when the database is empty. Verify the email address you published with in Neander. Use that email link to create your workspace, then create a client and project and invite the first manager and member.
 
 The catalog sample contains six fictional accounts at the reserved `tempo.test` domain: `admin`, `manager-001`, and `member-001` through `member-004`. Sign in using the generated `DEMO_PASSWORD` against managed or disposable test identity. The seed creates two weeks of sample time, clients, projects and review history. Running it again preserves edited records and password data. Omit it for first-company setup. The larger `pnpm db:seed` performance fixture is separate and restricted to a disposable loopback database.
 
@@ -53,7 +53,7 @@ mise exec -- pnpm test:first-use
 
 Tempo sends invitations, password resets and approved reminder types through Neander-managed email. The managed email binding supplies `NEANDER_EMAIL_API_URL` when the AWS foundation enables send recovery. Check **Email & jobs** for delivery outcomes. New accounts require the link delivered to the invited address. Existing accounts can accept a shared link after signing in with the invited address. Reserved `.test` addresses are never sent.
 
-The managed schedule calls Tempo through a provisioned function once a minute, including when the app is idle. Keep generated runtime secrets stable so existing encrypted mail jobs can still be read. A managed request uses the same durable job ID and email content when recovering a lost queue acknowledgement. Tempo checks the provider receipt after Neander queues the email. See [limitations](docs/limitations.md) for delivery details.
+The managed schedule calls Time Tracking through a provisioned function once a minute, including when the app is idle. Keep generated runtime secrets stable so existing encrypted mail jobs can still be read. A managed request uses the same durable job ID and email content when recovering a lost queue acknowledgement. Time Tracking checks the provider receipt after Neander queues the email. See [limitations](docs/limitations.md) for delivery details.
 
 ## License
 

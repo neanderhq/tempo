@@ -50,7 +50,7 @@ async function waitForInvitation(recipient, acceptPath) {
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
     for (const listed of (await mailRequest('/messages', recipient))['hydra:member']) {
-      if (inspected.has(listed.id) || listed.subject !== 'You have been invited to Tempo') continue;
+      if (inspected.has(listed.id) || listed.subject !== 'You have been invited to Time Tracking') continue;
       inspected.add(listed.id);
       const message = await mailRequest(`/messages/${encodeURIComponent(listed.id)}`, recipient);
       if (!message.to.some(item => item.address === recipient.address)) continue;

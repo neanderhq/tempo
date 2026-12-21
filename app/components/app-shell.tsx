@@ -21,7 +21,7 @@ type Page = 'timesheet' | 'review' | 'reports' | 'settings' | 'invitations' | 'i
 export const canReview = (viewer: Viewer) => viewer.member.role !== 'member' || viewer.company.fallbackApproverId === viewer.member.id;
 
 export function Brand({ auth = false }: { auth?: boolean }) {
-  return <div className="brand"><span className="brand-mark" data-ui="brand-mark" data-auth={auth ? "" : undefined} aria-hidden="true"><ProductIcon /></span><span data-ui="brand-name">Tempo</span></div>;
+  return <div className="brand"><span className="brand-mark" data-ui="brand-mark" data-auth={auth ? "" : undefined} aria-hidden="true"><ProductIcon /></span><span data-ui="brand-name">Time Tracking</span></div>;
 }
 
 export function AuthCard({ children }: { children: ReactNode }) {
@@ -75,7 +75,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
         else if (code === 400 && /multiple active company/i.test(caught instanceof Error ? caught.message : '')) {
           try { setMemberships(await apiRequest<Membership[]>('/api/companies')); setStatus('choose'); }
           catch (inner) { setError(errorMessage(inner, 'Unable to load your companies.')); setStatus('error'); }
-        } else { setError(errorMessage(caught, 'Unable to load Tempo.')); setStatus('error'); }
+        } else { setError(errorMessage(caught, 'Unable to load Time Tracking.')); setStatus('error'); }
         return;
       }
     }
@@ -103,15 +103,15 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
     const { pathname, search, hash } = window.location;
     const signInHref = `/login?next=${encodeURIComponent(pathname + search + hash)}`;
     return <AuthCard>
-      <h1>{setupOpen ? 'Set up your Tempo workspace' : 'Sign in to Tempo'}</h1>
+      <h1>{setupOpen ? 'Set up your Time Tracking workspace' : 'Sign in to Time Tracking'}</h1>
       <p className="muted">{setupOpen ? 'Use the email address you published with in Neander to set up the first company.' : 'Sign in to track time and review your timesheets.'}</p>
-      <a className="start-button" href={setupOpen ? '/setup' : signInHref}>{setupOpen ? 'Set up Tempo' : 'Open sign in'}</a>
+      <a className="start-button" href={setupOpen ? '/setup' : signInHref}>{setupOpen ? 'Set up Time Tracking' : 'Open sign in'}</a>
       {setupOpen && <div className="auth-alt"><Link className="auth-secondary setup-sign-in" href={signInHref}>Sign in</Link></div>}
     </AuthCard>;
   }
   if (status === 'setup') return <AuthCard><h1>Company setup required</h1><p className="muted">Your account needs an active company membership before the workspace can load. If you received an invitation, open its link.</p><a className="start-button" href="/login">Return to sign in</a></AuthCard>;
-  if (status === 'choose') return <AuthCard><h1>Choose a company</h1><p className="muted">You belong to more than one Tempo company.</p><div className="choice-list">{memberships.map((row) => <button key={row.company.id} className="outline-button" onClick={() => chooseCompany(row.company.id)}>{row.company.name} <small>({row.membership.role})</small></button>)}</div></AuthCard>;
-  if (status === 'error' || !viewer) return <AuthCard><h1>Tempo could not load</h1><ErrorNote message={error} /><button className="start-button" onClick={() => void load()}>Retry</button></AuthCard>;
+  if (status === 'choose') return <AuthCard><h1>Choose a company</h1><p className="muted">You belong to more than one Time Tracking company.</p><div className="choice-list">{memberships.map((row) => <button key={row.company.id} className="outline-button" onClick={() => chooseCompany(row.company.id)}>{row.company.name} <small>({row.membership.role})</small></button>)}</div></AuthCard>;
+  if (status === 'error' || !viewer) return <AuthCard><h1>Time Tracking could not load</h1><ErrorNote message={error} /><button className="start-button" onClick={() => void load()}>Retry</button></AuthCard>;
 
   const brand = <Brand />;
   const destinations = <nav aria-label="Main">{pages.filter((item) => item.show(viewer)).map((item) => <Link key={item.id} className={`nav-link${item.id === page ? ' active' : ''}`} href={item.href} aria-current={item.id === page ? 'page' : undefined} title={item.label}><item.icon aria-hidden="true" /><span className="nav-label">{item.label}</span></Link>)}</nav>;
@@ -121,7 +121,7 @@ export function AppShell({ page, eyebrow, title, subtitle, actions, children }: 
       <div style={{ flex: 1, minWidth: 0 }}>
         <header data-ui="shell-header">
           <Drawer brand={brand}>{destinations}</Drawer>
-          <nav aria-label="Breadcrumb"><Link href="/">Tempo</Link> / <span aria-current="page">{title}</span></nav>
+          <nav aria-label="Breadcrumb"><Link href="/">Time Tracking</Link> / <span aria-current="page">{title}</span></nav>
           <Account name={viewer.session.user.name} email={viewer.session.user.email} detail={[viewer.company.name, viewer.member.role]}>
             {memberships.length > 1 && <AccountAction onSelect={() => switchCompany()}>Switch company</AccountAction>}
             <AccountAction onSelect={() => void signOut()}><LogOut size={16} aria-hidden="true" /><span>Sign out</span></AccountAction>

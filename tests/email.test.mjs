@@ -4,7 +4,7 @@ import { managedEmail } from '../app/lib/email.ts';
 import { renderEmail } from '../app/lib/email-template.ts';
 import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
 
-const message = { to: 'person@example.invalid', subject: 'Reset your Tempo password', text: 'Plain', html: '<p>Html</p>' };
+const message = { to: 'person@example.invalid', subject: 'Reset your Time Tracking password', text: 'Plain', html: '<p>Html</p>' };
 let fixture;
 before(async () => {
   fixture = await startManagedEmailFixture();
@@ -65,7 +65,7 @@ test('each current template sends matching context and one explicit action in bo
   const kinds = [
     ['invitation', '/invite/fictional', 'Accept invitation'],
     ['password_reset', '/api/auth/reset-password/fictional', 'Choose a new password'],
-    ['submission_due', '/', 'Open Tempo'],
+    ['submission_due', '/', 'Open Time Tracking'],
     ['review_due', '/review', 'Review timesheets'],
   ];
   for (const [kind, path, action] of kinds) {

@@ -1,6 +1,6 @@
 {
   "slug": "tempo",
-  "name": "Tempo",
+  "name": "Time Tracking",
   "lifecycle": "template",
   "initialRepositoryVisibility": "private",
   "deliveryAccepted": true,

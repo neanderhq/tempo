@@ -7,7 +7,7 @@ import { apiRequest, errorMessage } from '../lib/client-api';
 type Audit = { id: string; actorName: string; entityType: string; summary: string; subject: string; createdAt: string };
 
 export default function AuditView() {
-  return <AppShell page="audit" eyebrow="Tempo administration" title="Audit log" subtitle="Append-only company activity.">{() => <AuditList />}</AppShell>;
+  return <AppShell page="audit" eyebrow="Time Tracking administration" title="Audit log" subtitle="Append-only company activity.">{() => <AuditList />}</AppShell>;
 }
 
 function AuditList() {

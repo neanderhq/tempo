@@ -115,7 +115,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
       for (const person of people) {
         const [sheet] = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.memberId, person.member.id), eq(timesheets.weekStartDate, week))).limit(1);
         if (sheet && (sheet.state === 'submitted' || sheet.state === 'approved' || (sheet.submittedAt && sheet.submittedAt <= dueSubmitAt))) continue;
-        if (await queueMail(tx, { companyId: company.id, kind: 'submission_due', eventKey: `reminder:member:${person.member.id}:submission_due:${week}`, payload: { to: person.email, subject: 'Your Tempo timesheet is due', text: `Your timesheet for the week of ${week} is due. Please review your time and submit it.`, link: `${appOrigin()}/`, memberId: person.member.id, weekStartDate: week } })) queued += 1;
+        if (await queueMail(tx, { companyId: company.id, kind: 'submission_due', eventKey: `reminder:member:${person.member.id}:submission_due:${week}`, payload: { to: person.email, subject: 'Your Time Tracking timesheet is due', text: `Your timesheet for the week of ${week} is due. Please review your time and submit it.`, link: `${appOrigin()}/`, memberId: person.member.id, weekStartDate: week } })) queued += 1;
       }
     }
     const waiting = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
@@ -137,7 +137,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
       }
 
       const eventKey = `${legacyKey}:${createHash('sha256').update(recipient).digest('hex')}`;
-      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey, payload: { to: recipient, subject: 'A Tempo timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) {
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey, payload: { to: recipient, subject: 'A Time Tracking timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) {
         queued += 1;
         continue;
       }
@@ -240,7 +240,7 @@ function receiptOutcome(receipt: ManagedReceipt): Outcome {
       return { status: 'expired', detail: 'The managed send window closed before submission.' };
     case 'uncertain':
       return {
-        status: 'uncertain', detail: 'SES acceptance is unconfirmed. Tempo will check the receipt without submitting another email.',
+        status: 'uncertain', detail: 'SES acceptance is unconfirmed. Time Tracking will check the receipt without submitting another email.',
         receiptKnown: true,
         pollSeconds: receipt.retryAt === undefined ? 3600 : Math.min(3600, Math.max(60, receipt.retryAt - Math.floor(Date.now() / 1000))),
       };
@@ -320,7 +320,7 @@ async function deliver(db: Database, job: ClaimedJob): Promise<Outcome> {
   if (request?.receiptKnown) {
     return {
       status: job.previousStatus === 'queued' ? 'queued' : 'uncertain',
-      detail: 'Neander could not refresh the saved email receipt. Tempo will check again.',
+      detail: 'Neander could not refresh the saved email receipt. Time Tracking will check again.',
       pollSeconds: 300,
     };
   }

@@ -125,7 +125,7 @@ export async function POST(request: Request) {
         id: `tempo-invite:${created.id}`, identifier: 'tempo-invite:' + hashToken(proof),
         value: created.id, expiresAt: created.expiresAt,
       });
-      await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Tempo', text: 'You have been invited to join a Tempo workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}#proof=${proof}`, invitationId: created.id } });
+      await queueMail(tx, { companyId: actor.companyId, kind: 'invitation', eventKey: `invitation:${created.id}`, payload: { to: created.email, subject: 'You have been invited to Time Tracking', text: 'You have been invited to join a Time Tracking workspace. The invitation expires in 7 days.', link: `${appOrigin()}${acceptPath}#proof=${proof}`, invitationId: created.id } });
       return managerSubmission ? acknowledged() : jsonOk({ invitation: created, token, acceptPath }, 201);
     }).catch((error: unknown) => {
       const databaseError = routeDatabaseError(error);

@@ -1,11 +1,11 @@
 contract_version: 1
 minimum_neander_release: "2026.12.1796554755"
 id: tempo
-title: Tempo
+title: Time Tracking
 description: |
   **Keep your team's time and approvals in rhythm.**
 
-  Tempo is a team time-tracking application with weekly timesheets, project allocation and manager approvals. Record time manually or with a timer, submit a week for review, request corrections and export detailed reports.
+  Time Tracking is a team time-tracking application with weekly timesheets, project allocation and manager approvals. Record time manually or with a timer, submit a week for review, request corrections and export detailed reports.
 
   The template includes a fictional studio with six teammates, two clients, four projects and two weeks of sample timesheets. PostgreSQL migrations and generated credentials initialize a fresh project. Use the normal workspace entry to set up a company on an empty database. Neander provides tenant sign-in, application email and scheduling. Sample records are fictional.
 category: Time Tracking
@@ -18,7 +18,7 @@ features:
   - Billable time reports and CSV exports
   - Audit history and isolated backup restoration
 included:
-  - Tempo application and responsive workspace
+  - Time Tracking application and responsive workspace
   - PostgreSQL migrations and tenant authentication
   - Fictional studio, teammates, projects and sample timesheets
   - First-company setup, email delivery status and scheduled reminders

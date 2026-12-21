@@ -9,7 +9,7 @@ const unavailable = () => new Response('The verified Neander publisher is tempor
 
 async function previewOwnerEmail() {
   const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
-  if (!helper) throw new Response('Publish or open a managed Preview in Neander before setting up Tempo.', { status: 503 });
+  if (!helper) throw new Response('Publish or open a managed Preview in Neander before setting up Time Tracking.', { status: 503 });
   if (!isAbsolute(helper)) throw unavailable();
   let owner: unknown;
   try {
@@ -18,7 +18,7 @@ async function previewOwnerEmail() {
   } catch {
     throw unavailable();
   }
-  if (owner === null) throw new Response('Only the verified project owner can set up Tempo in Preview.', { status: 403 });
+  if (owner === null) throw new Response('Only the verified project owner can set up Time Tracking in Preview.', { status: 403 });
   if (typeof owner !== 'string' || !owner.trim()) throw unavailable();
   return owner;
 }
@@ -94,7 +94,7 @@ export async function completePublisherClaim(
 ) {
   const { idToken, id, email } = proof;
   const updated = await identityRequest('update', { idToken, password, returnSecureToken: true });
-  if (!updated.ok) throw new Response('Request a new sign-in link to finish setting up Tempo.', { status: 401 });
+  if (!updated.ok) throw new Response('Request a new sign-in link to finish setting up Time Tracking.', { status: 401 });
   const user = { id, email, name, emailVerified: true };
   const authenticated = await authenticateIdentity(user, password);
   if (!authenticated) throw unavailable();
