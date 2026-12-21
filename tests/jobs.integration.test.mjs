@@ -667,3 +667,65 @@ test('an unsupported company timezone leaves other reminders and pending deliver
   await run({ now });
   assert.equal((await job(reminderKey)).status, 'qa_blocked');
 });
+
+test('invitation creation, replacement and reissue share a per-company admission budget', async () => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const manager = await person(companyId, 'manager');
+  const otherAdmin = await person(await company(), 'admin');
+  const { invitation, record } = await invite(admin);
+  await pool.query("DELETE FROM verification WHERE id = 'tempo-invite:' || $1", [invitation.id]);
+  await pool.query("UPDATE delivery_jobs SET status='rejected', managed_request='fixture' WHERE id=$1", [record.id]);
+  for (let index = 0; index < 18; index += 1) await queued(companyId);
+
+  const create = (actor) => call(invitationRoute.POST, actor, '/api/invitations', {
+    body: { email: `${randomUUID()}@example.invalid` },
+  });
+  const responses = await Promise.all([create(admin), create(admin)]);
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 429]);
+  assert.deepEqual(await expectStatus(await create(manager), 202), { message: 'Invitation request received.' });
+  await expectStatus(await call(invitationRoute.POST, admin, '/api/invitations', {
+    body: { action: 'replace', invitationId: invitation.id },
+  }), 429);
+  await expectStatus(await call(jobsRoute.POST, admin, '/api/jobs', {
+    body: { action: 'reissue', id: record.id },
+  }), 429);
+  const { rows } = await pool.query('SELECT id, status FROM company_invitations WHERE company_id=$1', [companyId]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows.find(({ id }) => id === invitation.id).status, 'pending');
+  const { rowCount } = await pool.query("SELECT id FROM delivery_jobs WHERE company_id=$1 AND kind='invitation'", [companyId]);
+  assert.equal(rowCount, 20);
+  await expectStatus(await create(otherAdmin), 201);
+  await pool.query("UPDATE delivery_jobs SET created_at = now() - interval '2 minutes' WHERE company_id=$1", [companyId]);
+  await expectStatus(await create(admin), 201);
+});
+
+test('a scheduled tick reserves five claims for password resets and keeps the shared limit', async () => {
+  const invitationCompany = await company();
+  for (let index = 0; index < 20; index += 1) await queued(invitationCompany);
+  const invitations = await pool.query("UPDATE delivery_jobs SET next_at=now() - interval '2 hours' WHERE company_id=$1 RETURNING id", [invitationCompany]);
+  const recoveryCompany = await company();
+  for (let index = 0; index < 6; index += 1) {
+    const member = await person(recoveryCompany, 'member');
+    // The managed mail fixture captures only fictional recipients.
+    const email = `recovery-${randomUUID()}@example.invalid`;
+    await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [email, member.userId]);
+    await expectStatus(await call(authRoute.POST, member, '/api/auth/request-password-reset', {
+      body: { email }, headers: { origin },
+    }), 200);
+  }
+  const resets = await pool.query("UPDATE delivery_jobs SET next_at=now() - interval '90 minutes' WHERE company_id=$1 AND kind='password_reset' RETURNING id", [recoveryCompany]);
+  assert.equal(resets.rowCount, 6);
+  const tick = await expectStatus(await tickRoute.POST(new Request(`${origin}/api/jobs/tick`, {
+    method: 'POST', headers: { authorization: `Bearer ${process.env.JOB_TICK_SECRET}` },
+  })), 200);
+  const resetIds = new Set(resets.rows.map(({ id }) => id));
+  const invitationIds = new Set(invitations.rows.map(({ id }) => id));
+  assert.equal(tick.processed, 20);
+  for (const { id, status } of tick.results.slice(0, 5)) {
+    assert.ok(resetIds.has(id));
+    assert.equal(status, 'queued');
+    assert.ok(providerCalls(id).some(({ method }) => method === 'POST'));
+  }
+  assert.ok(tick.results.slice(5).every(({ id }) => invitationIds.has(id)));
+});
