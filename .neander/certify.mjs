@@ -164,7 +164,7 @@ try {
   const original = await post('/api/projects', { clientId: client.id, name: 'Fictional Discovery', code: 'DISC', memberIds: [invitee.member.id] });
   const destination = await post('/api/projects', { clientId: client.id, name: 'Fictional Design', code: 'DSGN', memberIds: [invitee.member.id] });
   const originalTask = await post('/api/tasks', { projectId: original.id, name: 'Discovery workshop' });
-  const destinationTask = await post('/api/tasks', { projectId: destination.id, name: 'Interface design' });
+  const destinationTask = await post('/api/tasks', { projectId: destination.id, name: 'Interface design', billable: false });
   const notes = 'Corrected project allocation';
   const correction = { projectId: destination.id, taskId: destinationTask.id, duration: '1:15', notes };
 
@@ -172,7 +172,7 @@ try {
   // The runner mounts /certification-browser/probe.mjs for this browser journey.
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
     const { checkTimesheet } = await import('/clone-browser.mjs');
-    created = await checkTimesheet(origin.origin, recipientSession, { original, originalTask, destination, destinationTask, notes });
+    created = await checkTimesheet(origin.origin, recipientSession, { reviewerCookie: cookie, original, originalTask, destination, destinationTask, notes });
   } else {
     const workDate = new Date().toISOString().slice(0, 10);
     created = await (await memberApp('/api/time-entries', {
@@ -192,8 +192,8 @@ try {
   const expected = [created.id, destination.id, destinationTask.id, 4500, notes];
   const fields = ({ id, projectId, taskId, seconds, notes }) => [id, projectId, taskId, seconds, notes];
   assert.deepEqual(rows.map(fields), [expected], 'Reload returns one corrected row and the daily total is 4,500 seconds');
-  assert.equal(report.totals.seconds, 4500);
-  assert.deepEqual(report.byProject.map(row => [row.projectId, Number(row.seconds)]), [[destination.id, 4500]],
+  assert.deepEqual(report.totals, { seconds: 4500, billableSeconds: 0 });
+  assert.deepEqual(report.byProject.map(row => [row.projectId, Number(row.seconds), Number(row.billableSeconds)]), [[destination.id, 4500, 0]],
     'The project report counts the correction only under the destination project');
 
   const day = `workDate=${created.workDate}`;
@@ -206,7 +206,7 @@ try {
   }
   const review = await (await app(`/api/timesheets?memberId=${invitee.member.id}&${day}`)).json();
   assert.equal(review.timesheet.state, 'submitted');
-  assert.equal(review.totals.totalSeconds, 4500);
+  assert.deepEqual(review.totals, { totalSeconds: 4500, billableSeconds: 0 });
   assert.deepEqual(review.snapshot.entries.map(fields), [expected], 'The reviewer sees the corrected entry exactly once');
   await memberApp('/api/time-entries', {
     method: 'PATCH', status: 409, body: { id: created.id, expectedVersion: rows[0].version, projectId: original.id, taskId: originalTask.id },

@@ -142,10 +142,13 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
         const projectChanged = projectId !== current.projectId;
         const taskId = body.taskId === undefined ? (projectChanged ? null : current.taskId) : body.taskId;
         const project = await requireTargetProject(tx, actor, current.memberId, projectId, 'share');
-        if (project.archivedAt && (projectChanged || taskId !== current.taskId)) throw jsonError('Archived projects cannot receive new time.', 409);
-        if (taskId && (projectChanged || taskId !== current.taskId)) await requireEntryTask(tx, actor.companyId, projectId, taskId, 'share');
-        values.projectId = projectId;
-        values.taskId = taskId;
+        if (projectChanged || taskId !== current.taskId) {
+          if (project.archivedAt) throw jsonError('Archived projects cannot receive new time.', 409);
+          const task = taskId ? await requireEntryTask(tx, actor.companyId, projectId, taskId, 'share') : null;
+          values.projectId = projectId;
+          values.taskId = taskId;
+          values.billable = body.billable ?? task?.billable ?? project.billableDefault;
+        }
       }
       values.workDate = workDate;
       if (seconds !== undefined) values.seconds = seconds;

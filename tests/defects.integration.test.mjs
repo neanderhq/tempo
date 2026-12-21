@@ -624,7 +624,7 @@ test('D13 validation failures and database check violations return 400', async (
   const { id: projectId } = await project(companyId, [worker.id]);
   const created = await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-11-03', duration: '0:30' } }), 201);
   const patch = (body) => call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id: created.id, expectedVersion: created.version, ...body } });
-  assert.equal((await expectStatus(await patch({ duration: 'abc' }), 400)).error, 'Enter a duration as h:mm or decimal hours.');
+  assert.equal((await expectStatus(await patch({ duration: 'abc' }), 400)).error, 'Enter a duration as h:mm, h:mm:ss, or decimal hours.');
   await expectStatus(await patch({ seconds: 0 }), 400);
   await expectStatus(await patch({ seconds: 1.5 }), 400);
   assert.equal((await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-02-30', duration: '1:00' } }), 400)).error, 'Invalid week date.');

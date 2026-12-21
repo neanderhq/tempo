@@ -1,6 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { verifyBrowser } from '/certification-browser/probe.mjs';
 
-export async function checkTimesheet(origin, cookie, { original, originalTask, destination, destinationTask, notes }) {
+export async function checkTimesheet(origin, cookie, { reviewerCookie, original, originalTask, destination, destinationTask, notes }) {
   let created;
   await verifyBrowser({ origin, cookie, scenario: 'tempo-timesheet-phone' }, async (page, check) => {
     await page.goto('/', { waitUntil: 'load' });
@@ -57,7 +58,7 @@ export async function checkTimesheet(origin, cookie, { original, originalTask, d
     const row = page.locator('.entry-row').filter({ hasText: notes });
     await row.waitFor();
     const rowText = await row.innerText();
-    check('corrected-row-persists-after-reload', rowText.includes(destination.name) && rowText.includes(destinationTask.name) && rowText.includes('1h 15m'));
+    check('corrected-row-persists-after-reload', rowText.includes(destination.name) && rowText.includes(destinationTask.name) && rowText.includes('1h 15m') && rowText.includes('non-billable'));
     check('week-has-one-entry-after-correction', await page.locator('.entry-row').count() === 1 &&
       await page.getByText('1 entry', { exact: true }).isVisible());
     check('corrected-daily-total', await page.getByRole('region', { name: 'Daily totals' }).getByText('1h 15m', { exact: true }).count() === 1);
@@ -72,6 +73,32 @@ export async function checkTimesheet(origin, cookie, { original, originalTask, d
       check(`disabled-submit-${width}`, await submit.isDisabled() &&
         await submit.evaluate(node => Number(getComputedStyle(node).opacity) < 1));
     }
+
+    const context = page.context();
+    await context.clearCookies();
+    await context.addCookies(reviewerCookie.split('; ').map(pair => {
+      const delimiter = pair.indexOf('=');
+      return { name: pair.slice(0, delimiter), value: pair.slice(delimiter + 1), url: origin };
+    }));
+    await page.goto('/reports', { waitUntil: 'load' });
+    await page.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
+    await page.getByLabel('To', { exact: true }).fill(created.workDate);
+    await page.getByLabel('From', { exact: true }).fill(created.workDate);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export entries (CSV)', exact: true }).click(),
+    ]);
+    const csv = await readFile(await download.path(), 'utf8');
+    // This disposable export holds one fictional row. The writer quotes every field.
+    const [header, entry, total, trailing] = csv.trimStart().split('\r\n');
+    const columns = header.split(',').map(field => field.slice(1, -1));
+    const cells = (entry?.match(/"(?:[^"]|"")*"/g) ?? []).map(field => field.slice(1, -1).replaceAll('""', '"'));
+    const exported = Object.fromEntries(columns.map((column, index) => [column, cells[index]]));
+    check('reviewer-export-has-one-entry', download.suggestedFilename() === 'tempo-entries.csv' &&
+      cells.length === columns.length && total?.startsWith('"TOTAL",') === true && trailing === '');
+    check('reviewer-export-shows-submitted-correction', exported.entry_id === created.id && exported.date === created.workDate &&
+      exported.project === destination.name && exported.task === destinationTask.name && exported.seconds === '4500' &&
+      exported.billable_seconds === '0' && exported.notes === notes && exported.timesheet_state === 'submitted');
   });
   return created;
 }
