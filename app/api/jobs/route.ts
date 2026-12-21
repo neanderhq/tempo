@@ -41,6 +41,7 @@ export async function POST(request: Request) {
     if (action !== 'retry' && action !== 'reissue') return jsonError('Unknown delivery action.');
     const result = await retryDelivery(db, actor.companyId, actor.memberId, body.id, action);
     if (!result) return jsonError('Delivery not found.', 404);
+    if (result.rateLimited) return jsonError('Too many invitations. Try again in a minute.', 429);
     if (!result.retried) return jsonError(action === 'reissue' ? 'This email can no longer be sent again.' : `A ${result.job.status} delivery cannot be retried.`, 409);
     return jsonOk(presentation(result.job));
   });

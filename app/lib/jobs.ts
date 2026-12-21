@@ -57,14 +57,27 @@ export function appOrigin() {
   return (process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? 'http://localhost:3000').replace(/\/$/, '');
 }
 
+export async function canAdmitInvitation(tx: Tx, companyId: string) {
+  // The normal worker handles up to 20 jobs per minute. One company can admit half that many invitations.
+  const limit = 10;
+  // Serialize admission and insertion for this company. Count against the clock after acquiring the lock.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('tempo-invitation-admission'), hashtext(${companyId}))`);
+  const recent = await tx.select({ id: deliveryJobs.id }).from(deliveryJobs).where(and(
+    eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.kind, 'invitation'),
+    sql`${deliveryJobs.createdAt} > statement_timestamp() - interval '1 minute'`,
+    sql`${deliveryJobs.eventKey} not like '%:restored:%'`,
+  )).limit(limit);
+  return recent.length < limit;
+}
+
 // Call inside the transaction that makes the business change. Returns true only when a new job
 // was queued; the event key dedupes repeats.
 export async function queueMail(tx: Tx | Database, input: { companyId: string | null; kind: string; eventKey: string; payload: MailPayload }) {
   const payload: StoredMailPayload = { ...input.payload, templateVersion: 2 };
   const result = await tx.insert(deliveryJobs).values({
     companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(payload),
-    // Start the reset admission window when the job is queued, after any lock wait.
-    createdAt: input.kind === 'password_reset' ? sql`statement_timestamp()` : undefined,
+    // Start the admission window when the job is queued, after any lock wait.
+    createdAt: input.kind === 'password_reset' || input.kind === 'invitation' ? sql`statement_timestamp()` : undefined,
   }).onConflictDoNothing({ target: deliveryJobs.eventKey });
   return (result.rowCount ?? 0) > 0;
 }
@@ -192,14 +205,15 @@ type Outcome = {
   posted?: boolean;
 };
 
-async function claimNext(db: Database): Promise<ClaimedJob | null> {
+async function claimNext(db: Database, recoveryOnly = false): Promise<ClaimedJob | null> {
   // Persist the lease before doing any work. Only managed requests resume after an expired lease.
   const { rows } = await db.execute<ClaimedJob>(sql`
     with candidate as (
       select id, status from delivery_jobs
       where next_at <= now() and (
         status = 'pending' or (managed_request is not null and status in ('processing', 'queued', 'uncertain'))
-      ) order by next_at, id limit 1 for update skip locked
+      ) ${recoveryOnly ? sql`and kind = 'password_reset'` : sql``}
+      order by next_at, id limit 1 for update skip locked
     )
     update delivery_jobs as job set status = 'processing', next_at = now() + interval '10 minutes'
     from candidate where job.id = candidate.id
@@ -349,8 +363,13 @@ export async function runJobs(options: { db?: Database; now?: Date; limit?: numb
     return rows[0]?.locked ? enqueueDueReminders(tx, options.now) : 0;
   });
   const results: { id: string; status: string }[] = [];
-  for (let index = 0; index < (options.limit ?? 20); index += 1) {
-    const job = await claimNext(db);
+  const limit = options.limit ?? 20;
+  // Reserve a quarter of the batch, up to five claims. Unused slots go back to the shared queue.
+  let recoverySlots = Math.min(5, Math.floor(limit / 4));
+  for (let index = 0; index < limit; index += 1) {
+    const recovery = index < recoverySlots ? await claimNext(db, true) : null;
+    if (!recovery) recoverySlots = 0;
+    const job = recovery ?? await claimNext(db);
     if (!job) break;
     let outcome: Outcome;
     try {
@@ -383,8 +402,12 @@ export async function retryDelivery(db: Database, companyId: string, actorId: st
       try { payload = unseal(job.payload); }
       catch { return { job, retried: false as const }; }
       if (!await stillWanted(tx, job, payload)) return { job, retried: false as const };
+      if (job.kind === 'invitation' && !await canAdmitInvitation(tx, companyId)) {
+        return { job, retried: false as const, rateLimited: true as const };
+      }
       const [replacement] = await tx.insert(deliveryJobs).values({
         companyId, kind: job.kind, eventKey, payload: job.payload,
+        createdAt: job.kind === 'invitation' ? sql`statement_timestamp()` : undefined,
       }).returning();
       await tx.insert(deliveryAttempts).values({
         companyId, jobId: job.id, status: 'reissued', detail: 'Administrator queued a replacement after a definitive outcome.',
