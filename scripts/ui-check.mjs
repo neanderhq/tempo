@@ -10,7 +10,7 @@ import { freePort, waitReady } from './test-server.mjs';
 import { startAuthEmulator, startPublisherFixture, findPublisherLink } from './identity-fixture.mjs';
 
 // Real-browser walk through every screen as an admin, a manager and a member, on desktop and at 375 px:
-// the built app (pnpm build) against a throwaway database. It checks "... · Tempo" titles, that no page
+// the built app (pnpm build) against a throwaway database. It checks "... · Time Tracking" titles, that no page
 // overflows sideways or hides a control, and that 400/403/409 refusals show a message and keep typed input.
 if (!existsSync('.next/standalone/server.js')) throw new Error('Run pnpm build first.');
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
@@ -84,9 +84,9 @@ const pageErrors = [];
 let origin;
 let setupEmail;
 const screens = {
-  member: [['/', 'Weekly timesheet', 'Timesheet · Tempo'], ['/reports', 'Reports', 'Reports · Tempo'], ['/settings', 'Settings', 'Settings · Tempo']],
-  manager: [['/review', 'Review queues', 'Review queues · Tempo'], ['/invitations', 'Invitations', 'Invitations · Tempo']],
-  admin: [['/jobs', 'Email & jobs', 'Email & jobs · Tempo'], ['/audit', 'Audit log', 'Audit log · Tempo'], ['/backups', 'Backup & restore', 'Backup & restore · Tempo']],
+  member: [['/', 'Weekly timesheet', 'Timesheet · Time Tracking'], ['/reports', 'Reports', 'Reports · Time Tracking'], ['/settings', 'Settings', 'Settings · Time Tracking']],
+  manager: [['/review', 'Review queues', 'Review queues · Time Tracking'], ['/invitations', 'Invitations', 'Invitations · Time Tracking']],
+  admin: [['/jobs', 'Email & jobs', 'Email & jobs · Time Tracking'], ['/audit', 'Audit log', 'Audit log · Time Tracking'], ['/backups', 'Backup & restore', 'Backup & restore · Time Tracking']],
 };
 
 try {
@@ -359,7 +359,7 @@ try {
   const join = await guest.newPage();
   join.on('pageerror', (error) => pageErrors.push(`invitee: ${error.message}`));
   await join.goto(link);
-  assert.equal(await join.title(), 'Accept invitation · Tempo');
+  assert.equal(await join.title(), 'Accept invitation · Time Tracking');
   await join.getByText('Open the link sent to your invited email address to create an account.').waitFor();
   assert.equal(await join.getByRole('button', { name: 'Create account and join' }).count(), 0);
   await assertFits(join, 'shared invitation at 375px');
