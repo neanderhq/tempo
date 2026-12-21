@@ -5,7 +5,7 @@ import { getDatabase, type Database } from '../db';
 import { authSecret } from './auth-secret';
 import { mailConfigured, managedEmail, type ManagedReceipt } from './email';
 import { renderEmail } from './email-template';
-import { weekStartForDate } from './timesheet-calendar';
+import { isSupportedWeekDate, weekStartForDate } from './timesheet-calendar';
 import { audit, reviewerFor, type Tx } from './timesheet';
 import { isValidTimezone } from './validation';
 
@@ -133,6 +133,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
     }
     const waiting = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
     for (const sheet of waiting) {
+      if (!isSupportedWeekDate(sheet.weekStartDate, company.weekStart)) continue;
       if (now < reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone, company.reminderReviewMinute)) continue;
       const recipient = await reviewRecipient(tx, company.id, sheet.memberId);
       if (recipient === null) continue;

@@ -733,3 +733,27 @@ test('a scheduled tick reserves five claims for password resets and keeps the sh
   }
   assert.ok(tick.results.slice(5).every(({ id }) => invitationIds.has(id)));
 });
+
+test('the scheduler tick skips an unsupported legacy week and still handles reminders and deliveries', async () => {
+  const companyId = await company();
+  const manager = await person(companyId, 'manager');
+  const member = await person(companyId, 'member', { managerId: manager.id });
+  const insertSubmittedWeek = async (week) => (await pool.query(
+    "INSERT INTO timesheets (company_id, member_id, week_start_date, state) VALUES ($1, $2, $3, 'submitted') RETURNING id",
+    [companyId, member.id, week],
+  )).rows[0].id;
+  const unsupported = await insertSubmittedWeek('10000-01-03');
+  const supported = await insertSubmittedWeek('2026-11-30');
+  const pendingKey = await queued(await company(), undefined, 'person@tempo.test');
+  const pending = await job(pendingKey);
+  await dueNow(pending.id);
+
+  const result = await expectStatus(await tickRoute.POST(new Request(`${origin}/api/jobs/tick`, {
+    method: 'POST', headers: { authorization: `Bearer ${process.env.JOB_TICK_SECRET}` },
+  })), 200);
+  assert.ok(result.results.some(({ id, status }) => id === pending.id && status === 'qa_blocked'));
+  const { rows } = await pool.query("SELECT payload FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId]);
+  const remindedSheets = rows.map(({ payload }) => unseal(payload).timesheetId);
+  assert.ok(remindedSheets.includes(supported));
+  assert.ok(!remindedSheets.includes(unsupported));
+});
