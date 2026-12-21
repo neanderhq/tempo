@@ -7,7 +7,8 @@ export async function checkTimesheet(origin, cookie, { original, originalTask, d
     await page.getByRole('heading', { name: 'Weekly timesheet' }).waitFor();
     const date = page.getByLabel('Work date', { exact: true });
     const submit = page.getByRole('button', { name: 'Submit week', exact: true });
-    for (const { width, height } of [{ width: 320, height: 568 }, { width: 375, height: 667 }]) {
+    const phoneViewports = [{ width: 320, height: 568 }, { width: 375, height: 667 }];
+    for (const { width, height } of phoneViewports) {
       await page.setViewportSize({ width, height });
       const layout = await date.evaluate(node => {
         const box = node.getBoundingClientRect();
@@ -27,8 +28,6 @@ export async function checkTimesheet(origin, cookie, { original, originalTask, d
       check(`date-focus-scale-${width}`, await page.evaluate(before =>
         Math.abs(visualViewport.scale - before) < 0.01, scale));
       await date.blur();
-      check(`disabled-submit-${width}`, await submit.isDisabled() &&
-        await submit.evaluate(node => Number(getComputedStyle(node).opacity) < 1));
     }
 
     const responseFor = (method, path) => page.waitForResponse((response) =>
@@ -68,6 +67,11 @@ export async function checkTimesheet(origin, cookie, { original, originalTask, d
     check('corrected-week-submitted', submitted.status() === 200 && (await submitted.json()).state === 'submitted');
     await page.getByRole('button', { name: 'Withdraw to edit' }).waitFor();
     check('submitted-entry-edit-disabled', await row.getByRole('button', { name: /Edit entry/ }).isDisabled());
+    for (const { width, height } of phoneViewports) {
+      await page.setViewportSize({ width, height });
+      check(`disabled-submit-${width}`, await submit.isDisabled() &&
+        await submit.evaluate(node => Number(getComputedStyle(node).opacity) < 1));
+    }
   });
   return created;
 }

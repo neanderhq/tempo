@@ -125,14 +125,14 @@ try {
     status: 201, method: 'POST', body: { email: recipient.address, role: 'member' },
   });
   const creationBody = await creation.text();
-  const created = JSON.parse(creationBody);
-  invitationId = created.invitation.id;
-  assert.ok(invitationId && /^\/invite\/[\w-]+$/.test(created.acceptPath));
+  const invitation = JSON.parse(creationBody);
+  invitationId = invitation.invitation.id;
+  assert.ok(invitationId && /^\/invite\/[\w-]+$/.test(invitation.acceptPath));
   const listing = await app('/api/invitations');
   const listingBody = await listing.text();
   const loaded = JSON.parse(listingBody);
   assert.ok(loaded.some(item => item.id === invitationId && item.status === 'pending'));
-  const delivered = await waitForInvitation(recipient, created.acceptPath);
+  const delivered = await waitForInvitation(recipient, invitation.acceptPath);
   messageId = delivered.messageId;
   const jobs = await app('/api/jobs');
   const jobsBody = await jobs.text();
@@ -169,6 +169,7 @@ try {
   const correction = { projectId: destination.id, taskId: destinationTask.id, duration: '1:15', notes };
 
   let created;
+  // The runner mounts /certification-browser/probe.mjs for this browser journey.
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
     const { checkTimesheet } = await import('/clone-browser.mjs');
     created = await checkTimesheet(origin.origin, recipientSession, { original, originalTask, destination, destinationTask, notes });
@@ -206,7 +207,7 @@ try {
   const review = await (await app(`/api/timesheets?memberId=${invitee.member.id}&${day}`)).json();
   assert.equal(review.timesheet.state, 'submitted');
   assert.equal(review.totals.totalSeconds, 4500);
-  assert.deepEqual(review.entries.map(fields), [expected], 'The reviewer sees the corrected entry exactly once');
+  assert.deepEqual(review.snapshot.entries.map(fields), [expected], 'The reviewer sees the corrected entry exactly once');
   await memberApp('/api/time-entries', {
     method: 'PATCH', status: 409, body: { id: created.id, expectedVersion: rows[0].version, projectId: original.id, taskId: originalTask.id },
   });

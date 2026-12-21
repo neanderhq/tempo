@@ -204,7 +204,7 @@ test('a member corrects a saved manual entry in place and the reviewer sees the 
   const destination = await project(companyId, [worker.id]);
   const unassigned = await project(companyId);
   const createTask = async (target, name, archivedAt = null) => (await pool.query(
-    'INSERT INTO tasks (company_id, project_id, name, archived_at) VALUES ($1, $2, $3, $4) RETURNING id',
+    'INSERT INTO tasks (company_id, project_id, name, billable, archived_at) VALUES ($1, $2, $3, true, $4) RETURNING id',
     [companyId, target.id, name, archivedAt],
   )).rows[0].id;
   const originalTask = await createTask(original, 'Discovery');
@@ -250,7 +250,7 @@ test('a member corrects a saved manual entry in place and the reviewer sees the 
   const review = await expectStatus(await call(timesheetRoute.GET, manager, `/api/timesheets?memberId=${worker.id}&weekStartDate=${week}`, { method: 'GET' }), 200);
   assert.equal(review.timesheet.state, 'submitted');
   assert.equal(review.totals.totalSeconds, 4500);
-  assert.deepEqual(review.entries.map(({ id, projectId, taskId, seconds, notes }) => [id, projectId, taskId, seconds, notes]),
+  assert.deepEqual(review.snapshot.entries.map(({ id, projectId, taskId, seconds, notes }) => [id, projectId, taskId, seconds, notes]),
     [[created.id, destination.id, destinationTask, 4500, correction.notes]]);
   await approve(manager, submitted);
   await expectStatus(await patch(latestCorrection), 409);

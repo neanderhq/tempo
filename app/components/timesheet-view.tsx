@@ -69,6 +69,7 @@ function Week({ viewer }: { viewer: Viewer }) {
       ]);
       setTimesheet(sheet.timesheet); setReturnComment(sheet.returnComment ?? null);
       setProjects(projectRows); setTasks((await Promise.all(projectRows.map((project) => apiRequest<Task[]>(`/api/tasks?projectId=${project.id}`)))).flat().filter((task) => !task.archivedAt)); setEntries([...entryRows].sort((a, b) => a.workDate.localeCompare(b.workDate))); setTimer(running);
+      setEditing((current) => current && (sheet.timesheet.state === 'draft' || sheet.timesheet.state === 'changes_requested') && entryRows.some((entry) => entry.id === current.id) ? current : null);
       setTimerProject((current) => current || projectRows[0]?.id || '');
       setForm((current) => ({ ...current, projectId: current.projectId || projectRows[0]?.id || '', workDate: current.workDate >= start && current.workDate <= addDays(start, 6) ? current.workDate : (localDate() >= start && localDate() <= addDays(start, 6) ? localDate() : start) }));
     } catch (caught) { setError(errorMessage(caught, 'Unable to load this week.')); }
@@ -85,6 +86,7 @@ function Week({ viewer }: { viewer: Viewer }) {
   const daySeconds = (date: string) => entries.filter((entry) => entry.workDate === date).reduce((sum, entry) => sum + entry.seconds, 0);
   const canSubmit = timesheet?.state === 'draft' || timesheet?.state === 'changes_requested';
   const weekLocked = timesheet?.state === 'submitted' || timesheet?.state === 'approved';
+  const editOpen = Boolean(canSubmit && editing);
   const editTasks = tasks.filter((task) => task.projectId === editing?.projectId);
 
   async function run(action: () => Promise<unknown>, fallback: string) {
@@ -176,7 +178,7 @@ function Week({ viewer }: { viewer: Viewer }) {
     if (!editing || !canSubmit) return;
     const { id, version, projectId, taskId, duration, notes } = editing;
     const saved = await run(async () => {
-      await sendJson('/api/time-entries', 'PATCH', { id, expectedVersion: version, projectId, taskId: taskId || null, duration: duration.trim(), notes });
+      await sendJson('/api/time-entries', 'PATCH', { id, expectedVersion: version, projectId, taskId: taskId || null, duration, notes });
       await load(anchor);
     }, 'Could not save the correction.');
     if (saved) setEditing(null);
@@ -217,7 +219,7 @@ function Week({ viewer }: { viewer: Viewer }) {
       </div></article>
       <div className="metric-row"><div><span className="metric-label"><CalendarDays size={16} aria-hidden="true" />This week</span><strong>{formatHours(totalSeconds)}</strong><small>{pluralCount(entries.length, 'entry', 'entries')}</small></div><div><span className="metric-label"><Clock3 size={16} aria-hidden="true" />Today</span><strong>{formatHours(daySeconds(localDate()))}</strong><small title={viewer.member.timezone ?? viewer.company.timezone}>{(viewer.member.timezone ?? viewer.company.timezone).split('/').at(-1)?.replaceAll('_', ' ')} time</small></div><div><span className="metric-label"><ClipboardCheck size={16} aria-hidden="true" />Status</span><strong className="state-text">{timesheet ? stateLabel[timesheet.state] : '…'}</strong><small>Revision {timesheet?.revision ?? 1}</small></div></div>
       <section className="panel week-panel" id="entries">
-        <div className="panel-heading wrap"><div><p className="eyebrow">Week of {dayLabel(weekStart)}</p><h2>Time entries</h2></div><div className="button-row"><button className="quiet-button" aria-label="Previous week" disabled={busy} onClick={() => goToWeek(addDays(weekStart, -7))}><ChevronLeft aria-hidden="true" /></button><button className="quiet-button" disabled={busy} onClick={() => goToWeek(localDate())}>This week</button><button className="quiet-button" aria-label="Next week" disabled={busy} onClick={() => goToWeek(addDays(weekStart, 7))}><ChevronRight aria-hidden="true" /></button>{timesheet?.state === 'submitted' && <button className="outline-button" onClick={() => void withdrawWeek()} disabled={busy}>Withdraw to edit</button>}<button className="outline-button" onClick={() => void submitWeek()} disabled={busy || !canSubmit || Boolean(canSubmit && editing)}>{timesheet?.state === 'changes_requested' ? 'Resubmit week' : 'Submit week'}</button></div></div>
+        <div className="panel-heading wrap"><div><p className="eyebrow">Week of {dayLabel(weekStart)}</p><h2>Time entries</h2></div><div className="button-row"><button className="quiet-button" aria-label="Previous week" disabled={busy} onClick={() => goToWeek(addDays(weekStart, -7))}><ChevronLeft aria-hidden="true" /></button><button className="quiet-button" disabled={busy} onClick={() => goToWeek(localDate())}>This week</button><button className="quiet-button" aria-label="Next week" disabled={busy} onClick={() => goToWeek(addDays(weekStart, 7))}><ChevronRight aria-hidden="true" /></button>{timesheet?.state === 'submitted' && <button className="outline-button" onClick={() => void withdrawWeek()} disabled={busy}>Withdraw to edit</button>}<button className="outline-button" onClick={() => void submitWeek()} disabled={busy || !canSubmit || editOpen}>{timesheet?.state === 'changes_requested' ? 'Resubmit week' : 'Submit week'}</button></div></div>
         {timesheet?.state === 'changes_requested' && <p className="error-message" role="status">Your reviewer returned this week{returnComment ? `: “${returnComment}”` : '.'} Make the changes, then resubmit.</p>}
         {timesheet?.state === 'approved' && <p className="auth-message">This week is approved. Ask an admin to reopen it if something needs to change.</p>}
         <div className="scroll-x" role="region" aria-label="Daily totals" tabIndex={0}><div className="week-grid">{days.map((date) => <div key={date} className={`day-column${date === localDate() ? ' today' : ''}`}><span className="day-label">{dayLabel(date)}</span><strong>{formatHours(daySeconds(date))}</strong></div>)}</div></div>
@@ -235,8 +237,8 @@ function Week({ viewer }: { viewer: Viewer }) {
               </div>
               <span className="entry-time">{formatHours(entry.seconds)}</span>
               <div className="button-row">
-                {canEdit && <button className="icon-button" aria-label={`Edit entry for ${projectName} on ${entry.workDate}`} aria-expanded={Boolean(edit)} title="Edit entry" disabled={busy || !canSubmit || Boolean(canSubmit && editing)} onClick={() => openEntry(entry)}><Pencil aria-hidden="true" /></button>}
-                <button className="icon-button" aria-label={`Delete entry on ${entry.workDate}`} title="Delete entry" disabled={busy || weekLocked || Boolean(canSubmit && editing)} onClick={() => void deleteEntry(entry)}><X aria-hidden="true" /></button>
+                {canEdit && <button className="icon-button" aria-label={`Edit entry for ${projectName} on ${entry.workDate}`} aria-expanded={Boolean(edit)} title="Edit entry" disabled={busy || !canSubmit || editOpen} onClick={() => openEntry(entry)}><Pencil aria-hidden="true" /></button>}
+                <button className="icon-button" aria-label={`Delete entry on ${entry.workDate}`} title="Delete entry" disabled={busy || weekLocked || editOpen} onClick={() => void deleteEntry(entry)}><X aria-hidden="true" /></button>
               </div>
             </div>
             {edit && <form className="manual-entry" onSubmit={saveEntry} aria-label="Edit time entry">
@@ -249,9 +251,10 @@ function Week({ viewer }: { viewer: Viewer }) {
                 {edit.taskId && !editTasks.some((task) => task.id === edit.taskId) && <option value={edit.taskId}>Current task</option>}
                 {editTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}
               </select>
-              <input aria-label="Edit duration" value={edit.duration} onChange={(event) => setEditing({ ...edit, duration: event.target.value })} disabled={busy} required />
-              <input aria-label="Edit notes" value={edit.notes} onChange={(event) => setEditing({ ...edit, notes: event.target.value })} disabled={busy} />
-              <button className="outline-button" disabled={busy}>Save changes</button>
+              <input aria-label="Edit duration" value={edit.duration} onChange={(event) => setEditing({ ...edit, duration: event.target.value })} placeholder="Duration, e.g. 1:30" disabled={busy} required />
+              <input aria-label="Edit notes" value={edit.notes} onChange={(event) => setEditing({ ...edit, notes: event.target.value })} placeholder="Correction notes (optional)" disabled={busy} />
+              {edit.version !== entry.version && <span role="status">This entry changed. Cancel and reopen it to edit the latest version.</span>}
+              <button className="outline-button" disabled={busy || edit.version !== entry.version}>Save changes</button>
               <button type="button" className="quiet-button" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
             </form>}
           </div>;
