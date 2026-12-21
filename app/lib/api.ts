@@ -118,7 +118,7 @@ export async function requireTeamInCompany(db: Database, actor: Actor, teamId: s
   return team;
 }
 
-const sqlStates = ['22P02', '23502', '23503', '23505', '23514', '23P01', '40001', '40P01', '57014'] as const;
+const sqlStates = ['22P02', '23502', '23503', '23505', '23514', '23P01', '40001', '40P01', '55P03', '57014'] as const;
 type SqlState = (typeof sqlStates)[number];
 
 export function routeDatabaseError(error: unknown) {

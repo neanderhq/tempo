@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { auth, call, company, dbTotals, entry, entryCsv, expectStatus, exportText, origin, person, pool, project, trackUser } from './support/fixtures.mjs';
 
 // Route-level contract checks for review queues, week locking, concurrency, time splitting, exports, imports,
@@ -641,6 +642,78 @@ test('manager invitations require mailbox proof for enrollment and the invited s
   const otherMail = await create(otherManager);
   const existing = await expectStatus(await accept(recipient, new URL(otherMail.link).pathname.split('/').at(-1)), 201);
   assert.deepEqual([existing.member.companyId, existing.member.userId, existing.member.role], [otherCompany, user.id, 'member']);
+});
+
+test('a busy invitation returns promptly while its first enrollment commits one account and session', async (t) => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const unrelatedAdmin = await person(await company(), 'admin');
+  const email = `${randomUUID()}@tempo.test`;
+  const { invitation, token } = await expectStatus(
+    await call(invitationRoute.POST, admin, '/api/invitations', { body: { email } }), 201,
+  );
+  const { rows: [job] } = await pool.query('SELECT payload FROM delivery_jobs WHERE event_key=$1', [`invitation:${invitation.id}`]);
+  const proof = new URLSearchParams(new URL(unseal(job.payload).link).hash.slice(1)).get('proof');
+  const guest = { cookie: '', companyId };
+  const enroll = (mailboxProof) => call(authHttp.POST, guest, '/api/auth/sign-up/email', {
+    body: { name: 'Invited teammate', email, password: randomUUID(), token, proof: mailboxProof },
+  });
+
+  const { promise: paused, resolve: markPaused } = Promise.withResolvers();
+  const { promise: released, resolve: resume } = Promise.withResolvers();
+  const fetch = globalThis.fetch;
+  const interceptor = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (new URL(url).pathname === '/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword'
+        && JSON.parse(options.body).email === email) {
+      interceptor.mock.restore();
+      markPaused();
+      await released;
+    }
+    return fetch(url, options);
+  });
+
+  const winner = enroll(proof);
+  const requests = [];
+  const deadline = new AbortController();
+  let enrolled;
+  let user;
+  try {
+    await Promise.race([paused, winner.then((response) => {
+      assert.fail(`Expected enrollment to pause at identity verification, received ${response.status}`);
+    })]);
+    requests.push(
+      enroll(proof),
+      enroll(randomBytes(32).toString('base64url')),
+      call(meRoute.GET, unrelatedAdmin, '/api/me', { method: 'GET' }),
+    );
+    const [busy, invalid, unrelated] = await Promise.race([
+      Promise.all(requests),
+      delay(2000, undefined, { signal: deadline.signal, ref: false }).then(() => {
+        assert.fail('Requests did not finish while identity enrollment was paused');
+      }),
+    ]);
+    await expectStatus(busy, 503);
+    assert.equal(busy.headers.get('retry-after'), '1');
+    assert.equal(busy.headers.get('set-cookie'), null);
+    await expectStatus(invalid, 403);
+    assert.equal(invalid.headers.get('set-cookie'), null);
+    assert.equal((await expectStatus(unrelated, 200)).member.id, unrelatedAdmin.id);
+  } finally {
+    deadline.abort();
+    resume();
+    await Promise.allSettled(requests);
+    enrolled = await winner;
+    if (enrolled.ok) {
+      ({ user } = await enrolled.json());
+      trackUser(user.id);
+    }
+  }
+  assert.equal(enrolled.status, 200);
+  assert.ok(enrolled.headers.get('set-cookie'));
+  await expectStatus(await enroll(proof), 403);
+  assert.equal(await count('SELECT count(*)::int AS n FROM "user" WHERE email=$1', [email]), 1);
+  assert.equal(await count('SELECT count(*)::int AS n FROM session WHERE user_id=$1', [user.id]), 1);
+  assert.equal(await count("SELECT count(*)::int AS n FROM verification WHERE id=$1 AND identifier='tempo-invite:consumed'", [`tempo-invite:${invitation.id}`]), 1);
 });
 
 test('a manager can replace a legacy pending invitation once without changing its assignment', async () => {
