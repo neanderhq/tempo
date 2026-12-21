@@ -239,6 +239,35 @@ test('a backup with an unsupported company timezone creates no restored company'
   assert.equal(rowCount, 0);
 });
 
+test('a checksum-valid backup with an unsupported timesheet week creates no restored company', async () => {
+  const name = 'Backup week fixture';
+  const companyId = await company({ name });
+  const admin = await person(companyId, 'admin');
+  await pool.query('INSERT INTO timesheets (company_id, member_id, week_start_date) VALUES ($1, $2, $3)', [companyId, admin.id, '10000-01-03']);
+  const backup = await expectStatus(await create(admin, { origin }), 200);
+  const rejected = await expectStatus(await restore(admin, backup), 400);
+  assert.match(rejected.error, /unsupported timesheet week date/);
+  assert.equal(rejected.sha256.length, backupTables.length);
+  assert.ok(rejected.sha256.every(({ ok }) => ok));
+  const { rowCount } = await pool.query('SELECT id FROM companies WHERE name LIKE $1', [`${name} (restored%`]);
+  assert.equal(rowCount, 0);
+});
+
+test('backup restore preserves draft weeks from before a weekday change', async () => {
+  const companyId = await company({ weekStart: 1 });
+  const admin = await person(companyId, 'admin');
+  const week = '2026-11-30';
+  await pool.query('INSERT INTO timesheets (company_id, member_id, week_start_date) VALUES ($1, $2, $3)', [companyId, admin.id, week]);
+  await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { weekStart: 0 } }), 200);
+  const backup = await expectStatus(await create(admin, { origin }), 200);
+  const restored = await expectStatus(await restore(admin, backup), 201);
+  trackCompany(restored.restoredCompanyId);
+  const copy = await snapshot(restored.restoredCompanyId);
+  assert.equal(copy.companies[0].week_start, 0);
+  assert.equal(copy.timesheets[0].week_start_date, week);
+  assert.equal(copy.timesheets[0].state, 'draft');
+});
+
 test('company settings reject a timezone array without changing the stored timezone', async () => {
   const timezone = 'America/New_York';
   const companyId = await company({ timezone });

@@ -5,6 +5,7 @@ import { backups } from '../db/schema';
 import type { Actor } from './api';
 import { requireRole } from './api';
 import { audit } from './timesheet';
+import { isSupportedWeekDate } from './timesheet-calendar';
 import { isValidTimezone } from './validation';
 
 // Company backup and isolated restore. A backup is every company-scoped table as JSON plus a manifest of
@@ -110,11 +111,15 @@ export function verifyBackup(input: unknown) {
   const [company] = tables.companies;
   if (tables.companies.length !== 1 || typeof company?.id !== 'string') throw new BackupRejected('Backup must contain exactly one company.', checks);
   if (!isValidTimezone(company.timezone)) throw new BackupRejected('Backup company has an invalid timezone.', checks);
+  const weekStart = company.week_start;
+  if (typeof weekStart !== 'number' || !Number.isInteger(weekStart) || weekStart < 0 || weekStart > 6) throw new BackupRejected('Backup company has an invalid week start.', checks);
   const ids = new Set<string>();
   for (const { table } of backupTables) {
     for (const row of tables[table]) {
       if (!row || typeof row !== 'object' || Array.isArray(row)) throw new BackupRejected(`A ${table} row is not an object.`, checks);
       if (table !== 'companies' && row.company_id !== company.id) throw new BackupRejected(`A ${table} row belongs to a different company.`, checks);
+      // Drafts can predate a change to the company's configured first weekday.
+      if (table === 'timesheets' && !isSupportedWeekDate(row.week_start_date, row.state === 'draft' ? undefined : weekStart)) throw new BackupRejected('Backup contains an unsupported timesheet week date.', checks);
       if (typeof row.id === 'string') {
         if (ids.has(row.id)) throw new BackupRejected(`Row id ${row.id} appears twice.`, checks);
         ids.add(row.id);
