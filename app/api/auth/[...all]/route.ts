@@ -1,4 +1,4 @@
-import { assertSameOrigin, jsonError, jsonOk, readJson, runRoute } from '../../../lib/api';
+import { assertSameOrigin, jsonError, jsonOk, readJson, routeDatabaseError, runRoute } from '../../../lib/api';
 import { auth, hasResetToken, requestPasswordReset, signOut, signUpWithInvitation } from '../../../lib/auth';
 import { appOrigin } from '../../../lib/jobs';
 
@@ -24,11 +24,19 @@ export function POST(request: Request) {
     if (path === '/api/auth/sign-out') return Response.json({ success: true }, { headers: await signOut(request.headers) });
     const body = await readJson<{ name?: unknown; email?: unknown; password?: unknown; token?: unknown; proof?: unknown; newPassword?: unknown }>(request, 4096);
     switch (path) {
-      case '/api/auth/sign-up/email':
+      case '/api/auth/sign-up/email': {
+        try {
+          const result = await signUpWithInvitation(body, request.headers);
+          return Response.json(result.response, { headers: result.headers });
+        } catch (error) {
+          if (routeDatabaseError(error)?.sqlState !== '55P03') throw error;
+          return new Response('Invitation enrollment is in progress. Try again shortly.', {
+            status: 503, headers: { 'Retry-After': '1' },
+          });
+        }
+      }
       case '/api/auth/sign-in/email': {
-        const result = path.endsWith('/sign-up/email')
-          ? await signUpWithInvitation(body, request.headers)
-          : await auth.api.signInEmail({ body, headers: request.headers });
+        const result = await auth.api.signInEmail({ body, headers: request.headers });
         return Response.json(result.response, { headers: result.headers });
       }
       case '/api/auth/request-password-reset':
