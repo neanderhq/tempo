@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { verifyPassword } from 'better-auth/crypto';
-import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, isNotNull, sql } from 'drizzle-orm';
 import { getDatabase, type Database } from '../db';
 import { authAccount, authSession, authUser, authVerification, auditEvents, companyInvitations, deliveryJobs, members } from '../db/schema';
 import { authSecret } from './auth-secret';
@@ -84,16 +84,25 @@ export async function signUpWithInvitation(body: { name?: unknown; email?: unkno
   const invalidInvitation = () => new Response('Use a current invitation sent to this email address.', { status: 403 });
   if (!email || typeof token !== 'string' || !credential.test(token)
       || typeof proof !== 'string' || !credential.test(proof)) throw invalidInvitation();
+  const proofIdentifier = 'tempo-invite:' + digest(proof);
   return getDatabase().db.transaction(async (tx) => {
+    const checkedAt = new Date();
+    const mailboxProof = tx.select({ id: authVerification.id }).from(authVerification).where(and(
+      eq(authVerification.id, sql`'tempo-invite:' || ${companyInvitations.id}`),
+      eq(authVerification.identifier, proofIdentifier),
+      gt(authVerification.expiresAt, checkedAt),
+    ));
+    // Check eligibility before reporting contention. The update below still claims the proof atomically.
     const [invitation] = await tx.select().from(companyInvitations).where(and(
       eq(companyInvitations.tokenHash, digest(token)), eq(companyInvitations.status, 'pending'),
-    )).for('update').limit(1);
+      gt(companyInvitations.expiresAt, checkedAt), exists(mailboxProof),
+    )).for('update', { noWait: true }).limit(1);
     const now = new Date();
     if (!invitation || invitation.expiresAt <= now || invitation.email.toLowerCase() !== email) throw invalidInvitation();
     const [claim] = await tx.update(authVerification)
       .set({ identifier: 'tempo-invite:consumed', expiresAt: now }).where(and(
       eq(authVerification.id, `tempo-invite:${invitation.id}`),
-      eq(authVerification.identifier, 'tempo-invite:' + digest(proof)),
+      eq(authVerification.identifier, proofIdentifier),
       gt(authVerification.expiresAt, now),
     )).returning({ id: authVerification.id });
     if (!claim) throw invalidInvitation();
