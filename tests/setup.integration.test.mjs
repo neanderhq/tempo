@@ -144,7 +144,7 @@ test('the verified first publisher can establish one administrator and sign back
   }
   assert.equal(first.status, 201);
   assert.equal(lateResponse.status, 409);
-  assert.deepEqual(await lateResponse.json(), { error: 'Tempo is already set up.' });
+  assert.deepEqual(await lateResponse.json(), { error: 'Neander Time Tracking is already set up.' });
   assert.equal(passwordUpdates, 1);
   assert.match(first.headers.get('set-cookie'),/^tempo\.session_token=/);
   const result=await first.json();
