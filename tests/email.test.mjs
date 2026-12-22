@@ -4,7 +4,7 @@ import { managedEmail } from '../app/lib/email.ts';
 import { renderEmail } from '../app/lib/email-template.ts';
 import { startManagedEmailFixture } from '../scripts/managed-email-fixture.mjs';
 
-const message = { to: 'person@example.invalid', subject: 'Reset your Time Tracking password', text: 'Plain', html: '<p>Html</p>' };
+const message = { to: 'person@example.invalid', subject: 'Reset your Neander Time Tracking password', text: 'Plain', html: '<p>Html</p>' };
 let fixture;
 before(async () => {
   fixture = await startManagedEmailFixture();
@@ -56,7 +56,7 @@ test('renderEmail escapes user content in HTML and keeps a plain-text version', 
   assert.ok(html.includes('Join &quot;Acme &amp; Co&quot; &lt;script&gt;'));
   assert.ok(html.includes('on behalf of &lt;Acme&gt;'));
   assert.ok(html.includes('href="https://tempo.example.com/invite/abc?x=1&amp;y=2"'));
-  assert.ok(text.startsWith('Time Tracking\n'));
+  assert.ok(text.startsWith('Neander Time Tracking\n'));
   assert.ok(text.includes('Accept invitation: https://tempo.example.com/invite/abc?x=1&y=2'));
   assert.ok(!renderEmail({ kind: 'invitation', subject: 's', text: 't', link: 'javascript:alert(1)' }).html.includes('javascript:'));
 });
@@ -65,7 +65,7 @@ test('each current template sends matching context and one explicit action in bo
   const kinds = [
     ['invitation', '/invite/fictional', 'Accept invitation'],
     ['password_reset', '/api/auth/reset-password/fictional', 'Choose a new password'],
-    ['submission_due', '/', 'Open Time Tracking'],
+    ['submission_due', '/', 'Open Neander Time Tracking'],
     ['review_due', '/review', 'Review timesheets'],
   ];
   for (const [kind, path, action] of kinds) {
@@ -97,7 +97,7 @@ test('current attribution bounds oversized company names without splitting a gra
   }
 });
 
-test('every queued email names Time Tracking in its subject and body', async () => {
+test('every queued email names Neander Time Tracking in its subject and body', async () => {
   const { readFile } = await import('node:fs/promises');
   const sources = ['app/lib/auth.ts', 'app/lib/jobs.ts', 'app/api/invitations/route.ts'];
   const found = [];

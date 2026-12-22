@@ -38,7 +38,7 @@ export function describeApiError(status: number, detail = '') {
   if (status === 410) return `This link is no longer valid.${reason}`;
   if (status === 413) return 'That request is too large. Send less data at once.';
   if (status === 429) return 'Too many requests. Wait a minute, then try again.';
-  if (status >= 500) return `Tempo could not complete the request. Try again in a moment. ${kept}`;
+  if (status >= 500) return `Neander Time Tracking could not complete the request. Try again in a moment. ${kept}`;
   return `The request failed (${status}).${reason}`;
 }
 
@@ -61,7 +61,7 @@ async function failure(response: Response) {
 export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try { response = await fetch(url, { ...init, headers: headers(init) }); }
-  catch { throw new ApiError(0, `Tempo could not reach the server. Check your connection and try again. ${kept}`, undefined); }
+  catch { throw new ApiError(0, `Neander Time Tracking could not reach the server. Check your connection and try again. ${kept}`, undefined); }
   if (!response.ok) throw await failure(response);
   return response.json() as Promise<T>;
 }
@@ -72,7 +72,7 @@ export const sendJson = <T>(url: string, method: 'POST' | 'PATCH' | 'DELETE', bo
 export async function apiDownload(url: string, init?: RequestInit) {
   let response: Response;
   try { response = await fetch(url, { ...init, headers: headers(init) }); }
-  catch { throw new ApiError(0, 'Tempo could not reach the server. Check your connection and try again.', undefined); }
+  catch { throw new ApiError(0, 'Neander Time Tracking could not reach the server. Check your connection and try again.', undefined); }
   if (!response.ok) throw await failure(response);
   const filename = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'tempo-export.csv';
   return { blob: await response.blob(), filename };

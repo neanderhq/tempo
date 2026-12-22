@@ -1,13 +1,13 @@
 // One layout for every Tempo email: product header, heading, short body, an action button
 // and a footer, plus a matching plain-text version. Every user-supplied value is escaped.
-export const PRODUCT_NAME = 'Time Tracking';
+export const PRODUCT_NAME = 'Neander Time Tracking';
 
 export const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 const copy: Record<string, { heading: string; action: string }> = {
-  invitation: { heading: "You're invited to a Time Tracking workspace", action: 'Accept invitation' },
+  invitation: { heading: "You're invited to a Neander Time Tracking workspace", action: 'Accept invitation' },
   password_reset: { heading: 'Reset your password', action: 'Choose a new password' },
-  submission_due: { heading: 'Your timesheet is due', action: 'Open Time Tracking' },
+  submission_due: { heading: 'Your timesheet is due', action: 'Open Neander Time Tracking' },
   review_due: { heading: 'A timesheet is waiting for your review', action: 'Review timesheets' },
 };
 
@@ -27,7 +27,7 @@ function companyLabel(company: string) {
 }
 
 export function renderEmail(input: { kind: string; subject: string; text: string; link?: string | null; company?: string | null; templateVersion?: 2 }) {
-  const c = copy[input.kind] ?? { heading: input.subject, action: 'Open Time Tracking' };
+  const c = copy[input.kind] ?? { heading: input.subject, action: 'Open Neander Time Tracking' };
   const link = input.link && /^https?:\/\//.test(input.link) ? input.link : null;
   // Unversioned jobs may already have reached Resend under their existing key.
   const modern = input.templateVersion === 2;

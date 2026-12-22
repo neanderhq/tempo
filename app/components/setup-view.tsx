@@ -37,7 +37,7 @@ export default function SetupView() {
       queueMicrotask(() => setCode(linkCode));
     }
     let active = true;
-    apiRequest<SetupStatus>('/api/setup/status').then((status) => { if (active) setOpen(status.setupOpen); }, () => { if (active) setError('Time Tracking could not check whether first-time setup is available. Refresh and try again.'); });
+    apiRequest<SetupStatus>('/api/setup/status').then((status) => { if (active) setOpen(status.setupOpen); }, () => { if (active) setError('Neander Time Tracking could not check whether first-time setup is available. Refresh and try again.'); });
     return () => { active = false; };
   }, []);
   useEffect(() => { if (open !== null) heading.current?.focus(); }, [open, code]);
@@ -64,15 +64,15 @@ export default function SetupView() {
       } else setNotice('If this is the publisher’s address, check your email for a sign-in link.');
     } catch (caught) {
       const detail = caught instanceof ApiError ? caught.detail : '';
-      setError(detail || errorMessage(caught, 'Time Tracking could not complete setup. Check your details and try again.'));
+      setError(detail || errorMessage(caught, 'Neander Time Tracking could not complete setup. Check your details and try again.'));
       setPassword(''); setConfirmPassword('');
     } finally { setBusy(false); }
   }
 
-  if (open === false) return <AuthCard><h1 ref={heading} tabIndex={-1}>Time Tracking is already set up - sign in</h1><p className="muted">This Time Tracking workspace already has a company.</p><a className="start-button" href="/login">Sign in</a></AuthCard>;
+  if (open === false) return <AuthCard><h1 ref={heading} tabIndex={-1}>Neander Time Tracking is already set up - sign in</h1><p className="muted">This Neander Time Tracking workspace already has a company.</p><a className="start-button" href="/login">Sign in</a></AuthCard>;
   if (open === null) return <AuthCard><p className="muted">Checking first-time setup…</p><ErrorNote message={error} /></AuthCard>;
 
-  return <AuthCard><h1 ref={heading} tabIndex={-1}>Set up Time Tracking</h1><p className="muted">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
+  return <AuthCard><h1 ref={heading} tabIndex={-1}>Set up Neander Time Tracking</h1><p className="muted">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
     <form onSubmit={submit}>
       <Label>Email<Input required type="email" autoComplete="email" value={values.email} onChange={(e) => change('email', e.target.value)} /></Label>
       {code && <>

@@ -10,7 +10,7 @@ import { freePort, waitReady } from './test-server.mjs';
 import { startAuthEmulator, startPublisherFixture, findPublisherLink } from './identity-fixture.mjs';
 
 // Real-browser walk through every screen as an admin, a manager and a member, on desktop and at 375 px:
-// the built app (pnpm build) against a throwaway database. It checks "... · Time Tracking" titles, that no page
+// the built app (pnpm build) against a throwaway database. It checks "... · Neander Time Tracking" titles, that no page
 // overflows sideways or hides a control, and that 400/403/409 refusals show a message and keep typed input.
 if (!existsSync('.next/standalone/server.js')) throw new Error('Run pnpm build first.');
 const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
@@ -59,7 +59,7 @@ async function signIn(context, person, { wrongFirst = false } = {}) {
   const page = await context.newPage();
   page.on('pageerror', (error) => pageErrors.push(`${person.role}: ${error.message}`));
   await page.goto(`${origin}/login`);
-  assert.equal(await page.title(), 'Sign in · Time Tracking');
+  assert.equal(await page.title(), 'Sign in · Neander Time Tracking');
   await page.getByLabel('Email').fill(person.email);
   if (wrongFirst) {
     await page.getByLabel('Password').fill(`${password}-wrong`);
@@ -84,9 +84,9 @@ const pageErrors = [];
 let origin;
 let setupEmail;
 const screens = {
-  member: [['/', 'Weekly timesheet', 'Timesheet · Time Tracking'], ['/reports', 'Reports', 'Reports · Time Tracking'], ['/settings', 'Settings', 'Settings · Time Tracking']],
-  manager: [['/review', 'Review queues', 'Review queues · Time Tracking'], ['/invitations', 'Invitations', 'Invitations · Time Tracking']],
-  admin: [['/jobs', 'Email & jobs', 'Email & jobs · Time Tracking'], ['/audit', 'Audit log', 'Audit log · Time Tracking'], ['/backups', 'Backup & restore', 'Backup & restore · Time Tracking']],
+  member: [['/', 'Weekly timesheet', 'Timesheet · Neander Time Tracking'], ['/reports', 'Reports', 'Reports · Neander Time Tracking'], ['/settings', 'Settings', 'Settings · Neander Time Tracking']],
+  manager: [['/review', 'Review queues', 'Review queues · Neander Time Tracking'], ['/invitations', 'Invitations', 'Invitations · Neander Time Tracking']],
+  admin: [['/jobs', 'Email & jobs', 'Email & jobs · Neander Time Tracking'], ['/audit', 'Audit log', 'Audit log · Neander Time Tracking'], ['/backups', 'Backup & restore', 'Backup & restore · Neander Time Tracking']],
 };
 
 try {
@@ -105,9 +105,9 @@ try {
   browser = await chromium.launch({ headless: true });
   const setupPage = await browser.newPage({ viewport: phone, timezoneId: 'Europe/Rome' });
   await setupPage.goto(origin);
-  await setupPage.getByRole('link', { name: 'Set up Time Tracking', exact: true }).press('Enter');
+  await setupPage.getByRole('link', { name: 'Set up Neander Time Tracking', exact: true }).press('Enter');
   setupPage.on('pageerror', (error) => pageErrors.push(`setup: ${error.message}`));
-  await setupPage.getByRole('heading', { name: 'Set up Time Tracking' }).waitFor();
+  await setupPage.getByRole('heading', { name: 'Set up Neander Time Tracking' }).waitFor();
   await setupPage.getByLabel('Email',{exact:true}).fill(setupEmail);
   await setupPage.getByRole('button',{name:'Send sign-in link'}).click();
   await setupPage.getByRole('status').filter({hasText:'check your email'}).waitFor();
@@ -359,7 +359,7 @@ try {
   const join = await guest.newPage();
   join.on('pageerror', (error) => pageErrors.push(`invitee: ${error.message}`));
   await join.goto(link);
-  assert.equal(await join.title(), 'Accept invitation · Time Tracking');
+  assert.equal(await join.title(), 'Accept invitation · Neander Time Tracking');
   await join.getByText('Open the link sent to your invited email address to create an account.').waitFor();
   assert.equal(await join.getByRole('button', { name: 'Create account and join' }).count(), 0);
   await assertFits(join, 'shared invitation at 375px');

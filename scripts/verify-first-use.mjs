@@ -179,10 +179,10 @@ try {
   browser = await chromium.launch();
   const admin = await pageFor('admin');
   await admin.goto(origin);
-  await admin.getByRole('link', { name: 'Set up Time Tracking', exact: true }).waitFor();
+  await admin.getByRole('link', { name: 'Set up Neander Time Tracking', exact: true }).waitFor();
   await checkpoint(admin, 'normal-entry');
-  await press(admin.getByRole('link', { name: 'Set up Time Tracking', exact: true }));
-  await admin.getByRole('heading', { name: 'Set up Time Tracking' }).waitFor();
+  await press(admin.getByRole('link', { name: 'Set up Neander Time Tracking', exact: true }));
+  await admin.getByRole('heading', { name: 'Set up Neander Time Tracking' }).waitFor();
   await admin.locator('[data-slot=input]').first().waitFor();
   assert.ok(await admin.locator('[data-slot=button]').count() > 0);
   await admin.getByLabel('Email',{exact:true}).fill(publisherEmail);
