@@ -11,15 +11,15 @@ export type CapturedInterval = {
 
 export function parseDuration(value: string): number {
   const input = value.trim();
-  const clock = /^(\d+):([0-5]\d)$/.exec(input);
+  const clock = /^(\d+):([0-5]\d)(?::([0-5]\d))?$/.exec(input);
   let seconds: bigint;
 
   if (clock) {
     if (clock[1].length > 12) throw new ValidationError('Duration is too large.');
-    seconds = BigInt(clock[1]) * 3600n + BigInt(clock[2]) * 60n;
+    seconds = BigInt(clock[1]) * 3600n + BigInt(clock[2]) * 60n + BigInt(clock[3] ?? '0');
   } else {
     const decimal = /^(\d+)(?:\.(\d+))?$/.exec(input);
-    if (!decimal) throw new ValidationError('Enter a duration as h:mm or decimal hours.');
+    if (!decimal) throw new ValidationError('Enter a duration as h:mm, h:mm:ss, or decimal hours.');
     const fraction = decimal[2] ?? '';
     if (fraction.length > 12 || decimal[1].length > 12) {
       throw new ValidationError('Duration is too precise or too large.');

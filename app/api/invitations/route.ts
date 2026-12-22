@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, notExists, or, sql } from 'drizzle-orm';
 import { auth } from '../../lib/auth';
 import { getDatabase, type Database } from '../../db';
-import { appOrigin, queueMail } from '../../lib/jobs';
+import { appOrigin, canAdmitInvitation, queueMail } from '../../lib/jobs';
 import { authVerification, companyInvitations, members, teams } from '../../db/schema';
 import { assertSameOrigin, jsonError, jsonOk, logRouteFailure, readJson, requireActor, requireRole, routeDatabaseError, runRoute, type Actor } from '../../lib/api';
 
@@ -87,6 +87,9 @@ export async function POST(request: Request) {
     const managerSubmission = !replacing && actor.role === 'manager';
     const acknowledged = () => jsonOk({ message: 'Invitation request received.' }, 202);
     return db.transaction(async (tx) => {
+      if (!await canAdmitInvitation(tx, actor.companyId)) {
+        return jsonError('Too many invitations. Try again in a minute.', 429);
+      }
       let previous: typeof companyInvitations.$inferSelect | undefined;
       if (replacementId) {
         [previous] = await tx.select().from(companyInvitations)
