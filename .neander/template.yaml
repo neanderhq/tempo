@@ -5,7 +5,7 @@ title: Neander Time Tracking
 description: |
   **Keep your team's time and approvals in rhythm.**
 
-  Time Tracking is a team time-tracking application with weekly timesheets, project allocation and manager approvals. Record time manually or with a timer, submit a week for review, request corrections and export detailed reports.
+  Neander Time Tracking is a team time-tracking application with weekly timesheets, project allocation and manager approvals. Record time manually or with a timer, submit a week for review, request corrections and export detailed reports.
 
   The template includes a fictional studio with six teammates, two clients, four projects and two weeks of sample timesheets. PostgreSQL migrations and generated credentials initialize a fresh project. Use the normal workspace entry to set up a company on an empty database. Neander provides tenant sign-in, application email and scheduling. Sample records are fictional.
 category: Time Tracking
@@ -18,7 +18,7 @@ features:
   - Billable time reports and CSV exports
   - Audit history and isolated backup restoration
 included:
-  - Time Tracking application and responsive workspace
+  - Neander Time Tracking application and responsive workspace
   - PostgreSQL migrations and tenant authentication
   - Fictional studio, teammates, projects and sample timesheets
   - First-company setup, email delivery status and scheduled reminders
