@@ -251,3 +251,6 @@ body [data-ui="shell-header"] {
 }
 
 @media (min-width: 769px) { .manual-entry { align-items: center; } .manual-entry :is(input, select) { height: 36px; } }
+
+/* Product identity */
+[data-ui="brand-mark"] , .brand-mark { background: #3730a3; color: #fff; }
