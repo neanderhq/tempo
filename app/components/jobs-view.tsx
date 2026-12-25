@@ -13,7 +13,7 @@ const tone = (status: string) => status === 'provider_accepted' ? 'good' : ['fai
 const pageSize = 25;
 
 export default function JobsView() {
-  return <AppShell page="jobs" eyebrow="Tempo administration" title="Email & jobs" subtitle="Invitations, password resets and reminders queued for delivery.">{() => <Jobs />}</AppShell>;
+  return <AppShell page="jobs" eyebrow="Neander Time Tracking administration" title="Email & jobs" subtitle="Invitations, password resets and reminders queued for delivery.">{() => <Jobs />}</AppShell>;
 }
 
 function Jobs() {

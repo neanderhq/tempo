@@ -9,7 +9,7 @@ import { authUser, companies, members } from '../../db/schema';
 
 type Account = { name?: unknown; email?: unknown; password?: unknown };
 type SetupBody = { action?: string; email?: unknown; name?: string; timezone?: string; weekStart?: number; code?: unknown; account?: Account };
-const setupComplete = () => jsonError('Tempo is already set up.', 409);
+const setupComplete = () => jsonError('Neander Time Tracking is already set up.', 409);
 
 export async function POST(request: Request) {
   return runRoute(async () => {
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     const verified = await verifyPublisherClaim(email, code);
     return db.transaction(async (tx) => {
       const { rows: [lock] } = await tx.execute<{ locked: boolean }>(sql`select pg_try_advisory_xact_lock(684921037) as locked`);
-      if (!lock.locked) return jsonError('Tempo setup is in progress. If it does not finish, request a new sign-in link.', 409);
+      if (!lock.locked) return jsonError('Neander Time Tracking setup is in progress. If it does not finish, request a new sign-in link.', 409);
       if (!(await setupIsOpen(tx))) return setupComplete();
       const proof = await completePublisherClaim(verified, accountName, password);
       const [user] = await tx.insert(authUser).values(proof.user).onConflictDoUpdate({

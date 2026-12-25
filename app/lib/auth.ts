@@ -171,7 +171,7 @@ export async function requestPasswordReset(value: unknown) {
     }
     await queueMail(tx, {
       companyId: memberships[0]?.companyId ?? null, kind: 'password_reset', eventKey: `password_reset:${user.id}:${tokenHash}`,
-      payload: { to: user.email, subject: 'Reset your Tempo password', text: 'If you did not request a password reset, you can ignore this email.', link: `${appOrigin()}/api/auth/reset-password/${token}` },
+      payload: { to: user.email, subject: 'Reset your Neander Time Tracking password', text: 'If you did not request a password reset, you can ignore this email.', link: `${appOrigin()}/api/auth/reset-password/${token}` },
     });
   });
 }
@@ -221,7 +221,7 @@ async function resetPassword({ body }: { body: { token?: unknown; newPassword?: 
     else await enrollIdentity(user, password);
     await managedAuth().revokeRefreshTokens(user.id);
   } catch {
-    throw new Response('Tempo could not confirm the password update. Request a new reset link.', { status: 503 });
+    throw new Response('Neander Time Tracking could not confirm the password update. Request a new reset link.', { status: 503 });
   }
   await db.delete(authSession).where(eq(authSession.userId, user.id));
   return { status: true };

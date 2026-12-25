@@ -9,7 +9,7 @@ import type { ReactNode } from 'react';
 
 // Every page title reads "<page> · Tempo".
 export const metadata: Metadata = {
-  title: { template: '%s · Tempo', default: 'Tempo' },
+  title: { template: '%s · Neander Time Tracking', default: 'Neander Time Tracking' },
   description: 'Simple team time tracking and weekly timesheets.',
 };
 

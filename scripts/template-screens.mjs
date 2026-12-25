@@ -17,7 +17,7 @@ export async function reviewTemplateScreens(page, origin, capture, { gallery = f
     if (filename === 'cover') {
       await page.getByLabel('Timer project').locator('option').nth(1).waitFor({ state: 'attached' });
       await page.locator('.entry-row').first().waitFor();
-      assert.equal(await page.title(), 'Timesheet · Tempo');
+      assert.equal(await page.title(), 'Timesheet · Neander Time Tracking');
     } else {
       await page.waitForFunction(() => !document.body.textContent.includes('Loading your workspace…'));
       await page.locator('table, .review-row, .settings-grid').first().waitFor();

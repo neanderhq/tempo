@@ -32,7 +32,7 @@ export default function LoginView() {
     try {
       if (mode === 'sign-in') {
         await apiRequest('/api/auth/sign-in/email', { method: 'POST', body: JSON.stringify({ email, password, callbackURL: '/' }) });
-        setMessage('Signed in. Taking you to Tempo…');
+        setMessage('Signed in. Taking you to Neander Time Tracking…');
         router.push(nextPath());
       } else {
         await apiRequest(passwordResetRequestPath, { method: 'POST', body: JSON.stringify({ email, redirectTo: '/reset-password' }) });
@@ -51,5 +51,5 @@ export default function LoginView() {
   return <AuthCard><h1>{mode === 'sign-in' ? 'Welcome back' : 'Reset your password'}</h1><p className="muted">{mode === 'sign-in' ? 'Sign in to continue to your workspace.' : 'Enter your email and we’ll send a secure reset link.'}</p>
     <form onSubmit={submit}><label>Email<Input required type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>{mode === 'sign-in' && <div className="auth-field"><div className="auth-label-row"><label htmlFor="login-password">Password</label><button type="button" className="auth-forgot" onClick={toggleMode}>Forgot password?</button></div><Input id="login-password" required type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></div>}<Button className="start-button" type="submit" disabled={busy}>{mode === 'sign-in' ? 'Sign in' : 'Send reset link'}</Button></form>
     <ErrorNote message={error} />{message && <p className="auth-message" role="status">{message}</p>}
-    {(mode === 'reset' || setupOpen) && <div className="auth-alt">{mode === 'reset' ? <button type="button" className="auth-secondary" onClick={toggleMode}>Back to sign in</button> : <a className="auth-secondary setup-link" href="/setup">First time here? Set up Tempo</a>}</div>}</AuthCard>;
+    {(mode === 'reset' || setupOpen) && <div className="auth-alt">{mode === 'reset' ? <button type="button" className="auth-secondary" onClick={toggleMode}>Back to sign in</button> : <a className="auth-secondary setup-link" href="/setup">First time here? Set up Neander Time Tracking</a>}</div>}</AuthCard>;
 }

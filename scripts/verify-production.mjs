@@ -64,7 +64,7 @@ try {
   browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin,{waitUntil:'networkidle'});
-  assert.equal(await page.title(),'Timesheet · Tempo');await page.getByRole('heading',{name:'Sign in to Tempo'}).waitFor();
+  assert.equal(await page.title(),'Timesheet · Neander Time Tracking');await page.getByRole('heading',{name:'Sign in to Neander Time Tracking'}).waitFor();
   const assets=await page.locator('script[src]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('src')));
   assert.ok(assets.some(s=>s.startsWith('/_next/static/')));
   for(const asset of assets){const r=await fetch(new URL(asset,origin));assert.equal(r.status,200);}
@@ -72,12 +72,12 @@ try {
   await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:'test-results/mobile.png',fullPage:true});assert.deepEqual(errors,[]);
   // Every screen's title names Tempo, and none overflows sideways at phone width even before sign-in.
-  for(const [path,title] of [['/login','Sign in · Tempo'],['/review','Review queues · Tempo'],['/reports','Reports · Tempo'],['/settings','Settings · Tempo'],['/invitations','Invitations · Tempo'],['/jobs','Email & jobs · Tempo'],['/audit','Audit log · Tempo'],['/invite/abc','Accept invitation · Tempo'],['/missing-page','Page not found · Tempo']]){await page.goto(origin+path,{waitUntil:'networkidle'});assert.equal(await page.title(),title,path);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),path);}
+  for(const [path,title] of [['/login','Sign in · Neander Time Tracking'],['/review','Review queues · Neander Time Tracking'],['/reports','Reports · Neander Time Tracking'],['/settings','Settings · Neander Time Tracking'],['/invitations','Invitations · Neander Time Tracking'],['/jobs','Email & jobs · Neander Time Tracking'],['/audit','Audit log · Neander Time Tracking'],['/invite/abc','Accept invitation · Neander Time Tracking'],['/missing-page','Page not found · Neander Time Tracking']]){await page.goto(origin+path,{waitUntil:'networkidle'});assert.equal(await page.title(),title,path);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),path);}
   await page.setViewportSize({width:1280,height:800});await page.goto(origin,{waitUntil:'networkidle'});assert.deepEqual(errors,[]);
   const passwordPage = await browser.newPage();
   try { await verifyPasswordForms(passwordPage); }
   finally { await passwordPage.close(); }
-  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Sign in to Tempo'}).waitFor();
+  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Sign in to Neander Time Tracking'}).waitFor();
   console.log('PASS: missing-secret startup refusal, built-container health/404, Tempo UI and page titles, password form boundaries, static JS, restart and mobile-width smoke.');
 } finally {
   await browser?.close();spawnSync('docker',['rm','--force',refusedName],{stdio:'pipe'});const result=spawnSync('docker',['rm','--force',name],{stdio:'pipe'});

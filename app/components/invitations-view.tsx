@@ -8,7 +8,7 @@ import { Person, loadPeople, personName } from './settings-view';
 type Invitation = { id: string; email: string; role: Role; status: string; expiresAt: string; createdAt: string; canReplace: boolean };
 
 export default function InvitationsView() {
-  return <AppShell page="invitations" title="Invitations" subtitle="Invite people to this Tempo company. Links expire after 7 days.">{(viewer) => <Invitations viewer={viewer} />}</AppShell>;
+  return <AppShell page="invitations" title="Invitations" subtitle="Invite people to this Neander Time Tracking company. Links expire after 7 days.">{(viewer) => <Invitations viewer={viewer} />}</AppShell>;
 }
 
 function Invitations({ viewer }: { viewer: Viewer }) {

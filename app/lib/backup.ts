@@ -91,13 +91,13 @@ export async function createBackup(db: Database, actor: Actor): Promise<BackupFi
 // single-company backup whose references all point at rows inside it. Throws BackupRejected otherwise.
 export function verifyBackup(input: unknown) {
   const file = input as Partial<BackupFile> | null;
-  if (!file || typeof file !== 'object' || file.format !== 'tempo-backup' || file.version !== 1) throw new BackupRejected('This is not a Tempo backup file (format tempo-backup, version 1).');
+  if (!file || typeof file !== 'object' || file.format !== 'tempo-backup' || file.version !== 1) throw new BackupRejected('This is not a Neander Time Tracking backup file (format tempo-backup, version 1).');
   if (!Array.isArray(file.manifest) || !file.tables || typeof file.tables !== 'object') throw new BackupRejected('Backup is missing its manifest or tables.');
   const expected = backupTables.map((spec) => spec.table);
   const listed = file.manifest.map((entry) => entry?.table);
   const missing = expected.filter((table) => !listed.includes(table) || !Array.isArray(file.tables?.[table]));
   const unknown = [...listed, ...Object.keys(file.tables)].filter((table) => !expected.includes(table as string));
-  if (missing.length || unknown.length || listed.length !== expected.length) throw new BackupRejected(`Backup tables do not match this version of Tempo (missing: ${missing.join(', ') || 'none'}; unexpected: ${[...new Set(unknown)].join(', ') || 'none'}).`);
+  if (missing.length || unknown.length || listed.length !== expected.length) throw new BackupRejected(`Backup tables do not match this version of Neander Time Tracking (missing: ${missing.join(', ') || 'none'}; unexpected: ${[...new Set(unknown)].join(', ') || 'none'}).`);
 
   const tables = file.tables as Record<string, Row[]>;
   const checks = file.manifest.map((entry) => {

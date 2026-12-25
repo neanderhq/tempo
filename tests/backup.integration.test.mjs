@@ -219,11 +219,11 @@ test('a restored mailbox-only invitation stays hidden from its manager after adm
   assert.deepEqual(visible.map(({ id, status }) => [id, status]), [[invitation.id, 'accepted']]);
 });
 
-test('a backup that is not a Tempo backup is refused with 400', async () => {
+test('a backup that is not a Neander Time Tracking backup is refused with 400', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
-  assert.match((await expectStatus(await restore(admin, { company: { name: 'x' } }), 400)).error, /not a Tempo backup/);
-  assert.match((await expectStatus(await restore(admin, undefined), 400)).error, /not a Tempo backup/);
+  assert.match((await expectStatus(await restore(admin, { company: { name: 'x' } }), 400)).error, /not a Neander Time Tracking backup/);
+  assert.match((await expectStatus(await restore(admin, undefined), 400)).error, /not a Neander Time Tracking backup/);
 });
 
 test('a backup with an unsupported company timezone creates no restored company', async () => {

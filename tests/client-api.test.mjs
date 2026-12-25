@@ -15,7 +15,7 @@ test('400, 403 and 409 messages explain the problem and say unsent input is kept
   assert.match(conflict, /conflicts with the latest data\. The company cutoff locks this date\./);
   assert.match(conflict, /Check the current data on screen, then try again\./);
   assert.match(conflict, /Your unsent input is still here\.$/);
-  assert.match(describeApiError(500), /Tempo could not complete the request/);
+  assert.match(describeApiError(500), /Neander Time Tracking could not complete the request/);
   assert.doesNotMatch(describeApiError(500, 'stack trace at db.ts'), /stack trace/);
 });
 
