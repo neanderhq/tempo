@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { auth, call, company, dbTotals, entry, entryCsv, expectStatus, exportText, origin, person, pool, project, trackUser } from './support/fixtures.mjs';
+import { auth, call, company, db, dbTotals, entry, entryCsv, expectStatus, exportText, origin, person, pool, project, trackUser } from './support/fixtures.mjs';
 
 // Route-level contract checks for review queues, week locking, concurrency, time splitting, exports, imports,
 // cross-company isolation and session revocation, run against the real handlers and the isolated test database.
@@ -56,6 +57,45 @@ function parseCsv(text) {
   if (field || row.length) { row.push(field); rows.push(row); }
   return rows;
 }
+
+test('authorized approval and return reuse their transaction connections', { timeout: 10_000 }, async (t) => {
+  const { max, connectionTimeoutMillis } = pool.options;
+  pool.options.max = 2;
+  pool.options.connectionTimeoutMillis = 3_000;
+  try {
+    const companyId = await company();
+    const manager = await person(companyId, 'manager');
+    const first = await person(companyId, 'member', { managerId: manager.id });
+    const second = await person(companyId, 'member', { managerId: manager.id });
+    const week = '2026-10-05';
+    const submitted = await submit(first, week);
+    const toReturn = await submit(second, week);
+
+    // Fail immediately if a transaction tries to query through the shared pool.
+    const inTransaction = new AsyncLocalStorage();
+    const transaction = db.transaction.bind(db);
+    t.mock.method(db, 'transaction', (run, options) => transaction((tx) => inTransaction.run(true, run, tx), options));
+    const query = pool.query.bind(pool);
+    t.mock.method(pool, 'query', (...args) => {
+      assert.equal(inTransaction.getStore(), undefined, 'Use the transaction connection for queries inside the transaction');
+      return query(...args);
+    });
+
+    const [approval, returned, profile] = await Promise.all([
+      approve(manager, submitted),
+      transition(manager, { action: 'return', memberId: second.id, weekStartDate: week, expectedVersion: toReturn.version, comment: 'Please review your hours' }).then((response) => expectStatus(response, 200)),
+      call(meRoute.GET, first, '/api/me', { method: 'GET' }).then((response) => expectStatus(response, 200)),
+    ]);
+    assert.equal(profile.member.id, first.id);
+    assert.deepEqual([approval.state, returned.state], ['approved', 'changes_requested']);
+    const { rows } = await pool.query('SELECT id, state, version, reviewer_id FROM timesheets WHERE id = ANY($1::uuid[])', [[submitted.id, toReturn.id]]);
+    const saved = new Map(rows.map(({ id, ...row }) => [id, row]));
+    assert.deepEqual(saved.get(submitted.id), { state: 'approved', version: submitted.version + 1, reviewer_id: manager.id });
+    assert.deepEqual(saved.get(toReturn.id), { state: 'changes_requested', version: toReturn.version + 1, reviewer_id: manager.id });
+  } finally {
+    Object.assign(pool.options, { max, connectionTimeoutMillis });
+  }
+});
 
 test('review queues bucket, filter and paginate weeks for the reviewer through submit, return, resubmit and approve', async () => {
   const companyId = await company();

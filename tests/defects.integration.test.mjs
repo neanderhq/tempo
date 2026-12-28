@@ -403,6 +403,16 @@ test('D10 the sole-admin guard holds under concurrent demotion and deactivation'
   await expectStatus(await call(memberRoute.PATCH, lastAdmin, '/api/members', { method: 'PATCH', body: { id: lastAdmin.id, active: false } }), 409);
 });
 
+async function waitForCompanyLock(blockerPid, lock) {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const blocked = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND query ILIKE $2 AND $1=ANY(pg_blocking_pids(pid))`, [blockerPid, `%from "companies"%for ${lock}%`]);
+    if (blocked.rowCount > 0) return;
+    await delay(20);
+  }
+  assert.fail(`The request did not wait for the company ${lock} lock`);
+}
+
 test('a pending member role update is denied after the requester is demoted', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
@@ -415,14 +425,7 @@ test('a pending member role update is denied after the requester is demoted', as
     await blocker.query('BEGIN');
     await blocker.query('SELECT id FROM companies WHERE id=$1 FOR UPDATE', [companyId]);
     pending = call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: report.id, role: 'manager' } });
-    let waiting = false;
-    for (let attempt = 0; attempt < 150 && !waiting; attempt++) {
-      const blocked = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-        AND query ILIKE '%from "companies"%for update%' AND $1=ANY(pg_blocking_pids(pid))`, [pid]);
-      waiting = blocked.rowCount > 0;
-      if (!waiting) await delay(20);
-    }
-    assert.ok(waiting, 'The member update is waiting for the company lock');
+    await waitForCompanyLock(pid, 'update');
     await blocker.query("UPDATE members SET role='manager' WHERE company_id=$1 AND id=$2", [companyId, admin.id]);
     await blocker.query('COMMIT');
   } catch (error) {
@@ -463,6 +466,59 @@ function changeFixtureAfterCompanyLock(t, change) {
     });
     return run(tx);
   }, options));
+}
+
+for (const action of ['approve', 'reopen']) {
+  test(`queued timesheet ${action} denies a reviewer after the membership change commits`, async () => {
+    const companyId = await company();
+    const admin = await person(companyId, 'admin');
+    const remainingAdmin = await person(companyId, 'admin');
+    const worker = await person(companyId, 'member', { managerId: admin.id });
+    const weekStartDate = '2026-11-16';
+    const submitted = await expectStatus(await transition(worker, { action: 'submit', weekStartDate }), 200);
+    const sheet = action === 'approve' ? submitted : await expectStatus(await transition(admin, {
+      action: 'approve', memberId: worker.id, weekStartDate, expectedVersion: submitted.version,
+    }), 200);
+    const readRecords = async () => {
+      const [sheets, revisions, audit] = await Promise.all([
+        pool.query('SELECT state, version FROM timesheets WHERE id=$1', [sheet.id]),
+        pool.query('SELECT * FROM timesheet_revisions WHERE timesheet_id=$1 ORDER BY id', [sheet.id]),
+        pool.query('SELECT * FROM audit_events WHERE company_id=$1 AND subject=$2 ORDER BY id', [companyId, sheet.id]),
+      ]);
+      return [sheets.rows, revisions.rows, audit.rows];
+    };
+    const before = await readRecords();
+    const deactivate = action === 'approve';
+    const blocker = await pool.connect();
+    let pending, response;
+    try {
+      const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM companies WHERE id=$1 FOR UPDATE', [companyId]);
+      pending = transition(admin, {
+        action, memberId: worker.id, weekStartDate, expectedVersion: sheet.version, reason: 'Review updated allocation',
+      });
+      await waitForCompanyLock(pid, 'share');
+
+      // Apply the fixture change on the connection holding the same lock as membership updates.
+      const changed = await blocker.query(`UPDATE members SET role=$3, active=$4,
+        deactivated_at=CASE WHEN $4 THEN NULL ELSE now() END WHERE company_id=$1 AND id=$2`,
+      [companyId, admin.id, deactivate ? 'admin' : 'manager', !deactivate]);
+      assert.equal(changed.rowCount, 1);
+      await blocker.query('COMMIT');
+    } catch (error) {
+      await blocker.query('ROLLBACK');
+      throw error;
+    } finally {
+      blocker.release();
+      response = await pending;
+    }
+
+    assert.equal(await expectStatus(response, 403), deactivate ? 'Active company membership required' : 'Insufficient role');
+    const { rows } = await pool.query("SELECT id FROM members WHERE company_id=$1 AND active AND role='admin'", [companyId]);
+    assert.deepEqual(rows, [{ id: remainingAdmin.id }]);
+    assert.deepEqual(await readRecords(), before);
+  });
 }
 
 test('the locked member update denies an inactive requester', async (t) => {
