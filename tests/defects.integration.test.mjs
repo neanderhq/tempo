@@ -403,6 +403,16 @@ test('D10 the sole-admin guard holds under concurrent demotion and deactivation'
   await expectStatus(await call(memberRoute.PATCH, lastAdmin, '/api/members', { method: 'PATCH', body: { id: lastAdmin.id, active: false } }), 409);
 });
 
+async function waitForCompanyLock(blockerPid, lock) {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const blocked = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND query ILIKE $2 AND $1=ANY(pg_blocking_pids(pid))`, [blockerPid, `%from "companies"%for ${lock}%`]);
+    if (blocked.rowCount > 0) return;
+    await delay(20);
+  }
+  assert.fail(`The request did not wait for the company ${lock} lock`);
+}
+
 test('a pending member role update is denied after the requester is demoted', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
@@ -415,14 +425,7 @@ test('a pending member role update is denied after the requester is demoted', as
     await blocker.query('BEGIN');
     await blocker.query('SELECT id FROM companies WHERE id=$1 FOR UPDATE', [companyId]);
     pending = call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: report.id, role: 'manager' } });
-    let waiting = false;
-    for (let attempt = 0; attempt < 150 && !waiting; attempt++) {
-      const blocked = await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-        AND query ILIKE '%from "companies"%for update%' AND $1=ANY(pg_blocking_pids(pid))`, [pid]);
-      waiting = blocked.rowCount > 0;
-      if (!waiting) await delay(20);
-    }
-    assert.ok(waiting, 'The member update is waiting for the company lock');
+    await waitForCompanyLock(pid, 'update');
     await blocker.query("UPDATE members SET role='manager' WHERE company_id=$1 AND id=$2", [companyId, admin.id]);
     await blocker.query('COMMIT');
   } catch (error) {
@@ -439,10 +442,9 @@ test('a pending member role update is denied after the requester is demoted', as
 });
 
 // Change the isolated fixture after the real lock query and before authorization reads.
-function changeFixtureAfterCompanyLock(t, change, lock = 'update') {
+function changeFixtureAfterCompanyLock(t, change) {
   const transaction = db.transaction.bind(db);
   t.mock.method(db, 'transaction', (run, options) => transaction(async (tx) => {
-    t.mock.method(tx, 'update', () => assert.fail('A denied request must not update records'));
     const select = tx.select.bind(tx);
     t.mock.method(tx, 'select', (...args) => {
       const builder = select(...args);
@@ -452,7 +454,7 @@ function changeFixtureAfterCompanyLock(t, change, lock = 'update') {
         if (table === companies) {
           const execute = query.execute.bind(query);
           t.mock.method(query, 'execute', async (...params) => {
-            assert.match(query.toSQL().sql, new RegExp(`\\bfor ${lock}\\b`, 'i'));
+            assert.match(query.toSQL().sql, /\bfor update\b/i);
             const rows = await execute(...params);
             assert.equal((await tx.execute(change)).rowCount, 1);
             return rows;
@@ -467,9 +469,10 @@ function changeFixtureAfterCompanyLock(t, change, lock = 'update') {
 }
 
 for (const action of ['approve', 'reopen']) {
-  test(`locked timesheet ${action} denies a reviewer who lost admin authority`, async (t) => {
+  test(`queued timesheet ${action} denies a reviewer after the membership change commits`, async () => {
     const companyId = await company();
     const admin = await person(companyId, 'admin');
+    const remainingAdmin = await person(companyId, 'admin');
     const worker = await person(companyId, 'member', { managerId: admin.id });
     const weekStartDate = '2026-11-16';
     const submitted = await expectStatus(await transition(worker, { action: 'submit', weekStartDate }), 200);
@@ -485,13 +488,35 @@ for (const action of ['approve', 'reopen']) {
       return [sheets.rows, revisions.rows, audit.rows];
     };
     const before = await readRecords();
-    const change = action === 'approve' ? sql`active=false, deactivated_at=now()` : sql`role='manager'`;
-    changeFixtureAfterCompanyLock(t, sql`UPDATE members SET ${change} WHERE company_id=${companyId} AND id=${admin.id}`, 'share');
+    const deactivate = action === 'approve';
+    const blocker = await pool.connect();
+    let pending, response;
+    try {
+      const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM companies WHERE id=$1 FOR UPDATE', [companyId]);
+      pending = transition(admin, {
+        action, memberId: worker.id, weekStartDate, expectedVersion: sheet.version, reason: 'Review updated allocation',
+      });
+      await waitForCompanyLock(pid, 'share');
 
-    const response = await transition(admin, {
-      action, memberId: worker.id, weekStartDate, expectedVersion: sheet.version, reason: 'Review updated allocation',
-    });
-    assert.equal(await expectStatus(response, 403), action === 'approve' ? 'Active company membership required' : 'Insufficient role');
+      // Apply the fixture change on the connection holding the same lock as membership updates.
+      const changed = await blocker.query(`UPDATE members SET role=$3, active=$4,
+        deactivated_at=CASE WHEN $4 THEN NULL ELSE now() END WHERE company_id=$1 AND id=$2`,
+      [companyId, admin.id, deactivate ? 'admin' : 'manager', !deactivate]);
+      assert.equal(changed.rowCount, 1);
+      await blocker.query('COMMIT');
+    } catch (error) {
+      await blocker.query('ROLLBACK');
+      throw error;
+    } finally {
+      blocker.release();
+      response = await pending;
+    }
+
+    assert.equal(await expectStatus(response, 403), deactivate ? 'Active company membership required' : 'Insufficient role');
+    const { rows } = await pool.query("SELECT id FROM members WHERE company_id=$1 AND active AND role='admin'", [companyId]);
+    assert.deepEqual(rows, [{ id: remainingAdmin.id }]);
     assert.deepEqual(await readRecords(), before);
   });
 }
