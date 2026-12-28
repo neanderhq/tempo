@@ -7,6 +7,10 @@ import { jsonError, requireActor, requireRole, runRoute } from '../../lib/api';
 import { visibleMembersPredicate } from '../../lib/visibility';
 
 const BATCH_SIZE = 1000;
+const MAX_EXPORT_SNAPSHOTS = 2;
+const SNAPSHOT_TIMEOUT_MS = 60_000;
+let activeExports = 0;
+
 const safe = (value: unknown) => { const text = String(value ?? ''); return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text; };
 const line = (row: unknown[]) => row.map((v) => `"${safe(v).replaceAll('"', '""')}"`).join(',') + '\r\n';
 const hours = (seconds: number) => (seconds / 3600).toFixed(2);
@@ -20,15 +24,49 @@ export async function GET(request: Request) {
     if (kind === 'entries' && (!from || !to)) return jsonError('from and to are required.');
     if ((from && !isDate(from)) || (to && !isDate(to))) return jsonError('from and to must be dates (YYYY-MM-DD).');
 
-    // Every row, the visibility rule and the totals come from one read-only snapshot that stays open while the CSV streams.
-    const client = await getDatabase().pool.connect();
-    let open = true;
-    const finish = async (statement: 'COMMIT' | 'ROLLBACK', failure?: Error) => {
-      if (!open) return;
-      open = false;
-      try { await client.query(statement); } finally { client.release(failure); }
+    const { pool } = getDatabase();
+    // Reserve capacity for other routes before requesting a snapshot connection.
+    const limit = Math.min(MAX_EXPORT_SNAPSHOTS, pool.options.max - 1);
+    if (activeExports >= limit) return jsonError('Too many CSV exports are in progress. Try again shortly.', 503);
+    activeExports++;
+    const client = await pool.connect().catch((error: unknown) => {
+      activeExports--;
+      throw error;
+    });
+
+    let released = false;
+    let finishing = false;
+    let expired = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const timeoutError = new Error('CSV export timed out.');
+    const release = (discard: boolean) => {
+      if (released) return;
+      released = true;
+      clearTimeout(deadline);
+      client.release(discard);
+      activeExports--;
     };
+    const deadline = setTimeout(() => {
+      expired = true;
+      // Closing the connection rolls back the snapshot even if a query is in flight.
+      release(true);
+      streamController?.error(timeoutError);
+    }, SNAPSHOT_TIMEOUT_MS);
+    const finish = async (statement: 'COMMIT' | 'ROLLBACK', discard = false) => {
+      if (released || finishing) return;
+      finishing = true;
+      try {
+        await client.query(statement);
+      } catch (error) {
+        discard = true;
+        throw error;
+      } finally {
+        release(discard);
+      }
+    };
+
     try {
+      // The row count, visibility rules and all batches share a read-only snapshot.
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const tx = drizzle(client, { schema });
       const visibility = await visibleMembersPredicate(tx, actor);
@@ -91,11 +129,13 @@ export async function GET(request: Request) {
       const encoder = new TextEncoder();
       let started = false;
       const stream = new ReadableStream<Uint8Array>({
+        start(controller) { streamController = controller; },
         async pull(controller) {
           try {
             let text = started ? '' : '\uFEFF' + line(header);
             started = true;
             const rows = await nextBatch();
+            if (released || finishing) return;
             for (const row of rows) text += line(row);
             if (rows.length < BATCH_SIZE) {
               text += line(totalRow());
@@ -106,7 +146,7 @@ export async function GET(request: Request) {
             }
             controller.enqueue(encoder.encode(text));
           } catch (error) {
-            await finish('ROLLBACK', error instanceof Error ? error : new Error(String(error))).catch(() => undefined);
+            await finish('ROLLBACK', true).catch(() => undefined);
             controller.error(error);
           }
         },
@@ -114,7 +154,8 @@ export async function GET(request: Request) {
       });
       return new Response(stream, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${filename}"`, 'x-tempo-total': String(total) } });
     } catch (error) {
-      await finish('ROLLBACK', error instanceof Error ? error : new Error(String(error))).catch(() => undefined);
+      await finish('ROLLBACK', true).catch(() => undefined);
+      if (expired) return jsonError(timeoutError.message, 503);
       throw error;
     }
   });

@@ -581,6 +581,50 @@ test('D11 the entries export streams every row from one snapshot, appends exact 
   assert.equal(pool.totalCount - pool.idleCount, 0);
 });
 
+test('paused CSV exports leave pool capacity for other requests and release their snapshots at the deadline', { timeout: 10_000 }, async (t) => {
+  const companyId = await company();
+  const admin = await person(companyId, 'admin');
+  const { id: projectId } = await project(companyId, [admin.id]);
+  await pool.query(`
+    INSERT INTO time_entries (company_id, member_id, project_id, work_date, seconds, billable, created_by, source)
+    SELECT $1, $2, $3, date '2026-01-01', 60, true, $2, 'manual' FROM generate_series(1, 2001)
+  `, [companyId, admin.id, projectId]);
+  const startExport = () => call(exportRoute.GET, admin, '/api/exports?kind=entries&from=2026-01-01&to=2026-01-01', { method: 'GET' });
+  const checkedOut = () => pool.totalCount - pool.idleCount;
+  const readers = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  try {
+    for (let i = 0; i < 2; i++) {
+      const response = await startExport();
+      assert.equal(response.status, 200);
+      const reader = response.body.getReader();
+      readers.push(reader);
+      // Three batches leave work pending even if the stream prefetches the next batch.
+      assert.equal((await reader.read()).done, false);
+    }
+    assert.equal(checkedOut(), 2);
+    await expectStatus(await startExport(), 503);
+    const unrelated = await expectStatus(await call(companyRoute.GET, admin, '/api/company', { method: 'GET' }), 200);
+    assert.equal(unrelated.id, companyId);
+
+    t.mock.timers.tick(59_999);
+    assert.equal(checkedOut(), 2);
+    t.mock.timers.tick(1);
+    assert.equal(checkedOut(), 0, 'the deadline releases snapshots without another read or cancellation');
+    for (const reader of readers) await assert.rejects(reader.read(), /CSV export timed out/);
+
+    const retry = await startExport();
+    assert.equal(retry.status, 200);
+    const rows = entryCsv(await exportText(retry));
+    assert.equal(rows.length, 2003);
+    assert.equal(Number(rows.at(-1)[8]), 2001 * 60);
+    assert.equal(checkedOut(), 0);
+  } finally {
+    await Promise.allSettled(readers.map((reader) => reader.cancel()));
+  }
+});
+
 test('D12 reports and exports apply the same visibility to admins, managers and fallback approvers', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
