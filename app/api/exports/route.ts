@@ -39,6 +39,7 @@ export async function GET(request: Request) {
     let expired = false;
     let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
     const timeoutError = new Error('CSV export timed out.');
+    const expiresAt = performance.now() + SNAPSHOT_TIMEOUT_MS;
     const release = (discard: boolean) => {
       if (released) return;
       released = true;
@@ -48,14 +49,25 @@ export async function GET(request: Request) {
     };
     const deadline = setTimeout(() => {
       expired = true;
-      // Closing the connection rolls back the snapshot even if a query is in flight.
+      // Discard the connection even if the consumer has stopped reading.
       release(true);
       streamController?.error(timeoutError);
     }, SNAPSHOT_TIMEOUT_MS);
+    const refreshStatementTimeout = async () => {
+      const remainingMs = Math.floor(expiresAt - performance.now());
+      if (remainingMs <= 0) {
+        expired = true;
+        throw timeoutError;
+      }
+      // Recompute the PostgreSQL limit before each statement so later batches cannot
+      // spend a fresh timeout. SET LOCAL keeps the budget on this transaction only.
+      await client.query(`SET LOCAL statement_timeout = ${remainingMs}`);
+    };
     const finish = async (statement: 'COMMIT' | 'ROLLBACK', discard = false) => {
       if (released || finishing) return;
       finishing = true;
       try {
+        if (statement === 'COMMIT') await refreshStatementTimeout();
         await client.query(statement);
       } catch (error) {
         discard = true;
@@ -69,6 +81,7 @@ export async function GET(request: Request) {
       // The row count, visibility rules and all batches share a read-only snapshot.
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const tx = drizzle(client, { schema });
+      await refreshStatementTimeout();
       const visibility = await visibleMembersPredicate(tx, actor);
       let header: unknown[];
       let total: number;
@@ -82,6 +95,7 @@ export async function GET(request: Request) {
         header = ['timesheet_id', 'person', 'email', 'week_start', 'revision', 'sha256', 'snapshot', 'total_seconds', 'billable_seconds'];
         const approvedRevision = and(eq(timesheets.companyId, actor.companyId), eq(timesheets.id, timesheetRevisions.timesheetId), eq(timesheets.state, 'approved'), eq(timesheetRevisions.revision, timesheets.revision), eq(timesheetRevisions.state, 'approved'));
         const where = and(eq(timesheetRevisions.companyId, actor.companyId), visibility);
+        await refreshStatementTimeout();
         [{ total }] = await tx.select({ total: count() }).from(timesheetRevisions).innerJoin(timesheets, approvedRevision).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timesheets.memberId))).where(where);
         let after: { weekStartDate: string; memberId: string; id: string } | undefined;
         nextBatch = async () => {
@@ -100,9 +114,11 @@ export async function GET(request: Request) {
       } else {
         filename = 'tempo-entries.csv';
         header = ['entry_id', 'person', 'email', 'date', 'project', 'task', 'client', 'billable', 'seconds', 'hours', 'notes', 'timesheet_state', 'revision', 'billable_seconds'];
+        await refreshStatementTimeout();
         const [company] = await tx.select({ weekStart: companies.weekStart }).from(companies).where(eq(companies.id, actor.companyId)).limit(1);
         const entryWeekStart = sql`(${timeEntries.workDate} - ((extract(dow from ${timeEntries.workDate})::int - ${company?.weekStart ?? 0}::int + 7) % 7))`;
         const where = and(eq(timeEntries.companyId, actor.companyId), gte(timeEntries.workDate, from!), lte(timeEntries.workDate, to!), isNull(timeEntries.deletedAt), visibility);
+        await refreshStatementTimeout();
         [{ total }] = await tx.select({ total: count() }).from(timeEntries).innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timeEntries.memberId))).where(where);
         let after: { workDate: string; memberId: string; id: string } | undefined;
         nextBatch = async () => {
@@ -134,6 +150,8 @@ export async function GET(request: Request) {
           try {
             let text = started ? '' : '\uFEFF' + line(header);
             started = true;
+            await refreshStatementTimeout();
+            if (released || finishing) return;
             const rows = await nextBatch();
             if (released || finishing) return;
             for (const row of rows) text += line(row);
@@ -151,7 +169,7 @@ export async function GET(request: Request) {
           }
         },
         async cancel() { await finish('ROLLBACK'); },
-      });
+      }, { highWaterMark: 0 });
       return new Response(stream, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${filename}"`, 'x-tempo-total': String(total) } });
     } catch (error) {
       await finish('ROLLBACK', true).catch(() => undefined);
