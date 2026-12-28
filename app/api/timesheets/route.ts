@@ -3,6 +3,7 @@ import { members, timesheetRevisions, timesheets } from '../../db/schema';
 import type { Database } from '../../db';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 import { audit, companyFor, conflictResponse, lockTimesheet, readTimesheet, recordRevision, reviewerFor, snapshotForWeek, weekStartForDate } from '../../lib/timesheet';
+import type { Tx } from '../../lib/timesheet';
 
 type Body = { action?: 'submit' | 'return' | 'resubmit' | 'approve' | 'reopen' | 'withdraw'; memberId?: string; weekStartDate?: string; workDate?: string; comment?: string; reason?: string; expectedVersion?: number; clientInput?: unknown };
 
@@ -16,7 +17,7 @@ function virtualDraft(companyId: string, memberId: string, weekStartDate: string
   };
 }
 
-async function accessibleMember(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
+async function accessibleMember(db: Database | Tx, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true)));
   if (!member || (member.id !== actor.memberId && !canManageMember(actor, member) && (await reviewerFor(db, actor.companyId, member.id))?.id !== actor.memberId)) throw new Response('Member record is not accessible', { status: 403 });
   return member;
@@ -42,16 +43,25 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   return runRoute(async () => {
-    const { db, actor } = await requireActor(request);
+    const { db, actor: sessionActor } = await requireActor(request);
     const body = await readJson<Body>(request);
     if (!body.action) return jsonError('Action is required.');
     if (['approve', 'return', 'reopen', 'withdraw'].includes(body.action) && (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1)) return jsonError('expectedVersion is required.');
-    const member = await accessibleMember(db, actor, body.memberId ?? actor.memberId);
-    if ((body.action === 'submit' || body.action === 'resubmit') && member.id !== actor.memberId) return jsonError('Only the owner can submit this timesheet.', 403);
-    const company = await companyFor(db, actor.companyId);
+    const member = await accessibleMember(db, sessionActor, body.memberId ?? sessionActor.memberId);
+    if ((body.action === 'submit' || body.action === 'resubmit') && member.id !== sessionActor.memberId) return jsonError('Only the owner can submit this timesheet.', 403);
+    const company = await companyFor(db, sessionActor.companyId);
     const week = weekStartForDate(body.weekStartDate ?? body.workDate ?? new Date().toISOString().slice(0, 10), company.weekStart);
     const result = await db.transaction(async (tx) => {
-      const current = await lockTimesheet(tx, actor.companyId, member.id, week);
+      const current = await lockTimesheet(tx, sessionActor.companyId, member.id, week);
+      const [membership] = await tx.select({ role: members.role }).from(members).where(and(
+        eq(members.companyId, sessionActor.companyId),
+        eq(members.id, sessionActor.memberId),
+        eq(members.userId, sessionActor.userId),
+        eq(members.active, true),
+      ));
+      if (!membership) throw new Response('Active company membership required', { status: 403 });
+      const actor = { ...sessionActor, role: membership.role };
+      await accessibleMember(tx, actor, member.id);
       // Throw on refusal so the transaction rolls back any draft inserted by the lock.
       if (body.expectedVersion !== undefined && body.expectedVersion !== current.version) throw new TimesheetConflict('Timesheet changed in another tab.');
       if (body.action === 'submit' || body.action === 'resubmit') {
@@ -66,7 +76,7 @@ export async function POST(request: Request) {
       if (body.action === 'return') {
         if (!body.comment?.trim()) throw jsonError('A comment is required when returning a timesheet.');
         requireRole(actor, ['admin', 'manager']);
-        const reviewer = await reviewerFor(db, actor.companyId, member.id);
+        const reviewer = await reviewerFor(tx, actor.companyId, member.id);
         if (actor.role !== 'admin' && reviewer?.id !== actor.memberId) throw new Response('Only the assigned reviewer can return this timesheet.', { status: 403 });
         if (current.state !== 'submitted') throw new TimesheetConflict('Only submitted timesheets can be returned.');
         const [updated] = await tx.update(timesheets).set({ state: 'changes_requested', reviewerId: actor.memberId, reviewedAt: new Date(), version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
@@ -76,7 +86,7 @@ export async function POST(request: Request) {
       }
       if (body.action === 'approve') {
         requireRole(actor, ['admin', 'manager']);
-        const reviewer = await reviewerFor(db, actor.companyId, member.id);
+        const reviewer = await reviewerFor(tx, actor.companyId, member.id);
         if (actor.memberId === member.id) throw jsonError('You cannot approve your own timesheet.', 403);
         if (actor.role !== 'admin' && reviewer?.id !== actor.memberId) throw new Response('Only the assigned reviewer can approve this timesheet.', { status: 403 });
         if (current.state !== 'submitted') throw new TimesheetConflict('Only submitted timesheets can be approved.');
@@ -106,8 +116,8 @@ export async function POST(request: Request) {
     }).catch(async (error: unknown) => {
       if (!(error instanceof TimesheetConflict)) throw error;
       // Read after rollback so the response only describes committed state.
-      const stored = await readTimesheet(db, actor.companyId, member.id, week);
-      throw conflictResponse(error.message, stored ?? virtualDraft(actor.companyId, member.id, week), body.clientInput);
+      const stored = await readTimesheet(db, sessionActor.companyId, member.id, week);
+      throw conflictResponse(error.message, stored ?? virtualDraft(sessionActor.companyId, member.id, week), body.clientInput);
     });
     return jsonOk(result);
   });

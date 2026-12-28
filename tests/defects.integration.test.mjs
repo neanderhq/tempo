@@ -439,9 +439,10 @@ test('a pending member role update is denied after the requester is demoted', as
 });
 
 // Change the isolated fixture after the real lock query and before authorization reads.
-function changeFixtureAfterCompanyLock(t, change) {
+function changeFixtureAfterCompanyLock(t, change, lock = 'update') {
   const transaction = db.transaction.bind(db);
   t.mock.method(db, 'transaction', (run, options) => transaction(async (tx) => {
+    t.mock.method(tx, 'update', () => assert.fail('A denied request must not update records'));
     const select = tx.select.bind(tx);
     t.mock.method(tx, 'select', (...args) => {
       const builder = select(...args);
@@ -451,7 +452,7 @@ function changeFixtureAfterCompanyLock(t, change) {
         if (table === companies) {
           const execute = query.execute.bind(query);
           t.mock.method(query, 'execute', async (...params) => {
-            assert.match(query.toSQL().sql, /\bfor update\b/i);
+            assert.match(query.toSQL().sql, new RegExp(`\\bfor ${lock}\\b`, 'i'));
             const rows = await execute(...params);
             assert.equal((await tx.execute(change)).rowCount, 1);
             return rows;
@@ -463,6 +464,36 @@ function changeFixtureAfterCompanyLock(t, change) {
     });
     return run(tx);
   }, options));
+}
+
+for (const action of ['approve', 'reopen']) {
+  test(`locked timesheet ${action} denies a reviewer who lost admin authority`, async (t) => {
+    const companyId = await company();
+    const admin = await person(companyId, 'admin');
+    const worker = await person(companyId, 'member', { managerId: admin.id });
+    const weekStartDate = '2026-11-16';
+    const submitted = await expectStatus(await transition(worker, { action: 'submit', weekStartDate }), 200);
+    const sheet = action === 'approve' ? submitted : await expectStatus(await transition(admin, {
+      action: 'approve', memberId: worker.id, weekStartDate, expectedVersion: submitted.version,
+    }), 200);
+    const readRecords = async () => {
+      const [sheets, revisions, audit] = await Promise.all([
+        pool.query('SELECT state, version FROM timesheets WHERE id=$1', [sheet.id]),
+        pool.query('SELECT * FROM timesheet_revisions WHERE timesheet_id=$1 ORDER BY id', [sheet.id]),
+        pool.query('SELECT * FROM audit_events WHERE company_id=$1 AND subject=$2 ORDER BY id', [companyId, sheet.id]),
+      ]);
+      return [sheets.rows, revisions.rows, audit.rows];
+    };
+    const before = await readRecords();
+    const change = action === 'approve' ? sql`active=false, deactivated_at=now()` : sql`role='manager'`;
+    changeFixtureAfterCompanyLock(t, sql`UPDATE members SET ${change} WHERE company_id=${companyId} AND id=${admin.id}`, 'share');
+
+    const response = await transition(admin, {
+      action, memberId: worker.id, weekStartDate, expectedVersion: sheet.version, reason: 'Review updated allocation',
+    });
+    assert.equal(await expectStatus(response, 403), action === 'approve' ? 'Active company membership required' : 'Insufficient role');
+    assert.deepEqual(await readRecords(), before);
+  });
 }
 
 test('the locked member update denies an inactive requester', async (t) => {
