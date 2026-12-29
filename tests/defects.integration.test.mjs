@@ -380,13 +380,16 @@ test('D9 editing an interval recomputes seconds and the local work date, and ref
   // 22:00-23:00 New York time on 4 November, although the UTC date is the 5th.
   row = await patch({ startedAt: '2026-11-05T03:00:00Z', endedAt: '2026-11-05T04:00:00Z' });
   assert.deepEqual([row.workDate, row.seconds], ['2026-11-04', 3600]);
-  row = await patch({ startedAt: '2026-11-05T06:00:00Z', endedAt: '2026-11-05T07:15:00Z' });
+  row = await patch({ startedAt: '2026-11-05T06:00:00Z', endedAt: '2026-11-05T07:15:00Z', workDate: '2026-11-04' });
   assert.deepEqual([row.workDate, row.seconds], ['2026-11-05', 4500]);
   // 23:30-00:30 local crosses midnight.
   await patch({ startedAt: '2026-11-05T04:30:00Z', endedAt: '2026-11-05T05:30:00Z' }, 409);
-  // A captured interval stays authoritative over client-supplied seconds or dates.
-  row = await patch({ notes: 'kept', seconds: 10, workDate: '2026-11-01' });
+  // Echoing the current date in a notes edit does not reassign the captured interval.
+  row = await patch({ notes: 'kept', seconds: 10, workDate: row.workDate });
   assert.deepEqual([row.workDate, row.seconds, row.notes], ['2026-11-05', 4500, 'kept']);
+  // Timestamp edits may include a stale date; the supplied timestamp still determines the local date.
+  row = await patch({ endedAt: '2026-11-05T07:30:00Z', seconds: 10, workDate: '2026-11-01' });
+  assert.deepEqual([row.workDate, row.seconds, row.notes], ['2026-11-05', 5400, 'kept']);
 });
 
 test('D10 the sole-admin guard holds under concurrent demotion and deactivation', async () => {

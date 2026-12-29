@@ -11,7 +11,7 @@ import { elapsedClock, pluralCount } from '../lib/display';
 type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean };
 type Task = { id: string; projectId: string; name: string; archivedAt: string | null };
 type Entry = { id: string; projectId: string; taskId: string | null; workDate: string; seconds: number; notes: string; billable: boolean; version: number; source: string; startedAt: string | null; endedAt: string | null };
-type EntryEdit = { id: string; version: number; projectId: string; taskId: string; duration: string; notes: string };
+type EntryEdit = { id: string; version: number; projectId: string; taskId: string; workDate: string; duration: string; notes: string };
 type Timer = { id: string; projectId: string; taskId: string | null; startedAt: string; notes: string } | null;
 type TimerConfirmation = { action: 'start'; timerId: null } | { action: 'stop'; timerId: string };
 type Timesheet = { id: string | null; weekStartDate: string; state: 'draft' | 'submitted' | 'changes_requested' | 'approved'; revision: number; version: number };
@@ -165,7 +165,7 @@ function Week({ viewer }: { viewer: Viewer }) {
 
   function openEntry(entry: Entry) {
     setError('');
-    setEditing({ id: entry.id, version: entry.version, projectId: entry.projectId, taskId: entry.taskId ?? '', duration: editDuration(entry.seconds), notes: entry.notes });
+    setEditing({ id: entry.id, version: entry.version, projectId: entry.projectId, taskId: entry.taskId ?? '', workDate: entry.workDate, duration: editDuration(entry.seconds), notes: entry.notes });
   }
 
   function goToWeek(date: string) {
@@ -176,9 +176,9 @@ function Week({ viewer }: { viewer: Viewer }) {
   async function saveEntry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editing || !canSubmit) return;
-    const { id, version, projectId, taskId, duration, notes } = editing;
+    const { id, version, projectId, taskId, workDate, duration, notes } = editing;
     const saved = await run(async () => {
-      await sendJson('/api/time-entries', 'PATCH', { id, expectedVersion: version, projectId, taskId: taskId || null, duration, notes });
+      await sendJson('/api/time-entries', 'PATCH', { id, expectedVersion: version, projectId, taskId: taskId || null, workDate, duration, notes });
       await load(anchor);
     }, 'Could not save the correction.');
     if (saved) setEditing(null);
@@ -251,6 +251,7 @@ function Week({ viewer }: { viewer: Viewer }) {
                 {edit.taskId && !editTasks.some((task) => task.id === edit.taskId) && <option value={edit.taskId}>Current task</option>}
                 {editTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}
               </select>
+              <Input className="w-auto" aria-label="Edit work date" type="date" value={edit.workDate} onChange={(event) => setEditing({ ...edit, workDate: event.target.value })} disabled={busy} required />
               <input aria-label="Edit duration" value={edit.duration} onChange={(event) => setEditing({ ...edit, duration: event.target.value })} placeholder="Duration, e.g. 1:30" disabled={busy} required />
               <input aria-label="Edit notes" value={edit.notes} onChange={(event) => setEditing({ ...edit, notes: event.target.value })} placeholder="Correction notes (optional)" disabled={busy} />
               {edit.version !== entry.version && <span role="status">This entry changed. Cancel and reopen it to edit the latest version.</span>}

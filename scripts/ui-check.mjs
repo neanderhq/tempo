@@ -230,6 +230,64 @@ try {
   await m.getByRole('button', { name: 'Add entry' }).click();
   await m.locator('.entry-row', { hasText: 'Design review' }).filter({ hasText: '1h 30m' }).waitFor();
   assert.equal(await m.getByLabel('Duration').inputValue(), '');
+  // Editing keeps its date and other values on cancellation and rejected saves, then refreshes both days.
+  const addedEntry = (await pool.query('SELECT * FROM time_entries WHERE company_id=$1 AND member_id=$2', [companyId, people.member.id])).rows[0];
+  const weekDates = await m.locator('.day-label').allTextContents();
+  const sourceIndex = await m.getByLabel('Work date', { exact: true }).evaluate(node => {
+    const start = new Date(node.min + 'T00:00:00Z');
+    return Math.round((new Date(node.value + 'T00:00:00Z') - start) / 86400000);
+  });
+  const destinationDate = new Date(today + 'T00:00:00Z');
+  destinationDate.setUTCDate(destinationDate.getUTCDate() + (sourceIndex === 0 ? 1 : -1));
+  const destination = destinationDate.toISOString().slice(0, 10);
+  const destinationIndex = sourceIndex === 0 ? 1 : sourceIndex - 1;
+  const openEdit = () => m.getByRole('button', { name: `Edit entry for Website rebuild on ${today}`, exact: true }).click();
+  await openEdit();
+  const editForm = m.getByRole('form', { name: 'Edit time entry' });
+  assert.equal(await editForm.getByLabel('Edit work date').inputValue(), today);
+  assert.ok(await editForm.getByLabel('Edit work date').evaluate(node => node.required));
+  await editForm.getByLabel('Edit work date').fill(destination);
+  await editForm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await openEdit();
+  assert.equal(await editForm.getByLabel('Edit work date').inputValue(), today);
+  await editForm.getByLabel('Edit work date').fill(destination);
+  for (const size of [{ width: 320, height: 640 }, phone, desktop]) {
+    await m.setViewportSize(size);
+    await assertFits(m, `edit time entry at ${size.width}px`);
+    const dateStyle = await editForm.getByLabel('Edit work date').evaluate(node => {
+      const box = node.getBoundingClientRect(); const form = node.form.getBoundingClientRect();
+      return { fits: box.left >= form.left - 1 && box.right <= form.right + 1, fontSize: parseFloat(getComputedStyle(node).fontSize), appearance: getComputedStyle(node).appearance };
+    });
+    assert.ok(dateStyle.fits, 'edit date stays inside its form');
+    if (size.width < 769) {
+      assert.ok(dateStyle.fontSize >= 16, 'edit date avoids mobile zoom');
+      assert.equal(dateStyle.appearance, 'none');
+    }
+  }
+  await m.setViewportSize(phone);
+  await pool.query('UPDATE companies SET cutoff_lock_date=$2 WHERE id=$1', [companyId, destination < today ? destination : today]);
+  await editForm.getByRole('button', { name: 'Save changes' }).click();
+  await m.getByRole('alert').filter({ hasText: 'Your unsent input is still here' }).waitFor();
+  assert.equal(await editForm.getByLabel('Edit work date').inputValue(), destination);
+  assert.equal(await editForm.getByLabel('Edit notes').inputValue(), 'Design review');
+  assert.equal(await editForm.getByLabel('Edit duration').inputValue(), '1:30');
+  await pool.query('UPDATE companies SET cutoff_lock_date=NULL WHERE id=$1', [companyId]);
+  await editForm.getByRole('button', { name: 'Save changes' }).click();
+  await editForm.waitFor({ state: 'hidden' });
+  await m.getByRole('button', { name: `Edit entry for Website rebuild on ${destination}`, exact: true }).waitFor();
+  const dailyTotals = await m.locator('.day-column strong').allTextContents();
+  assert.equal(dailyTotals[sourceIndex], '0h 00m', `source daily total (${weekDates[sourceIndex]}) refreshes`);
+  assert.equal(dailyTotals[destinationIndex], '1h 30m', `destination daily total (${weekDates[destinationIndex]}) refreshes`);
+  await m.reload({ waitUntil: 'networkidle' });
+  await m.getByRole('button', { name: `Edit entry for Website rebuild on ${destination}`, exact: true }).waitFor();
+  assert.equal(await m.locator('.entry-row').count(), 1);
+  assert.deepEqual(await m.locator('.day-column strong').allTextContents(), dailyTotals);
+  assert.equal(await m.locator('.metric-row strong').first().innerText(), '1h 30m');
+  const movedEntry = (await pool.query('SELECT * FROM time_entries WHERE id=$1', [addedEntry.id])).rows[0];
+  for (const key of Object.keys(addedEntry).filter(key => !['work_date', 'version', 'updated_at'].includes(key))) {
+    assert.deepEqual(movedEntry[key], addedEntry[key], `date edit preserves ${key}`);
+  }
+  assert.equal((await pool.query('SELECT work_date::text AS date FROM time_entries WHERE id=$1', [addedEntry.id])).rows[0].date, destination);
   await m.getByRole('button', { name: 'Start timer' }).click();
   await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
   await assertFits(m, 'member timer at 375px');
