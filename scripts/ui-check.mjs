@@ -212,9 +212,48 @@ try {
     }
   }
   const submitWeek = m.getByRole('button', { name: 'Submit week' });
+  // Check the real controls at the start of the read-back, after the write succeeded.
+  async function checkProgress(button, pending, done, { failRefresh = false } = {}) {
+    const writes = [];
+    const countWrites = request => {
+      if (['POST', 'PATCH'].includes(request.method())) writes.push(request.method());
+    };
+    m.on('request', countWrites);
+    const readBack = '**/api/timer';
+    const { promise, resolve } = Promise.withResolvers();
+    const inspectRefresh = async route => {
+      try {
+        const active = m.getByRole('button', { name: pending, exact: true });
+        assert.ok(await active.isDisabled({ timeout: 3000 }));
+        assert.ok(await m.getByRole('status').filter({ hasText: pending }).isVisible());
+        assert.ok(await m.getByRole('button', { name: 'Start timer' }).isDisabled());
+        assert.ok(await m.getByLabel('Duration', { exact: true }).isDisabled());
+        await active.evaluate(node => node.click());
+        resolve(null);
+      } catch (error) { resolve(error); }
+      if (failRefresh) await route.fulfill({ status: 503, json: { error: 'Service unavailable' } });
+      else await route.continue();
+    };
+    try {
+      await m.route(readBack, inspectRefresh, { times: 1 });
+      await Promise.all([m.waitForRequest(readBack), button.click()]);
+      assert.ifError(await promise);
+      if (failRefresh) {
+        await m.getByRole('alert').filter({ hasText: 'The week could not be refreshed' }).waitFor();
+        assert.ok(await button.isDisabled());
+        await m.getByRole('button', { name: 'Refresh week' }).click();
+      }
+      await m.getByRole('status').filter({ hasText: done }).waitFor();
+      assert.equal(writes.length, 1, `${done} must only write once`);
+    } finally {
+      m.off('request', countWrites);
+      await m.unroute(readBack, inspectRefresh);
+    }
+  }
   const buttonStyle = () => submitWeek.evaluate((node) => { const style = getComputedStyle(node); return { cursor: style.cursor, opacity: Number(style.opacity) }; });
   await m.getByLabel('Duration').fill('abc');
   await m.getByLabel('Notes').fill('Design review');
+  await m.getByLabel('Entry task').selectOption(timerTask);
   await m.getByRole('button', { name: 'Add entry' }).click();
   await m.getByRole('alert').filter({ hasText: 'Please check your input' }).waitFor();
   assert.equal(await m.getByLabel('Duration').inputValue(), 'abc');
@@ -227,9 +266,97 @@ try {
   assert.equal(await m.getByLabel('Notes').inputValue(), 'Design review');
   await assertFits(m, 'member error at 375px');
   await pool.query('UPDATE companies SET cutoff_lock_date=NULL WHERE id=$1', [companyId]);
-  await m.getByRole('button', { name: 'Add entry' }).click();
+  await checkProgress(m.getByRole('button', { name: 'Add entry' }), 'Adding entry…', 'Entry added.', { failRefresh: true });
   await m.locator('.entry-row', { hasText: 'Design review' }).filter({ hasText: '1h 30m' }).waitFor();
   assert.equal(await m.getByLabel('Duration').inputValue(), '');
+  // Editing keeps its date and other values on cancellation and rejected saves, then refreshes both days.
+  const addedEntry = (await pool.query('SELECT * FROM time_entries WHERE company_id=$1 AND member_id=$2', [companyId, people.member.id])).rows[0];
+  const weekDates = await m.locator('.day-label').allTextContents();
+  const sourceIndex = await m.getByLabel('Work date', { exact: true }).evaluate(node => {
+    const start = new Date(node.min + 'T00:00:00Z');
+    return Math.round((new Date(node.value + 'T00:00:00Z') - start) / 86400000);
+  });
+  const destinationDate = new Date(today + 'T00:00:00Z');
+  destinationDate.setUTCDate(destinationDate.getUTCDate() + (sourceIndex === 0 ? 1 : -1));
+  const destination = destinationDate.toISOString().slice(0, 10);
+  const destinationIndex = sourceIndex === 0 ? 1 : sourceIndex - 1;
+  const openEdit = () => m.getByRole('button', { name: `Edit entry for Website rebuild on ${today}`, exact: true }).click();
+  await openEdit();
+  const editForm = m.getByRole('form', { name: 'Edit time entry' });
+  assert.equal(await editForm.getByLabel('Edit work date').inputValue(), today);
+  assert.ok(await editForm.getByLabel('Edit work date').evaluate(node => node.required));
+  await editForm.getByLabel('Edit work date').fill(destination);
+  await editForm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await openEdit();
+  assert.equal(await editForm.getByLabel('Edit work date').inputValue(), today);
+  await editForm.getByLabel('Edit work date').fill(destination);
+  for (const size of [{ width: 320, height: 640 }, phone, desktop]) {
+    await m.setViewportSize(size);
+    await assertFits(m, `edit time entry at ${size.width}px`);
+    const dateStyle = await editForm.getByLabel('Edit work date').evaluate(node => {
+      const box = node.getBoundingClientRect(); const form = node.form.getBoundingClientRect();
+      return { fits: box.left >= form.left - 1 && box.right <= form.right + 1, fontSize: parseFloat(getComputedStyle(node).fontSize), appearance: getComputedStyle(node).appearance };
+    });
+    assert.ok(dateStyle.fits, 'edit date stays inside its form');
+    if (size.width < 769) {
+      assert.ok(dateStyle.fontSize >= 16, 'edit date avoids mobile zoom');
+      assert.equal(dateStyle.appearance, 'none');
+    }
+  }
+  await m.setViewportSize(phone);
+  await pool.query('UPDATE companies SET cutoff_lock_date=$2 WHERE id=$1', [companyId, destination < today ? destination : today]);
+  await editForm.getByRole('button', { name: 'Save changes' }).click();
+  await m.getByRole('alert').filter({ hasText: 'Your unsent input is still here' }).waitFor();
+  assert.equal(await editForm.getByLabel('Edit work date').inputValue(), destination);
+  assert.equal(await editForm.getByLabel('Edit notes').inputValue(), 'Design review');
+  assert.equal(await editForm.getByLabel('Edit duration').inputValue(), '1:30');
+  await pool.query('UPDATE companies SET cutoff_lock_date=NULL WHERE id=$1', [companyId]);
+  await checkProgress(editForm.getByRole('button', { name: 'Save changes' }), 'Saving changes…', 'Changes saved.');
+  await editForm.waitFor({ state: 'hidden' });
+  await m.getByRole('button', { name: `Edit entry for Website rebuild on ${destination}`, exact: true }).waitFor();
+  const dailyTotals = await m.locator('.day-column strong').allTextContents();
+  assert.equal(dailyTotals[sourceIndex], '0h 00m', `source daily total (${weekDates[sourceIndex]}) refreshes`);
+  assert.equal(dailyTotals[destinationIndex], '1h 30m', `destination daily total (${weekDates[destinationIndex]}) refreshes`);
+  await m.reload({ waitUntil: 'networkidle' });
+  await m.getByRole('button', { name: `Edit entry for Website rebuild on ${destination}`, exact: true }).waitFor();
+  assert.equal(await m.locator('.entry-row').count(), 1);
+  assert.deepEqual(await m.locator('.day-column strong').allTextContents(), dailyTotals);
+  assert.equal(await m.locator('.metric-row strong').first().innerText(), '1h 30m');
+  const movedEntry = (await pool.query('SELECT * FROM time_entries WHERE id=$1', [addedEntry.id])).rows[0];
+  for (const key of Object.keys(addedEntry).filter(key => !['work_date', 'version', 'updated_at'].includes(key))) {
+    assert.deepEqual(movedEntry[key], addedEntry[key], `date edit preserves ${key}`);
+  }
+  assert.equal((await pool.query('SELECT work_date::text AS date FROM time_entries WHERE id=$1', [addedEntry.id])).rows[0].date, destination);
+
+  // The day cards describe the week, including today. They never select a subset of rows.
+  await m.getByLabel('Duration', { exact: true }).fill('0:15');
+  await m.getByLabel('Notes', { exact: true }).fill('Planning call');
+  await m.getByRole('button', { name: 'Add entry' }).click();
+  await m.locator('.entry-row', { hasText: 'Planning call' }).waitFor();
+  const totals = m.getByRole('region', { name: 'Daily totals' });
+  const currentDay = totals.locator('time[aria-current="date"]');
+  assert.equal(await totals.getAttribute('aria-describedby'), 'week-scope');
+  assert.match(await m.locator('#week-scope').innerText(), /full week/);
+  assert.equal(await totals.getByRole('button').count(), 0);
+  assert.equal(await currentDay.getAttribute('datetime'), today);
+  assert.match(await currentDay.innerText(), /Today/);
+  assert.ok(await totals.locator('.day-column strong').evaluateAll(labels => labels.every(label => {
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    return range.getClientRects().length === 1;
+  })), 'each daily total fits on one line at 375px');
+  for (const index of [sourceIndex, destinationIndex]) {
+    await totals.locator('.day-column').nth(index).click();
+    assert.equal(await currentDay.getAttribute('datetime'), today);
+    assert.equal(await m.locator('.entry-row:visible').count(), 2);
+    assert.equal(await m.locator('.metric-row strong').first().innerText(), '1h 45m');
+  }
+  await m.getByRole('button', { name: 'Previous week' }).click();
+  await m.getByText('No time entries for this week yet.').waitFor();
+  assert.equal(await currentDay.count(), 0);
+  await m.getByRole('button', { name: 'This week', exact: true }).click();
+  await currentDay.waitFor();
+  assert.equal(await m.locator('.entry-row').count(), 2);
   await m.getByRole('button', { name: 'Start timer' }).click();
   await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
   await assertFits(m, 'member timer at 375px');
@@ -238,6 +365,40 @@ try {
   await m.getByRole('heading', { name: 'Ready when you are' }).waitFor();
   const replacement = (await pool.query("INSERT INTO projects (company_id, client_id, name, code, billable_default) VALUES ($1,$2,'Planning','PLAN',true) RETURNING id", [companyId, clientId])).rows[0].id;
   await pool.query('INSERT INTO project_members(company_id,project_id,member_id) VALUES($1,$2,$3)', [companyId, replacement, people.member.id]);
+  const planningTask = (await pool.query("INSERT INTO tasks(company_id, project_id, name, billable) VALUES ($1,$2,'Estimate',true) RETURNING id", [companyId, replacement])).rows[0].id;
+  const editProject = editForm.getByLabel('Edit project');
+  const editTask = editForm.getByLabel('Edit task');
+  const saveEdit = editForm.getByRole('button', { name: 'Save changes' });
+  const checkAssignment = async (project, task) => {
+    await m.reload({ waitUntil: 'networkidle' });
+    await m.locator('.entry-row', { hasText: 'Design review' }).getByRole('button', { name: /Edit entry/ }).click();
+    assert.equal(await editProject.inputValue(), project);
+    assert.equal(await editTask.locator('option:checked').textContent(), task);
+  };
+  await checkAssignment(projectId, 'Discovery');
+  await editProject.selectOption(replacement);
+  const reset = editForm.getByRole('status').filter({ hasText: 'cleared the previous task' });
+  await reset.waitFor();
+  assert.equal(await editTask.getAttribute('aria-describedby'), await reset.getAttribute('id'));
+  assert.equal(await editTask.inputValue(), '');
+  assert.ok(await saveEdit.isDisabled());
+  assert.equal(await editTask.locator(`option[value="${timerTask}"]`).count(), 0);
+  await assertFits(m, 'task reset at 375px');
+  await editForm.getByRole('button', { name: 'Cancel' }).click();
+  await checkAssignment(projectId, 'Discovery');
+  await editProject.selectOption(replacement);
+  await editTask.selectOption(planningTask);
+  await reset.waitFor({ state: 'hidden' });
+  await saveEdit.click();
+  await editForm.waitFor({ state: 'hidden' });
+  await checkAssignment(replacement, 'Estimate');
+  await editProject.selectOption(projectId);
+  await editTask.selectOption({ label: 'No task' });
+  await saveEdit.click();
+  await editForm.waitFor({ state: 'hidden' });
+  await checkAssignment(projectId, 'No task');
+  await editForm.getByRole('button', { name: 'Cancel' }).click();
+  await m.getByLabel('Timer project').selectOption(projectId);
   await m.getByLabel('Timer task').selectOption(timerTask);
   await m.getByRole('button', { name: 'Start timer' }).click();
   await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
@@ -261,7 +422,12 @@ try {
   assert.equal((await managerPage.request.patch(origin + '/api/projects', { headers: { origin }, data: { id: projectId, archived: false } })).status(), 200);
   assert.ok(await submitWeek.isEnabled());
   assert.deepEqual(await buttonStyle(), { cursor: 'pointer', opacity: 1 });
-  await m.getByRole('button', { name: 'Submit week' }).click();
+  await m.route('**/api/timesheets', route => route.fulfill({ status: 503, json: { error: 'Service unavailable' } }), { times: 1 });
+  await submitWeek.click();
+  await m.getByRole('alert').filter({ hasText: 'Try again in a moment' }).waitFor();
+  assert.equal(await m.locator('.state-text').innerText(), 'Draft');
+  assert.ok(await submitWeek.isEnabled());
+  await checkProgress(submitWeek, 'Submitting week…', 'Week submitted.');
   await m.locator('.state-text', { hasText: 'Submitted' }).waitFor();
   assert.ok(await submitWeek.isDisabled());
   const disabledStyle = await buttonStyle();

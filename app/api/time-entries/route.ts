@@ -108,7 +108,10 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     await requireTargetProject(db, actor, entry.memberId, entry.projectId);
     const expectedVersion = body.expectedVersion;
-    const correcting = !body.deleted && (body.projectId !== undefined || body.taskId !== undefined);
+    // Timestamp edits derive their own date; only an independent date change is a reassignment.
+    const correctingDate = body.workDate !== undefined && body.workDate !== entry.workDate
+      && body.startedAt === undefined && body.endedAt === undefined;
+    const correcting = !body.deleted && (body.projectId !== undefined || body.taskId !== undefined || correctingDate);
     if (correcting) {
       if (body.projectId !== undefined && (typeof body.projectId !== 'string' || !body.projectId.trim())) return jsonError('Project id is required.');
       if (body.taskId != null && (typeof body.taskId !== 'string' || !body.taskId.trim())) return jsonError('Choose a task or use null to clear it.');

@@ -1452,3 +1452,83 @@ test('a refused timer stop can be retried with the same stopRequestId once the c
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND deleted_at IS NULL', [companyId]), entriesAfterStop);
   assert.equal(entriesAfterStop, 2);
 });
+
+test('manual date corrections move daily totals within and across weeks without changing entry details', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member');
+  const target = await project(companyId, [worker.id]);
+  const taskId = (await pool.query("INSERT INTO tasks(company_id,project_id,name,billable) VALUES($1,$2,'Date correction',true) RETURNING id", [companyId, target.id])).rows[0].id;
+  let saved = await expectStatus(await addEntry(worker, { projectId: target.id, taskId, workDate: '2026-10-06', seconds: 3601, billable: false, notes: 'Keep every detail' }), 201);
+  const original = saved;
+  const patch = (workDate, extra = {}) => call(entryRoute.PATCH, worker, '/api/time-entries', {
+    method: 'PATCH', body: { id: saved.id, expectedVersion: saved.version, workDate, ...extra },
+  });
+  const daily = async (date, ids, seconds) => {
+    const rows = await expectStatus(await call(entryRoute.GET, worker, `/api/time-entries?from=${date}&to=${date}`, { method: 'GET' }), 200);
+    assert.deepEqual(sorted(rows.map(row => row.id)), sorted(ids));
+    assert.equal(rows.reduce((sum, row) => sum + row.seconds, 0), seconds);
+    const report = await expectStatus(await call(reportRoute.GET, worker, `/api/reports?from=${date}&to=${date}`, { method: 'GET' }), 200);
+    assert.equal(report.totals.seconds, seconds);
+  };
+  for (const destination of ['2026-10-07', '2026-10-13']) {
+    const source = saved.workDate;
+    // Match the edit form payload, including unchanged project, task, duration and notes.
+    saved = await expectStatus(await patch(destination, { projectId: saved.projectId, taskId: saved.taskId, duration: '1:00:01', notes: saved.notes }), 200);
+    const details = row => Object.fromEntries(Object.entries(row).filter(([key]) => !['workDate', 'version', 'updatedAt'].includes(key)));
+    assert.deepEqual(details(saved), details(original), 'Identity, billable override, ownership, task, duration and notes stay intact');
+    assert.equal(saved.workDate, destination);
+    assert.ok(saved.version > original.version);
+    await daily(source, [], 0);
+    await daily(destination, [saved.id], 3601);
+  }
+  const fullDay = await entry(worker, target.id, '2026-10-14', 82800);
+  const before = (await pool.query('SELECT * FROM time_entries WHERE id=$1', [saved.id])).rows;
+  await expectStatus(await patch('2026-10-14'), 409);
+  assert.deepEqual((await pool.query('SELECT * FROM time_entries WHERE id=$1', [saved.id])).rows, before);
+  await daily('2026-10-13', [saved.id], 3601);
+  await daily('2026-10-14', [fullDay], 82800);
+  await pool.query('UPDATE time_entries SET seconds=82799 WHERE id=$1', [fullDay]);
+  saved = await expectStatus(await patch('2026-10-14'), 200);
+  await daily('2026-10-13', [], 0);
+  await daily('2026-10-14', [fullDay, saved.id], 86400);
+});
+
+for (const lockedSide of ['source', 'destination']) {
+  for (const state of ['submitted', 'approved', 'cutoff']) {
+    test(`date-only corrections respect ${state} locks on the ${lockedSide}`, async () => {
+      const companyId = await company();
+      const worker = await person(companyId, 'member');
+      const target = await project(companyId, [worker.id]);
+      const source = lockedSide === 'source' ? '2026-10-06' : '2026-10-13';
+      const destination = lockedSide === 'source' ? '2026-10-13' : '2026-10-06';
+      const id = await entry(worker, target.id, source, 1800);
+      if (state === 'cutoff') {
+        await pool.query("UPDATE companies SET cutoff_lock_date='2026-10-11' WHERE id=$1", [companyId]);
+      } else {
+        await pool.query('INSERT INTO timesheets(company_id,member_id,week_start_date,state) VALUES($1,$2,$3,$4)', [companyId, worker.id, '2026-10-05', state]);
+      }
+      const readState = async () => Promise.all(['time_entries', 'timesheets', 'timesheet_revisions', 'audit_events'].map(async table =>
+        (await pool.query(`SELECT * FROM ${table} WHERE company_id=$1 ORDER BY id`, [companyId])).rows));
+      const before = await readState();
+      await expectStatus(await call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id, expectedVersion: 1, workDate: destination } }), 409);
+      assert.deepEqual(await readState(), before, 'Rejected moves leave the entry, totals, week state and history intact');
+    });
+  }
+}
+
+test('date-only corrections cannot move timer or captured interval entries', async () => {
+  const companyId = await company();
+  const worker = await person(companyId, 'member');
+  const target = await project(companyId, [worker.id]);
+  const timerId = await entry(worker, target.id, '2026-10-06', 1800);
+  await pool.query("UPDATE time_entries SET source='timer' WHERE id=$1", [timerId]);
+  const captured = await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-07', startedAt: '2026-10-07T09:00:00Z', endedAt: '2026-10-07T09:30:00Z' }), 201);
+  for (const id of [timerId, captured[0].id]) {
+    const before = (await pool.query('SELECT * FROM time_entries WHERE id=$1', [id])).rows;
+    for (const changes of [{ workDate: '2026-10-13' }, { workDate: '2026-10-13', notes: 'date move with notes', seconds: 60 }]) {
+      const response = await expectStatus(await call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id, expectedVersion: 1, ...changes } }), 409);
+      assert.match(response.error, /Only manual duration entries/);
+      assert.deepEqual((await pool.query('SELECT * FROM time_entries WHERE id=$1', [id])).rows, before);
+    }
+  }
+});
