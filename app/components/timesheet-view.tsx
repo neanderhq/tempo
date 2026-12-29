@@ -11,7 +11,8 @@ import { elapsedClock, pluralCount } from '../lib/display';
 type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean };
 type Task = { id: string; projectId: string; name: string; archivedAt: string | null };
 type Entry = { id: string; projectId: string; taskId: string | null; workDate: string; seconds: number; notes: string; billable: boolean; version: number; source: string; startedAt: string | null; endedAt: string | null };
-type EntryEdit = { id: string; version: number; projectId: string; taskId: string; workDate: string; duration: string; notes: string };
+// A cleared task ('') needs a choice. Null is an explicit "No task".
+type EntryEdit = { id: string; version: number; projectId: string; taskId: string | null; workDate: string; duration: string; notes: string };
 type Timer = { id: string; projectId: string; taskId: string | null; startedAt: string; notes: string } | null;
 type TimerConfirmation = { action: 'start'; timerId: null } | { action: 'stop'; timerId: string };
 type Timesheet = { id: string | null; weekStartDate: string; state: 'draft' | 'submitted' | 'changes_requested' | 'approved'; revision: number; version: number };
@@ -197,7 +198,7 @@ function Week({ viewer }: { viewer: Viewer }) {
   function openEntry(entry: Entry) {
     setSuccess('');
     setError('');
-    setEditing({ id: entry.id, version: entry.version, projectId: entry.projectId, taskId: entry.taskId ?? '', workDate: entry.workDate, duration: editDuration(entry.seconds), notes: entry.notes });
+    setEditing({ id: entry.id, version: entry.version, projectId: entry.projectId, taskId: entry.taskId, workDate: entry.workDate, duration: editDuration(entry.seconds), notes: entry.notes });
   }
 
   function goToWeek(date: string) {
@@ -209,10 +210,10 @@ function Week({ viewer }: { viewer: Viewer }) {
 
   async function saveEntry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editing || !canSubmit) return;
+    if (!editing || !canSubmit || editing.taskId === '') return;
     const { id, version, projectId, taskId, workDate, duration, notes } = editing;
     await run(async () => {
-      await sendJson('/api/time-entries', 'PATCH', { id, expectedVersion: version, projectId, taskId: taskId || null, workDate, duration, notes });
+      await sendJson('/api/time-entries', 'PATCH', { id, expectedVersion: version, projectId, taskId, workDate, duration, notes });
       await refreshAfterWrite('save');
     }, 'Could not save the correction.', 'save');
   }
@@ -288,12 +289,20 @@ function Week({ viewer }: { viewer: Viewer }) {
               </div>
             </div>
             {edit && <form className="manual-entry" onSubmit={saveEntry} aria-label="Edit time entry">
-              <select aria-label="Edit project" value={edit.projectId} onChange={(event) => setEditing({ ...edit, projectId: event.target.value, taskId: '' })} disabled={busy} required>
+              {edit.taskId === '' && <p className="task-reset" id="task-reset" role="status">
+                Changing projects cleared the previous task. Choose a task for this project or select No task.
+              </p>}
+              <select aria-label="Edit project" value={edit.projectId} onChange={(event) => setEditing({
+                ...edit, projectId: event.target.value, taskId: edit.taskId === null ? null : '',
+              })} disabled={busy} required>
                 {!projectById.has(edit.projectId) && <option value={edit.projectId}>Current project</option>}
                 {projectOptions}
               </select>
-              <select aria-label="Edit task" value={edit.taskId} onChange={(event) => setEditing({ ...edit, taskId: event.target.value })} disabled={busy}>
-                <option value="">No task</option>
+              <select aria-label="Edit task" value={edit.taskId ?? 'none'} disabled={busy} required
+                aria-describedby={edit.taskId === '' ? 'task-reset' : undefined}
+                onChange={(event) => setEditing({ ...edit, taskId: event.target.value === 'none' ? null : event.target.value })}>
+                {edit.taskId === '' && <option value="" disabled>Choose a task</option>}
+                <option value="none">No task</option>
                 {edit.taskId && !editTasks.some((task) => task.id === edit.taskId) && <option value={edit.taskId}>Current task</option>}
                 {editTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}
               </select>
@@ -301,7 +310,7 @@ function Week({ viewer }: { viewer: Viewer }) {
               <input aria-label="Edit duration" value={edit.duration} onChange={(event) => setEditing({ ...edit, duration: event.target.value })} placeholder="Duration, e.g. 1:30" disabled={busy} required />
               <input aria-label="Edit notes" value={edit.notes} onChange={(event) => setEditing({ ...edit, notes: event.target.value })} placeholder="Correction notes (optional)" disabled={busy} />
               {edit.version !== entry.version && <span role="status">This entry changed. Cancel and reopen it to edit the latest version.</span>}
-              <button className="outline-button" disabled={busy || edit.version !== entry.version}>{pending === 'save' ? feedback.save.pending : 'Save changes'}</button>
+              <button className="outline-button" disabled={busy || edit.taskId === '' || edit.version !== entry.version}>{pending === 'save' ? feedback.save.pending : 'Save changes'}</button>
               <button type="button" className="quiet-button" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
             </form>}
           </div>;
