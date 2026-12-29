@@ -212,6 +212,44 @@ try {
     }
   }
   const submitWeek = m.getByRole('button', { name: 'Submit week' });
+  // Check the real controls at the start of the read-back, after the write succeeded.
+  async function checkProgress(button, pending, done, { failRefresh = false } = {}) {
+    const writes = [];
+    const countWrites = request => {
+      if (['POST', 'PATCH'].includes(request.method())) writes.push(request.method());
+    };
+    m.on('request', countWrites);
+    const readBack = '**/api/timer';
+    const { promise, resolve } = Promise.withResolvers();
+    const inspectRefresh = async route => {
+      try {
+        const active = m.getByRole('button', { name: pending, exact: true });
+        assert.ok(await active.isDisabled({ timeout: 3000 }));
+        assert.ok(await m.getByRole('status').filter({ hasText: pending }).isVisible());
+        assert.ok(await m.getByRole('button', { name: 'Start timer' }).isDisabled());
+        assert.ok(await m.getByLabel('Duration', { exact: true }).isDisabled());
+        await active.evaluate(node => node.click());
+        resolve(null);
+      } catch (error) { resolve(error); }
+      if (failRefresh) await route.fulfill({ status: 503, json: { error: 'Service unavailable' } });
+      else await route.continue();
+    };
+    try {
+      await m.route(readBack, inspectRefresh, { times: 1 });
+      await Promise.all([m.waitForRequest(readBack), button.click()]);
+      assert.ifError(await promise);
+      if (failRefresh) {
+        await m.getByRole('alert').filter({ hasText: 'The week could not be refreshed' }).waitFor();
+        assert.ok(await button.isDisabled());
+        await m.getByRole('button', { name: 'Refresh week' }).click();
+      }
+      await m.getByRole('status').filter({ hasText: done }).waitFor();
+      assert.equal(writes.length, 1, `${done} must only write once`);
+    } finally {
+      m.off('request', countWrites);
+      await m.unroute(readBack, inspectRefresh);
+    }
+  }
   const buttonStyle = () => submitWeek.evaluate((node) => { const style = getComputedStyle(node); return { cursor: style.cursor, opacity: Number(style.opacity) }; });
   await m.getByLabel('Duration').fill('abc');
   await m.getByLabel('Notes').fill('Design review');
@@ -227,7 +265,7 @@ try {
   assert.equal(await m.getByLabel('Notes').inputValue(), 'Design review');
   await assertFits(m, 'member error at 375px');
   await pool.query('UPDATE companies SET cutoff_lock_date=NULL WHERE id=$1', [companyId]);
-  await m.getByRole('button', { name: 'Add entry' }).click();
+  await checkProgress(m.getByRole('button', { name: 'Add entry' }), 'Adding entry…', 'Entry added.', { failRefresh: true });
   await m.locator('.entry-row', { hasText: 'Design review' }).filter({ hasText: '1h 30m' }).waitFor();
   assert.equal(await m.getByLabel('Duration').inputValue(), '');
   // Editing keeps its date and other values on cancellation and rejected saves, then refreshes both days.
@@ -272,7 +310,7 @@ try {
   assert.equal(await editForm.getByLabel('Edit notes').inputValue(), 'Design review');
   assert.equal(await editForm.getByLabel('Edit duration').inputValue(), '1:30');
   await pool.query('UPDATE companies SET cutoff_lock_date=NULL WHERE id=$1', [companyId]);
-  await editForm.getByRole('button', { name: 'Save changes' }).click();
+  await checkProgress(editForm.getByRole('button', { name: 'Save changes' }), 'Saving changes…', 'Changes saved.');
   await editForm.waitFor({ state: 'hidden' });
   await m.getByRole('button', { name: `Edit entry for Website rebuild on ${destination}`, exact: true }).waitFor();
   const dailyTotals = await m.locator('.day-column strong').allTextContents();
@@ -319,7 +357,12 @@ try {
   assert.equal((await managerPage.request.patch(origin + '/api/projects', { headers: { origin }, data: { id: projectId, archived: false } })).status(), 200);
   assert.ok(await submitWeek.isEnabled());
   assert.deepEqual(await buttonStyle(), { cursor: 'pointer', opacity: 1 });
-  await m.getByRole('button', { name: 'Submit week' }).click();
+  await m.route('**/api/timesheets', route => route.fulfill({ status: 503, json: { error: 'Service unavailable' } }), { times: 1 });
+  await submitWeek.click();
+  await m.getByRole('alert').filter({ hasText: 'Try again in a moment' }).waitFor();
+  assert.equal(await m.locator('.state-text').innerText(), 'Draft');
+  assert.ok(await submitWeek.isEnabled());
+  await checkProgress(submitWeek, 'Submitting week…', 'Week submitted.');
   await m.locator('.state-text', { hasText: 'Submitted' }).waitFor();
   assert.ok(await submitWeek.isDisabled());
   const disabledStyle = await buttonStyle();
