@@ -169,11 +169,14 @@ nav { display: grid; gap: 4px; }
 .week-panel { grid-column: 1 / -1; }
 .panel-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 24px; }
 .panel-heading.wrap, .entry-row.wrap, .review-row { flex-wrap: wrap; }
-.week-grid { display: grid; grid-template-columns: repeat(7, minmax(80px, 1fr)); gap: 8px; }
-.day-column { min-height: 76px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.week-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin: 12px 0 8px; font-size: 0.875rem; color: var(--muted-foreground); }
+.week-summary h3 { margin: 0; color: var(--foreground); font-size: inherit; font-weight: 600; }
+.week-grid { display: grid; grid-template-columns: repeat(7, minmax(100px, 1fr)); gap: 8px; }
+.day-column { display: flex; flex-direction: column; min-height: 76px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
 .day-column.today { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
 .day-label { display: block; color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500; }
-.day-column strong { display: block; margin: 12px 0 0; font-size: 1rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.day-column.today .day-label { color: var(--foreground); font-weight: 600; }
+.day-column strong { margin-top: auto; padding-top: 12px; font-size: 1rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .day-bar, .progress-track { overflow: hidden; height: 8px; background: color-mix(in oklab, var(--primary) 20%, transparent); border-radius: 999px; }
 .day-bar i, .progress-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(#3376b7, #1769b0 55%, #2069aa); }
 .entry-list { display: grid; }
@@ -284,7 +287,6 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
   .metric-row strong { font-size: 1.125rem; }
   .metric-row .state-text { font-size: 1rem !important; }
   .panel { padding: 16px; }
-  .week-grid { width: auto; min-width: 560px; }
   .entry-row { gap: 8px; }
   .manual-entry { flex-direction: column; }
   .manual-entry > * { width: 100%; }

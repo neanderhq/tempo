@@ -98,6 +98,7 @@ function Week({ viewer }: { viewer: Viewer }) {
   useEffect(() => { if (!timerConfirmation) return; confirmationRef.current?.focus(); const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setTimerConfirmation(null); }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [timerConfirmation]);
 
   const weekStart = timesheet?.weekStartDate ?? anchor;
+  const today = localDate();
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart]);
   const projectById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
   const totalSeconds = entries.reduce((sum, entry) => sum + entry.seconds, 0);
@@ -263,13 +264,28 @@ function Week({ viewer }: { viewer: Viewer }) {
       <article className="hero-card"><div><p className="eyebrow">Timer</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? `${projectById.get(timer.projectId)?.name ?? 'Project'} · since ${new Date(timer.startedAt).toLocaleTimeString()} · ${elapsedClock(timer.startedAt, now)}` : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Timer project" value={timerProject} onChange={(event) => setTimerProject(event.target.value)} disabled={!projects.length || Boolean(timer)}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projectOptions}</select><select aria-label="Timer task" value={timerTaskId} onChange={(event) => setSelectedTimerTask(event.target.value)} disabled={Boolean(timer)}><option value="">No task</option>{timerTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || (!timer && !timerProject)}>{pending === 'timer' ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button>
       {timer && !overdueTimer && !timerConfirmation && <button className="quiet-button" disabled={busy} onClick={() => void discardRunningTimer(timer.id)}>Discard timer</button>}
       </div></article>
-      <div className="metric-row"><div><span className="metric-label"><CalendarDays size={16} aria-hidden="true" />This week</span><strong>{formatHours(totalSeconds)}</strong><small>{pluralCount(entries.length, 'entry', 'entries')}</small></div><div><span className="metric-label"><Clock3 size={16} aria-hidden="true" />Today</span><strong>{formatHours(daySeconds(localDate()))}</strong><small title={viewer.member.timezone ?? viewer.company.timezone}>{(viewer.member.timezone ?? viewer.company.timezone).split('/').at(-1)?.replaceAll('_', ' ')} time</small></div><div><span className="metric-label"><ClipboardCheck size={16} aria-hidden="true" />Status</span><strong className="state-text">{timesheet ? stateLabel[timesheet.state] : '…'}</strong><small>Revision {timesheet?.revision ?? 1}</small></div></div>
+      <div className="metric-row"><div><span className="metric-label"><CalendarDays size={16} aria-hidden="true" />This week</span><strong>{formatHours(totalSeconds)}</strong><small>{pluralCount(entries.length, 'entry', 'entries')}</small></div><div><span className="metric-label"><Clock3 size={16} aria-hidden="true" />Today</span><strong>{formatHours(daySeconds(today))}</strong><small title={viewer.member.timezone ?? viewer.company.timezone}>{(viewer.member.timezone ?? viewer.company.timezone).split('/').at(-1)?.replaceAll('_', ' ')} time</small></div><div><span className="metric-label"><ClipboardCheck size={16} aria-hidden="true" />Status</span><strong className="state-text">{timesheet ? stateLabel[timesheet.state] : '…'}</strong><small>Revision {timesheet?.revision ?? 1}</small></div></div>
       <section className="panel week-panel" id="entries">
         <div className="panel-heading wrap"><div><p className="eyebrow">Week of {dayLabel(weekStart)}</p><h2>Time entries</h2></div><div className="button-row"><button className="quiet-button" aria-label="Previous week" disabled={busy} onClick={() => goToWeek(addDays(weekStart, -7))}><ChevronLeft aria-hidden="true" /></button><button className="quiet-button" disabled={busy} onClick={() => goToWeek(localDate())}>This week</button><button className="quiet-button" aria-label="Next week" disabled={busy} onClick={() => goToWeek(addDays(weekStart, 7))}><ChevronRight aria-hidden="true" /></button>{timesheet?.state === 'submitted' && <button className="outline-button" onClick={() => void withdrawWeek()} disabled={busy}>Withdraw to edit</button>}<button className="outline-button" onClick={() => void submitWeek()} disabled={busy || !canSubmit || editOpen}>{submitLabel}</button></div></div>
         <div role="status" aria-atomic="true" className={status ? 'auth-message' : undefined}>{status}</div>
         {timesheet?.state === 'changes_requested' && <p className="error-message" role="status">Your reviewer returned this week{returnComment ? `: “${returnComment}”` : '.'} Make the changes, then resubmit.</p>}
         {timesheet?.state === 'approved' && <p className="auth-message">This week is approved. Ask an admin to reopen it if something needs to change.</p>}
-        <div className="scroll-x" role="region" aria-label="Daily totals" tabIndex={0}><div className="week-grid">{days.map((date) => <div key={date} className={`day-column${date === localDate() ? ' today' : ''}`}><span className="day-label">{dayLabel(date)}</span><strong>{formatHours(daySeconds(date))}</strong></div>)}</div></div>
+        <div className="week-summary">
+          <h3 id="daily-totals">Daily totals</h3>
+          <span id="week-scope">The list below shows the full week.</span>
+        </div>
+        <div className="scroll-x" role="region" aria-labelledby="daily-totals" aria-describedby="week-scope" tabIndex={0}>
+          <div className="week-grid">
+            {days.map((date) => (
+              <div key={date} className={`day-column${date === today ? ' today' : ''}`}>
+                <time className="day-label" dateTime={date} aria-current={date === today ? 'date' : undefined}>
+                  {date === today && 'Today · '}{dayLabel(date)}
+                </time>
+                <strong>{formatHours(daySeconds(date))}</strong>
+              </div>
+            ))}
+          </div>
+        </div>
         {entries.length ? <div className="entry-list">{entries.map((entry) => {
           const projectName = projectById.get(entry.projectId)?.name ?? 'Project';
           const taskName = tasks.find((task) => task.id === entry.taskId)?.name;

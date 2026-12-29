@@ -327,6 +327,36 @@ try {
     assert.deepEqual(movedEntry[key], addedEntry[key], `date edit preserves ${key}`);
   }
   assert.equal((await pool.query('SELECT work_date::text AS date FROM time_entries WHERE id=$1', [addedEntry.id])).rows[0].date, destination);
+
+  // The day cards describe the week, including today. They never select a subset of rows.
+  await m.getByLabel('Duration', { exact: true }).fill('0:15');
+  await m.getByLabel('Notes', { exact: true }).fill('Planning call');
+  await m.getByRole('button', { name: 'Add entry' }).click();
+  await m.locator('.entry-row', { hasText: 'Planning call' }).waitFor();
+  const totals = m.getByRole('region', { name: 'Daily totals' });
+  const currentDay = totals.locator('time[aria-current="date"]');
+  assert.equal(await totals.getAttribute('aria-describedby'), 'week-scope');
+  assert.match(await m.locator('#week-scope').innerText(), /full week/);
+  assert.equal(await totals.getByRole('button').count(), 0);
+  assert.equal(await currentDay.getAttribute('datetime'), today);
+  assert.match(await currentDay.innerText(), /Today/);
+  assert.ok(await totals.locator('.day-column strong').evaluateAll(labels => labels.every(label => {
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    return range.getClientRects().length === 1;
+  })), 'each daily total fits on one line at 375px');
+  for (const index of [sourceIndex, destinationIndex]) {
+    await totals.locator('.day-column').nth(index).click();
+    assert.equal(await currentDay.getAttribute('datetime'), today);
+    assert.equal(await m.locator('.entry-row:visible').count(), 2);
+    assert.equal(await m.locator('.metric-row strong').first().innerText(), '1h 45m');
+  }
+  await m.getByRole('button', { name: 'Previous week' }).click();
+  await m.getByText('No time entries for this week yet.').waitFor();
+  assert.equal(await currentDay.count(), 0);
+  await m.getByRole('button', { name: 'This week', exact: true }).click();
+  await currentDay.waitFor();
+  assert.equal(await m.locator('.entry-row').count(), 2);
   await m.getByRole('button', { name: 'Start timer' }).click();
   await m.getByRole('heading', { name: 'Timer is running' }).waitFor();
   await assertFits(m, 'member timer at 375px');
