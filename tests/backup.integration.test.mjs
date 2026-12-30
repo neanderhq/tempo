@@ -75,8 +75,8 @@ test('an admin backup restores into a new company with every row and total, and 
 
   // Only admins can back up or restore.
   for (const actor of [manager, member]) {
-    assert.equal(await expectStatus(await create(actor, { origin }), 403), 'You are not allowed to do this.');
-    assert.equal(await expectStatus(await restore(actor, {}), 403), 'You are not allowed to do this.');
+    assert.equal(await expectStatus(await create(actor, { origin }), 403), 'Your role does not allow this. Ask an admin.');
+    assert.equal(await expectStatus(await restore(actor, {}), 403), 'Your role does not allow this. Ask an admin.');
   }
 
   await expectStatus(await call(backupRoute.GET, admin, '/api/backups', { method: 'GET' }), 405);

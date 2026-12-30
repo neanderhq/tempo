@@ -123,9 +123,9 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     let segment: ReturnType<typeof splitByLocalDate>[number] | undefined;
     const captured = Boolean(entry.startedAt || entry.endedAt);
     const start = body.startedAt !== undefined ? new Date(body.startedAt) : entry.startedAt;
-    // A new length for measured time keeps its start and moves its end.
+    // A length somebody typed keeps the start of measured time and moves its end. Seconds that are only sent along change nothing.
     const typed = body.seconds ?? (body.duration ? parseDuration(body.duration) : undefined);
-    const lengthened = !body.deleted && captured && entry.startedAt && body.startedAt === undefined && body.endedAt === undefined && typed !== undefined && typed !== entry.seconds;
+    const lengthened = !body.deleted && captured && entry.startedAt && body.startedAt === undefined && body.endedAt === undefined && body.duration && body.seconds === undefined && typed !== undefined && typed !== entry.seconds;
     if (lengthened && (!Number.isInteger(typed) || typed < 1 || typed > 86_400)) return jsonError('Enter more than nothing and at most 24 hours.');
     const end = lengthened ? new Date(entry.startedAt!.getTime() + typed * 1000) : body.endedAt !== undefined ? new Date(body.endedAt) : entry.endedAt;
     // Captured time keeps its day and length until its own times change. A corrected time zone never moves it to another day.

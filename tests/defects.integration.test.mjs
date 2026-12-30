@@ -521,7 +521,7 @@ for (const action of ['approve', 'reopen']) {
       response = await pending;
     }
 
-    assert.equal(await expectStatus(response, 403), deactivate ? 'You are not in a company of this app.' : 'You are not allowed to do this.');
+    assert.equal(await expectStatus(response, 403), deactivate ? 'You are not in a company of this app.' : 'Your role does not allow this. Ask an admin.');
     const { rows } = await pool.query("SELECT id FROM members WHERE company_id=$1 AND active AND role='admin'", [companyId]);
     assert.deepEqual(rows, [{ id: remainingAdmin.id }]);
     assert.deepEqual(await readRecords(), before);

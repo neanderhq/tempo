@@ -94,7 +94,7 @@ export function pagination(request: Request, defaults: { page?: number; pageSize
 }
 
 export function requireRole(actor: Actor, roles: Role[]) {
-  if (!roles.includes(actor.role)) throw new Response('You are not allowed to do this.', { status: 403 });
+  if (!roles.includes(actor.role)) throw new Response('Your role does not allow this. Ask an admin.', { status: 403 });
 }
 
 export async function requireProjectAccess(db: Database | Tx, actor: Actor, projectId: string, write = false, lock?: 'share') {

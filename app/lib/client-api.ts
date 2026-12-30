@@ -32,7 +32,7 @@ const kept = 'What you entered is still here.';
 export function describeApiError(status: number, detail = '') {
   const reason = detail.trim() ? detail.trim().replace(/[.!?…]?$/, (end) => end || '.') : '';
   if (status === 401) return `You were signed out. Sign in again in another tab, then try once more. ${kept}`;
-  if (status === 403) return reason === 'Insufficient role.' ? 'Your role does not allow this. Ask an admin.' : reason || 'You are not allowed to do this. Ask an admin.';
+  if (status === 403) return reason || 'You are not allowed to do this. Ask an admin.';
   if (status === 404) return reason || 'This is no longer there. Refresh the page.';
   if (status === 409) return reason || `Somebody changed this at the same time. Refresh the page and try again. ${kept}`;
   if (status === 410) return reason || 'This link no longer works. Ask for a new one.';
