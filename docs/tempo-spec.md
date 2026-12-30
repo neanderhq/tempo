@@ -39,7 +39,7 @@ Time and calendar
 - Validation: seconds 1..86400 per entry; total per person per local day <= 24 h; intervals must not overlap the same person's other intervals; work_date not in the future beyond today+1; project and task active and the person a project member.
 
 Timers
-- Record time in the side menu (in the header on a phone) starts a timer with one press and without a project. Project, task and note can be added while it runs or afterwards; the time runs on. Until then its time counts in every total under "No project yet", is not billable, and its week cannot be submitted. Every other way to add time asks for a project first.
+- Record time in the side menu (in the header on a phone) starts a timer with one press and without a project. Project, task and note can be added while it runs or afterwards; the time runs on. Until then its time counts in every total under "No project yet", is not billable, and its week cannot be submitted. Every other way to add time asks for a project first. Somebody taken off a project, or an archived project, keeps the time of the timer that already ran on it.
 - Starting a timer when one is running returns the running timer (no second timer). Start is idempotent per client_request_id. Stop is idempotent: stopping an already stopped timer returns the created entry, never a duplicate. The timer lives on the server, so reload, other tabs/devices, network loss or logout do not stop or lose it; the UI shows the server start time.
 - Stop is rejected (timer kept, clear message, admin can resolve) if any resulting date is in an approved or locked week; the user can stop with a different end time or ask for reopening.
 

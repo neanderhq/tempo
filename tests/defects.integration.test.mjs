@@ -118,16 +118,16 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   assert.equal(running.stoppedAt, null);
 });
 
-test('timer stops wait for pending changes: lost access is refused, an archived project still keeps the measured time', async (t) => {
+test('timer stops wait for pending changes: a person taken off the project and an archived project keep the measured time, somebody deactivated is refused', async (t) => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
   const demote = "UPDATE members SET role='member' WHERE company_id=$1 AND id=$2";
   const cases = [
-    ['assignment removed', 'DELETE FROM project_members WHERE company_id=$1 AND project_id=$2', 403],
+    ['assignment removed', 'DELETE FROM project_members WHERE company_id=$1 AND project_id=$2', 200],
     ['project archived', 'UPDATE projects SET archived_at=now() WHERE company_id=$1 AND id=$2', 200],
     ['task archived', 'UPDATE tasks SET archived_at=now() WHERE company_id=$1 AND project_id=$2', 200],
-    ['admin demoted', demote, 403, 'admin'],
-    ['manager demoted', demote, 403, 'manager'],
+    ['admin demoted', demote, 200, 'admin'],
+    ['manager demoted', demote, 200, 'manager'],
     ['member deactivated', 'UPDATE members SET active=false WHERE company_id=$1 AND id=$2', 403, 'member', true],
   ];
   for (const [name, changeTarget, status, role = 'member', deactivatesMember = false] of cases) {

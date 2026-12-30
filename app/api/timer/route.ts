@@ -1,6 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Database } from '../../db';
-import { clients, companies, members, projects, tasks, timeEntries, timers, timesheets } from '../../db/schema';
+import { clients, companies, members, projectMembers, projects, tasks, timeEntries, timers, timesheets } from '../../db/schema';
 import { splitByLocalDate, validateCapturedInterval } from '../../lib/time';
 import { type Tx, audit, assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, weekStartForDate } from '../../lib/timesheet';
 import { workingTimezone } from '../../lib/validation';
@@ -130,8 +130,9 @@ async function stopTimer(db: Database, actor: Actor, body: TimerBody) {
       eq(members.active, true),
     )).limit(1).for('share');
     if (!currentMembership) throw new Response('You are not in a company of this app.', { status: 403 });
-    const project = running.projectId ? await requireProjectAccess(tx, { ...actor, role: currentMembership.role }, running.projectId, true, 'share') : null;
-    // Archived after the timer started: the work was done, so its time is saved all the same.
+    // Archived, or the person was taken off it after they chose it: the work was done, so its time is saved all the same.
+    const [project] = running.projectId ? await tx.select().from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.id, running.projectId))).limit(1).for('share') : [];
+    const [assigned] = running.projectId && currentMembership.role === 'member' ? await tx.select({ id: projectMembers.memberId }).from(projectMembers).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.projectId, running.projectId), eq(projectMembers.memberId, actor.memberId))).limit(1).for('share') : [true];
     const [task] = running.projectId && running.taskId ? await tx.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, running.taskId), eq(tasks.projectId, running.projectId))).limit(1).for('share') : [];
     if (running.taskId && !task) throw jsonError('This task belongs to another project. Choose the task again.', 400);
     const submittedWeeks = locked.filter((week) => week.state === 'submitted');
@@ -141,7 +142,7 @@ async function stopTimer(db: Database, actor: Actor, body: TimerBody) {
     const [stopped] = await tx.update(timers).set({ stoppedAt: endedAt, stopRequestId }).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id))).returning();
     const entries = await tx.insert(timeEntries).values(segments.map((segment) => ({ companyId: actor.companyId, memberId: actor.memberId, projectId: running.projectId, taskId: running.taskId, workDate: segment.workDate, seconds: segment.seconds, startedAt: segment.startedAt, endedAt: segment.endedAt, notes: running.notes, billable: task?.billable ?? project?.billableDefault ?? false, source: 'timer' as const, timerId: timer.id, createdBy: actor.memberId }))).returning();
     await invalidateSubmitted(tx, actor.memberId, locked);
-    return { timer: stopped, entries };
+    return { timer: stopped, entries, offProject: !assigned };
   });
   if (result) return jsonOk(result);
   // Another request stopped the timer first; a retry of that request returns its result.

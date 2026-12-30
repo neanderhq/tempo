@@ -87,21 +87,32 @@ button[data-record-main]:hover { background: color-mix(in srgb, var(--foreground
 [data-record-main] svg { width: 14px; height: 14px; flex: none; }
 /* Until it is known whether something runs, the place is there without a word that would change at once. */
 [data-record-main][data-unknown] > * { visibility: hidden; }
-[data-record-main][data-running] { padding: 0 4px 0 12px; }
-[data-record-main] [role="timer"] { font-weight: 500; }
-[data-record-dot] { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
-[data-record-stop] { position: relative; display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; }
-[data-record-stop]::after { content: ""; position: absolute; inset: -4px; }
-[data-record-stop]:hover { background: color-mix(in srgb, var(--background) 18%, transparent); }
-[data-record-stop][aria-disabled="true"] { cursor: default; }
-[data-record] button:is([data-record-main], [data-record-stop]):focus-visible { outline: 2px solid var(--focus-soft, rgb(37 99 235 / 45%)); outline-offset: 2px; }
-[data-record] button[data-record-stop]:focus-visible { outline-color: currentColor; outline-offset: -2px; }
-[data-record-project] { display: flex; align-items: center; gap: 6px; max-width: 100%; height: 28px; margin-top: 4px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); font-size: 13px; line-height: 20px; }
-[data-record-project] svg { width: 14px; height: 14px; flex: none; }
-[data-record-project]:is(:hover, [aria-expanded="true"]) { background: var(--secondary); color: var(--foreground); }
-[data-rail="true"] [data-record-main] { gap: 0; padding: 0; }
-[data-rail="true"] [data-record-main] > [data-nav-label] { flex: none; }
-[data-rail="true"] [data-record-dot] { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; }
+/* With a project it has two lines. It grows, and the menu below moves along. */
+[data-record-main][data-running] { gap: 0; padding: 0 4px 0 12px; }
+[data-record-main][data-two] { height: 48px; }
+[data-record-words] { flex: 1; min-width: 0; margin-inline: 8px 4px; }
+[data-record-main] [role="timer"] { display: block; line-height: 18px; font-weight: 500; }
+[data-record-project] { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; font-weight: 400; color: color-mix(in srgb, var(--background) 65%, var(--foreground)); }
+[data-record-dot] { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ef4444; transition: translate 200ms ease-out; }
+/* In the middle of the first line. */
+[data-record-main][data-two] [data-record-dot] { translate: 0 -8px; }
+[data-record-tool] { position: relative; display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; }
+[data-record-tool]::after { content: ""; position: absolute; inset: -4px 0; }
+[data-record-tool]:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--background) 18%, transparent); }
+[data-record-tool][aria-disabled="true"] { cursor: default; }
+[data-record-main] [data-record-tool]:not([data-record-stop]) svg { width: 16px; height: 16px; }
+@media (prefers-reduced-motion: no-preference) { [data-record-main] { transition: height 200ms ease-out; } }
+[data-record] button:is([data-record-main], [data-record-tool]):focus-visible { outline: 2px solid var(--focus-soft, rgb(37 99 235 / 45%)); outline-offset: 2px; }
+[data-record] button[data-record-tool]:focus-visible { outline-color: currentColor; outline-offset: -2px; }
+[data-record][role="dialog"] { margin: 0; outline: none; }
+[data-rail="true"] button[data-record-main] { gap: 0; padding: 0; }
+[data-rail="true"] button[data-record-main] > svg:not(.fill-current) { width: 18px; height: 18px; }
+[data-rail="true"] button[data-record-main] > [data-record-dot] { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; }
+/* The choice of a project on a phone. */
+[data-sheet][data-state="open"] { animation: sheet-in 240ms cubic-bezier(.22, .61, .36, 1); }
+[data-sheet][data-state="closed"] { animation: sheet-in 180ms ease-in reverse forwards; }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) { [data-sheet][data-state] { animation: none; } }
 /* A narrow window has no side menu, so the button stands in the header. */
 [data-record-icon] { display: none; place-items: center; width: 44px; height: 44px; margin-inline-end: -4px; padding: 0; border: 0; background: transparent; }
 [data-record-icon] > span { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--foreground); color: var(--background); }

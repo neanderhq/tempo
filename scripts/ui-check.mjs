@@ -349,8 +349,8 @@ try {
   await visit(m, '/reports', 'Reports');
   await button(recording, 'Record time').dblclick();
   await button(recording, 'Add project').click();
-  await pick(m, m.locator('#side-project'), /^Website rebuild/);
-  await button(m.getByRole('dialog', { name: 'Add project' }), 'Save').click();
+  await m.getByRole('listbox', { name: 'Project' }).getByRole('option', { name: /^Website rebuild/ }).click();
+  await m.getByRole('dialog', { name: 'Add project' }).waitFor({ state: 'detached' });
   await recording.getByText('Website rebuild').waitFor();
   await running.getByText('Website rebuild').waitFor();
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM timers WHERE company_id=$1 AND stopped_at IS NULL', [companyId])).rows[0].n, 1, 'a double press starts one timer');

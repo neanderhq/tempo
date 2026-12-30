@@ -62,8 +62,10 @@ export function SlideMark({ className }: { className: string }) {
   const ref = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     const mark = ref.current!, track = mark.parentElement!
+    let last: HTMLElement | undefined
+    const find = () => [...track.querySelectorAll<HTMLElement>("[aria-current]:not([aria-current=false]),[aria-selected=true],[aria-pressed=true],[data-active=true]")].find(e => e.offsetWidth)
     const place = () => {
-      const on = [...track.querySelectorAll<HTMLElement>("[aria-current]:not([aria-current=false]),[aria-selected=true],[aria-pressed=true],[data-active=true]")].find(e => e.offsetWidth)
+      const on = last = find()
       mark.hidden = !on
       if (!on) return
       const a = on.getBoundingClientRect(), b = track.getBoundingClientRect()
@@ -81,9 +83,14 @@ export function SlideMark({ className }: { className: string }) {
       void mark.offsetWidth
       mark.style.transition = ""
     }
-    const changes = new MutationObserver(place), size = new ResizeObserver(follow)
+    // Something above the item can grow as well, while the container keeps its size.
+    const watched = new WeakSet<Element>()
+    const watch = () => { for (const child of track.children) if (child !== mark && !watched.has(child)) { watched.add(child); size.observe(child) } }
+    // It glides only to another item. The same item is followed exactly.
+    const size = new ResizeObserver(follow), changes = new MutationObserver(() => { watch(); if (find() === last) follow(); else place() })
     changes.observe(track, { subtree: true, childList: true, attributeFilter: ["aria-current", "aria-selected", "aria-pressed", "data-active"] })
     size.observe(track)
+    watch()
     return () => { cancelAnimationFrame(frame); changes.disconnect(); size.disconnect(); delete track.dataset.slideReady }
   }, [])
   return <span ref={ref} hidden aria-hidden="true" data-slide-mark="" className={className} />

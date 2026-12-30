@@ -189,3 +189,25 @@ test('a backup brings running and saved time without a project back', async () =
   assert.equal((await dbTotals(report.restoredCompanyId, '2026-10-01', '2026-10-31')).seconds, 3600);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM timers WHERE company_id=$1 AND stopped_at IS NULL AND project_id IS NULL', [report.restoredCompanyId])).rows[0].n, 1);
 });
+
+test('somebody taken off the project while recording keeps the time, and cannot start new time there', async () => {
+  const companyId = await company(), who = await person(companyId, 'member'), target = await project(companyId, [who.id]), { id } = await record(who);
+  await expectStatus(await timer(who, { action: 'update', timerId: id, projectId: target.id }), 200);
+  await pool.query("UPDATE timers SET started_at=now() - interval '2 hours' WHERE id=$1", [id]);
+  await pool.query('DELETE FROM project_members WHERE project_id=$1 AND member_id=$2', [target.id, who.id]);
+  const saved = await stop(who, { timerId: id });
+  assert.equal(saved.offProject, true);
+  assert.ok(saved.entries.every((item) => item.projectId === target.id && item.billable));
+  assert.ok(saved.entries.reduce((sum, item) => sum + item.seconds, 0) >= 7200);
+  await expectStatus(await timer(who, { projectId: target.id, clientRequestId: randomUUID() }), 403);
+  const next = await record(who);
+  await expectStatus(await timer(who, { action: 'update', timerId: next.id, projectId: target.id }), 403);
+});
+
+test('the projects used last are only this person\'s own', async () => {
+  const projectsRoute = await import('../app/api/projects/route.ts');
+  const companyId = await company(), who = await person(companyId, 'member'), other = await person(companyId, 'member'), [a, b, c] = [await project(companyId, [who.id]), await project(companyId, [who.id]), await project(companyId, [who.id, other.id])];
+  await entry(who, a.id, '2026-10-05', 60); await entry(who, b.id, '2026-10-07', 60); await entry(other, c.id, '2026-10-08', 60);
+  await recorded(who, '2026-10-06T08:00:00Z', '2026-10-06T09:00:00Z');
+  assert.deepEqual(await expectStatus(await call(projectsRoute.GET, who, '/api/projects?lastUsed=true', { method: 'GET' }), 200), [b.id, a.id]);
+});
