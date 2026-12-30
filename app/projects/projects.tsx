@@ -14,7 +14,7 @@ import { RowMenu } from '@/components/ui/row-menu';
 import { SearchSelect } from '@/components/ui/search-select';
 import { Select } from '@/components/ui/select';
 import { Counted, ListTools, matches, NothingFound, Pager, usePages } from '../frame/list';
-import { ListSkeleton, LoadFailed, StaleNote } from '../frame/load-state';
+import { LoadFailed, PageLoader, StaleNote } from '../frame/load-state';
 import { say } from '../frame/toast';
 import { useViewer } from '../frame/viewer';
 import { useAddress, Window, WindowForm } from '../frame/window';
@@ -37,7 +37,7 @@ export function Projects() {
     setAsked(null);
     try { await sendJson('/api/projects', 'PATCH', { id: project.id, archived }); await changed(); say(archived ? `${project.name} is archived` : `${project.name} is open again`); } catch (failure) { say(errorMessage(failure, 'This did not work. Try again.'), { problem: true }); }
   };
-  const wait = (content: React.ReactNode) => loading ? error ? <LoadFailed what="Projects" error={error} retry={retry} /> : <ListSkeleton /> : <><StaleNote error={error} retry={retry} />{content}</>;
+  const wait = (content: React.ReactNode) => loading ? error ? <LoadFailed what="Projects" error={error} retry={retry} /> : <PageLoader /> : <><StaleNote error={error} retry={retry} />{content}</>;
   return <>
     <PageHeading title="Projects" description="What people can track time on, for which client, and who is on it.">
       <Button type="button" variant="secondary" onClick={() => setAdding('client')}>Add client</Button><Button type="button" onClick={() => setAdding('project')}><Plus aria-hidden="true" />Add project</Button></PageHeading>

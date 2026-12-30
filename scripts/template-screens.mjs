@@ -11,14 +11,38 @@ const galleryScreens = [
 
 export async function reviewTemplateScreens(page, origin, capture, { gallery = false } = {}) {
   if (capture) await mkdir(gallery ? capture : join(capture, 'screenshots'), { recursive: true });
+  // 'networkidle' can pass before a slow page has asked for its lists, so every request is counted here.
+  const running = new Set();
+  let last = Date.now();
+  page.on('request', request => { running.add(request); last = Date.now(); });
+  const done = request => { running.delete(request); last = Date.now(); };
+  page.on('requestfinished', done);
+  page.on('requestfailed', done);
+  const settled = async () => {
+    const limit = Date.now() + 30_000;
+    while (running.size || Date.now() - last < 750) {
+      assert.ok(Date.now() < limit, 'The page kept loading');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
   for (const [route, heading, filename] of galleryScreens) {
+    running.clear();
     await page.goto(new URL(route, origin).href);
     await page.getByRole('heading', { name: heading, exact: true }).waitFor();
     if (filename === 'cover') assert.equal(await page.title(), 'Timesheet · Neander Time Tracking');
     await page.locator('main :is(tbody tr, [data-setting-rows])').first().waitFor();
     await page.waitForLoadState('networkidle');
+    await settled();
     if (gallery) {
       await verifyGalleryContent(page, filename);
+      // A page that was drawn in steps can differ by one color level at round edges. One full redraw makes every take the same.
+      await page.evaluate(async () => {
+        const drawn = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        document.documentElement.style.visibility = 'hidden';
+        await drawn();
+        document.documentElement.style.visibility = '';
+        await drawn();
+      });
       await page.screenshot({ path: join(capture, filename + '.png'), animations: 'disabled', caret: 'hide' });
     } else if (capture) {
       const path = filename === 'cover' ? 'thumbnail.png' : join('screenshots', filename + '.png');

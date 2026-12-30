@@ -10,7 +10,7 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { tabMark } from '@/components/ui/page-tabs';
 import { RowMenu } from '@/components/ui/row-menu';
 import { Counted } from '../frame/list';
-import { ListSkeleton, LoadFailed, StaleNote } from '../frame/load-state';
+import { LoadFailed, PageLoader, StaleNote } from '../frame/load-state';
 import { PageLink } from '../frame/page-link';
 import { say } from '../frame/toast';
 import { useViewer } from '../frame/viewer';
@@ -92,7 +92,7 @@ export function Timesheet() {
           <span className="flex items-center justify-center gap-1">{date ? <>{weekdayShort(date)} {Number(date.slice(8))}{lock && date <= lock && <LockKeyhole aria-hidden="true" className="size-3" />}{date === today && <span title="Today" className="size-1.5 rounded-full bg-primary" />}</> : <><span className="min-[1101px]:hidden">Week</span><span className="max-[1101px]:hidden">Whole week</span></>}</span>
           <span className="text-xs font-normal tabular-nums">{!data ? '–' : date ? total(date) ? formatHours(total(date)) : '–' : formatHours(data.totals.totalSeconds)}</span></button>)}
       </div></div>
-      {!data ? sheet.error && !sheet.stale ? <LoadFailed what="This week" error={sheet.error} retry={sheet.reload} /> : <ListSkeleton label="Loading this week" rows={4} /> : <>
+      {!data ? sheet.error && !sheet.stale ? <LoadFailed what="This week" error={sheet.error} retry={sheet.reload} /> : <PageLoader label="Loading this week" /> : <>
         <StaleNote error={sheet.error} retry={sheet.reload} />
         {lock && dates.some((date) => date <= lock) && <p className="mb-3 flex items-center gap-1.5 text-muted-foreground"><LockKeyhole aria-hidden="true" className="size-4" />Days up to {dayName(lock)} are locked. Ask an admin if something in them has to change.</p>}
         <TableFrame label="Time entries" after={!rows.length && <Empty icon={Clock} title={shown ? `No time on ${shortDay(shown)}` : 'No time in this week yet'}>{fixed ? 'Nothing was tracked.' : 'Add time above, or start the timer when you begin.'}</Empty>}>

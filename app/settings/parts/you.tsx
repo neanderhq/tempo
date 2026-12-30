@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Confirm } from '@/components/ui/dialog';
 import { Badge, Notice } from '@/components/ui/display';
 import { SettingsSection } from '@/components/ui/settings';
-import { ListSkeleton, LoadFailed } from '../../frame/load-state';
+import { LoadFailed, PageLoader } from '../../frame/load-state';
 import { SavingChoice, SavingSwitch } from '../../frame/saving';
 import { ThemeChoice } from '../../frame/theme-choice';
 import { say } from '../../frame/toast';
@@ -86,7 +86,7 @@ export function Devices() {
   }
   const here = data?.currentSessionId, items = [...data?.items ?? []].sort((a, b) => Number(b.id === here) - Number(a.id === here) || b.createdAt.localeCompare(a.createdAt)), others = items.filter((item) => item.id !== here);
   return <SettingsSection title="Devices" description="Where you are signed in. Sign out a device you no longer use." action={others.length > 1 && <Button type="button" variant="secondary" onClick={() => setAsked('all')}>Sign out all others</Button>}>
-    {!data ? error ? <LoadFailed what="Your devices" error={error} retry={reload} /> : <ListSkeleton rows={2} /> : <div data-panel=""><ul className="divide-y divide-edge">{items.map((item) => {
+    {!data ? error ? <LoadFailed what="Your devices" error={error} retry={reload} /> : <PageLoader /> : <div data-panel=""><ul className="divide-y divide-edge">{items.map((item) => {
       const Icon = /iPhone|Android/.test(item.userAgent ?? '') ? Smartphone : Laptop, name = deviceName(item.userAgent);
       return <li key={item.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-6 py-4"><Icon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1"><p className="flex flex-wrap items-center gap-2 font-medium">{name}{item.id === here && <Badge tone="success">This device</Badge>}</p><p className="text-xs text-muted-foreground">Signed in {momentName(item.createdAt, zone)}</p></div>

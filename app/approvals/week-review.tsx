@@ -1,13 +1,13 @@
 'use client';
 import { useState } from 'react';
-import { PendingLabel, Shimmer } from '@/components/house/motion';
+import { PendingLabel } from '@/components/house/motion';
 import { InitialsAvatar } from '@/components/house/initials-avatar';
 import { Button } from '@/components/ui/button';
 import { WindowBody } from '@/components/ui/dialog';
 import { Badge, Notice } from '@/components/ui/display';
 import { Field } from '@/components/ui/field';
 import { Textarea } from '@/components/ui/input';
-import { LoadFailed, StaleNote } from '../frame/load-state';
+import { LoadFailed, PageLoader, StaleNote } from '../frame/load-state';
 import { say } from '../frame/toast';
 import { useViewer } from '../frame/viewer';
 import { ApiError, errorMessage, sendJson } from '../lib/client-api';
@@ -23,7 +23,7 @@ type Action = 'approve' | 'return' | 'reopen';
 export function WeekReview({ memberId, week, done }: { memberId: string; week: string; done: () => void }) {
   const { member, company } = useViewer(), zone = workingTimezone(member.timezone, company.timezone), { data, error, reload } = useData<Week>(weekUrl(week, memberId));
   const [writing, setWriting] = useState<'return' | 'reopen' | null>(null), [text, setText] = useState(''), [problem, setProblem] = useState(''), [busy, setBusy] = useState<Action | null>(null);
-  if (!data) return <WindowBody>{error ? <LoadFailed what="This week" error={error} retry={reload} /> : <div role="status" className="grid gap-4"><span className="sr-only">Loading this week</span><Shimmer className="h-14 rounded-lg" /><Shimmer className="h-40 rounded-lg" /></div>}</WindowBody>;
+  if (!data) return <WindowBody>{error ? <LoadFailed what="This week" error={error} retry={reload} /> : <PageLoader label="Loading this week" small />}</WindowBody>;
   const { state, version } = data.timesheet, own = memberId === member.id, name = own ? 'You' : personName(data.person), who = personName(data.person), [tone, label] = stateWords[state];
   const days = [...new Set(data.entries.map((entry) => entry.workDate))], decides = state === 'submitted' && (!own || data.ownApproval), reopens = state === 'approved' && member.role === 'admin';
   async function act(action: Action) {

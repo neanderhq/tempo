@@ -1,6 +1,8 @@
 'use client';
+import { createContext, useLayoutEffect, useRef } from 'react';
 import { CloudOff } from 'lucide-react';
-import { PageSkeleton, Shimmer } from '@/components/house/motion';
+import { LogoLoader } from '@/components/house/loader';
+import { ProductIcon } from '@/components/house/shell';
 import { Button } from '@/components/ui/button';
 import { Empty, Notice } from '@/components/ui/display';
 import { errorMessage } from '../lib/client-api';
@@ -14,8 +16,28 @@ export function StaleNote({ error, retry }: { error?: Error; retry: () => unknow
   if (!error) return null;
   return <Notice tone="warning" role="alert" className="mb-4">This may be out of date, the newest version could not be loaded. <button type="button" data-text-link="" onClick={() => void retry()}>Try again</button></Notice>;
 }
-const widths = ['w-2/5', 'w-3/5', 'w-1/2', 'w-2/3', 'w-2/5', 'w-1/2', 'w-3/5', 'w-2/3'];
-/** Grey lines in the shape of a list. */
-export function ListSkeleton({ label = 'Loading', rows = 6, tools = false }: { label?: string; rows?: number; tools?: boolean }) {
-  return <PageSkeleton label={label}>{tools && <Shimmer className="mb-4 h-9 w-80 max-w-full rounded-lg" />}<div data-panel="" className="divide-y divide-edge">{widths.slice(0, rows).map((width, key) => <div key={key} className="px-6 py-4"><Shimmer className={`h-5 rounded-md ${width}`} /></div>)}</div></PageSkeleton>;
+/** The product's logo as a round mark, for the loader. */
+export const loaderMark = <span className="grid size-full place-items-center bg-[var(--product-mark)] text-white [&>svg]:size-1/2"><ProductIcon /></span>;
+let left = -Infinity;
+/** The logo while a page or a record loads, in the middle of the content area where there is room. `small` is for a window. */
+export function PageLoader({ label = 'Loading', small = false }: { label?: string; small?: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const own = box.current!, main = own.closest<HTMLElement>('main');
+    // Every loader beats on the same clock, so one that takes over from another goes on instead of starting again.
+    for (const motion of own.getAnimations({ subtree: true })) if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+    if (performance.now() - left < 100) for (let part: HTMLElement | null = own; part && part !== main; part = part.parentElement) for (const motion of part.getAnimations()) motion.finish();
+    const place = () => {
+      let top = 0;
+      for (let part: HTMLElement | null = own; part && part !== main; part = part.offsetParent as HTMLElement | null) top += part.offsetTop - (part.offsetParent === main?.offsetParent ? main?.offsetTop ?? 0 : 0);
+      own.style.height = `${Math.max(144, window.innerHeight - (main?.offsetTop ?? 0) - 2 * top)}px`;
+    };
+    // What stands above it can still grow, such as filters that come a moment later.
+    const sizes = new ResizeObserver(place);
+    if (!small) { place(); window.addEventListener('resize', place); if (main) sizes.observe(main); }
+    return () => { left = performance.now(); sizes.disconnect(); window.removeEventListener('resize', place); };
+  }, [small]);
+  return <div ref={box} data-page-loader="" className={`grid place-items-center ${small ? 'min-h-48' : 'min-h-36'}`}><LogoLoader label={label} size={small ? 'small' : 'default'} mark={loaderMark} /></div>;
 }
+/** The page that is on its way and whether it takes a moment, for a frame that stays while only its part changes. */
+export const Coming = createContext<{ target: string | null; slow: boolean; go: (href: string) => void }>({ target: null, slow: false, go: () => {} });

@@ -1,9 +1,10 @@
 'use client';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Bell, CircleUserRound, Database, History, KeyRound, LockKeyhole, Mail, MonitorSmartphone, Settings2, SunMoon, Upload, Users, UsersRound, type LucideIcon } from 'lucide-react';
 import { PageHeading } from '@/components/house/app-shell';
 import { SlideMark } from '@/components/house/motion';
+import { Coming, PageLoader } from './load-state';
 import { PageLink } from './page-link';
 import { settingsMenu, type SettingsPart } from './settings-menu';
 import { useViewer } from './viewer';
@@ -11,8 +12,8 @@ import { useViewer } from './viewer';
 const icons: Record<SettingsPart, LucideIcon> = { profile: CircleUserRound, password: KeyRound, devices: MonitorSmartphone, notifications: Bell, appearance: SunMoon, general: Settings2, people: Users, teams: UsersRound, reminders: LockKeyhole, import: Upload, email: Mail, audit: History, backup: Database };
 
 /** The Settings title and menu. It stays in place while the parts beside it change. */
-export function SettingsFrame({ target, children }: { target?: string; children: ReactNode }) {
-  const { member } = useViewer(), path = usePathname(), current = target ?? path, menu = useRef<HTMLElement>(null);
+export function SettingsFrame({ children }: { children: ReactNode }) {
+  const { member } = useViewer(), path = usePathname(), { target, slow } = useContext(Coming), current = target?.startsWith('/settings') ? target : path, menu = useRef<HTMLElement>(null);
   // An old address: clients and projects stood in Settings before.
   const router = useRouter();
   useEffect(() => { if (window.location.hash === '#clients-projects') router.replace('/projects'); }, [router]);
@@ -43,7 +44,7 @@ export function SettingsFrame({ target, children }: { target?: string; children:
           </div>)}
         </div>
       </nav>
-      <div className="min-w-0 flex-1">{children}</div>
+      <div className="min-w-0 flex-1"><div className={slow ? 'hidden' : 'contents'}>{children}</div>{slow && <PageLoader />}</div>
     </div>
   </>;
 }

@@ -101,3 +101,8 @@ input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
 
 /* A short message at the end of the window. */
 [data-toast-place] { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+
+/* The loading logo's rings. The green is too dark for a dark page. */
+[data-heart] { --heart-color: var(--product-mark); }
+.dark [data-heart] { --heart-color: #d4d4d4; }
+@media (prefers-reduced-motion: reduce) { :is([data-app-loader], [data-page-loader]) { animation: ui-fade-in 1ms linear 140ms backwards; } }

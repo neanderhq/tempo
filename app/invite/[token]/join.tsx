@@ -2,6 +2,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { AuthFrame, AuthMessage, PasswordField } from '@/components/house/auth';
+import { AppLoader } from '@/components/house/motion';
+import { loaderMark } from '../../frame/load-state';
 import { useVisit } from '../../frame/viewer';
 import { apiRequest, ApiError, errorMessage, forgetCompany, openCompany, sendJson } from '../../lib/client-api';
 import { isValidPassword, passwordMin, passwordRequirement } from '../../lib/password-policy';
@@ -9,13 +11,13 @@ import { isValidPassword, passwordMin, passwordRequirement } from '../../lib/pas
 type Found = { email: string; company: string };
 export function Join({ token }: { token: string }) {
   const visit = useVisit(), signedInAs = visit.status === 'ready' ? visit.viewer.user.email : visit.status === 'no-company' ? visit.email : visit.status === 'choose' ? '' : null;
-  const [proof, setProof] = useState<string | null>(null), [found, setFound] = useState<Found | null>(null), [ended, setEnded] = useState(''), [account, setAccount] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [proof, setProof] = useState<string | null>(null), [found, setFound] = useState<Found | null>(null), [ended, setEnded] = useState(''), [account, setAccount] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false), [looking, setLooking] = useState(true);
   useEffect(() => {
     const handle = setTimeout(() => {
       const held = new URLSearchParams(window.location.hash.slice(1)).get('proof');
       setProof(held);
-      if (!held) return setEnded(signedInAs === null ? 'This invitation link is not complete. Open it again from the email.' : '');
-      sendJson<Found>('/api/invitations', 'POST', { action: 'look', token, proof: held }).then(setFound, (failure) => { if (failure instanceof ApiError && [400, 410].includes(failure.status)) setEnded(failure.message); else setError(errorMessage(failure, 'The invitation could not be read. Try again.')); });
+      if (!held) { setLooking(false); return setEnded(signedInAs === null ? 'This invitation link is not complete. Open it again from the email.' : ''); }
+      sendJson<Found>('/api/invitations', 'POST', { action: 'look', token, proof: held }).then(setFound, (failure) => { if (failure instanceof ApiError && [400, 410].includes(failure.status)) setEnded(failure.message); else setError(errorMessage(failure, 'The invitation could not be read. Try again.')); }).finally(() => setLooking(false));
     }, 0);
     return () => clearTimeout(handle);
   }, [token, signedInAs]);
@@ -43,6 +45,7 @@ export function Join({ token }: { token: string }) {
   }
   const other = async () => { await fetch('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); forgetCompany(); window.location.assign(`/login?next=${here()}`); };
 
+  if (looking) return <main><AppLoader label="Opening the invitation" mark={loaderMark} /></main>;
   if (ended) return <AuthFrame title="This invitation no longer works" description={ended} footer="An admin of your company can send you a new one."><a data-action="primary" href={signedInAs === null ? '/login' : '/'}>{signedInAs === null ? 'Go to sign in' : 'Open the app'}</a></AuthFrame>;
   const title = found ? `Join ${found.company}` : 'Join your team';
   if (signedInAs !== null) {

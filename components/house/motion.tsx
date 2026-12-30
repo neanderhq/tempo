@@ -3,15 +3,11 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { ChevronDown, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { LogoLoader } from "./loader"
 
 // Use the app's compact product mark, without the wordmark.
 export function AppLoader({ mark, label }: { mark: ReactNode; label: string }) {
-  return (
-    <div data-app-loader="" role="status" className="grid min-h-dvh place-items-center bg-background">
-      <span aria-hidden="true" data-brand-mark="" data-loader="spin" className="grid size-8 place-items-center">{mark}</span>
-      <span className="sr-only">{label}</span>
-    </div>
-  )
+  return <div data-app-loader="" className="grid min-h-dvh place-items-center bg-background"><LogoLoader mark={mark} label={label} /></div>
 }
 
 // Both labels contribute to layout so the action keeps the same width.
@@ -43,16 +39,6 @@ export function Disclosure({ title, children }: { title: string; children: React
       </div>
     </div>
   )
-}
-
-export function PageSkeleton({ label, children }: { label: string; children: ReactNode }) {
-  return <div role="status" data-page-loader="">
-    <span className="sr-only">{label}</span>
-    <div aria-hidden="true">{children}</div>
-  </div>
-}
-export function Shimmer({ className }: { className: string }) {
-  return <div aria-hidden="true" data-loader="shimmer" className={className} />
 }
 
 // Put PageEnter inside the persistent shell, around the content only. `page` names the

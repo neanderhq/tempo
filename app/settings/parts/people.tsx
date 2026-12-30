@@ -16,7 +16,7 @@ import { SearchSelect } from '@/components/ui/search-select';
 import { Select } from '@/components/ui/select';
 import { SettingsSection } from '@/components/ui/settings';
 import { Counted, ListTools, matches, NothingFound, Pager, usePages } from '../../frame/list';
-import { ListSkeleton, LoadFailed, StaleNote } from '../../frame/load-state';
+import { LoadFailed, PageLoader, StaleNote } from '../../frame/load-state';
 import { SavingChoice } from '../../frame/saving';
 import { say } from '../../frame/toast';
 import { useUpdateViewer, useViewer } from '../../frame/viewer';
@@ -55,8 +55,8 @@ export function People() {
   return <SettingsSection title="People" description={admin ? 'Everybody in the company, and what each of them may do.' : 'The people whose weeks you approve. An admin changes roles and managers.'}
     action={<Button type="button" onClick={() => setInviting(true)}><Plus aria-hidden="true" />Invite person</Button>}>
     <PageTabs label="People and invitations" oneRow={[50, 40]} initial={tab ?? undefined} tabs={[
-      { value: 'people', label: admin ? 'People' : 'Your people', content: !people.data ? people.error ? <LoadFailed what="People" error={people.error} retry={people.reload} /> : <ListSkeleton /> : <><StaleNote error={people.error} retry={people.reload} /><PeopleList people={people.data.items} teams={teams.data ?? []} admin={admin} invite={() => setInviting(true)} /></> },
-      { value: 'invitations', label: 'Invitations', count: open.length || undefined, content: !invitations.data ? invitations.error ? <LoadFailed what="Invitations" error={invitations.error} retry={invitations.reload} /> : <ListSkeleton /> : <Invitations items={newest} onLink={setLink} invite={() => setInviting(true)} /> },
+      { value: 'people', label: admin ? 'People' : 'Your people', content: !people.data ? people.error ? <LoadFailed what="People" error={people.error} retry={people.reload} /> : <PageLoader /> : <><StaleNote error={people.error} retry={people.reload} /><PeopleList people={people.data.items} teams={teams.data ?? []} admin={admin} invite={() => setInviting(true)} /></> },
+      { value: 'invitations', label: 'Invitations', count: open.length || undefined, content: !invitations.data ? invitations.error ? <LoadFailed what="Invitations" error={invitations.error} retry={invitations.reload} /> : <PageLoader /> : <Invitations items={newest} onLink={setLink} invite={() => setInviting(true)} /> },
     ]} />
     <Window open={inviting} onClose={() => setInviting(false)} title="Invite person" description="They get an email with a link that works once, for 7 days."><Invite people={people.data?.items ?? []} teams={teams.data ?? []} admin={admin} done={() => setInviting(false)} onLink={setLink} /></Window>
     <PrivateLink link={link} close={() => setLink(null)} />

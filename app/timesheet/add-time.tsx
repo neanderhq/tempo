@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { errorMessage, sendJson } from '../lib/client-api';
+import { apiRequest, errorMessage, sendJson } from '../lib/client-api';
 import { changed } from '../lib/data';
 import { formatHours, shortDay } from '../lib/display';
 import { parseDuration } from '../lib/time';
@@ -25,6 +25,13 @@ export function AddTime({ days, day, setDay, closed, running }: { days: DayChoic
   const change = (values: Partial<Draft>) => { kept = { ...draft, projectId, taskId, ...values }; setDraft(kept); setSaid(null); };
   const typed = Boolean(draft.time.trim() || draft.notes.trim());
   useEffect(() => { if (!typed) return; const ask = (event: BeforeUnloadEvent) => event.preventDefault(); window.addEventListener('beforeunload', ask); return () => window.removeEventListener('beforeunload', ask); }, [typed]);
+  /** Pressed before the projects are here: wait for them, somebody with a single project has nothing to choose. */
+  async function chosen(missing: string) {
+    if (projectId) return projectId;
+    const only = projects ? [] : await apiRequest<{ id: string }[]>('/api/projects');
+    if (only.length !== 1) throw new Error(missing);
+    return only[0].id;
+  }
   async function run(what: 'add' | 'start', action: () => Promise<string>) {
     if (busy) return;
     setBusy(what); setSaid(null);
@@ -36,17 +43,17 @@ export function AddTime({ days, day, setDay, closed, running }: { days: DayChoic
     event.preventDefault();
     void run('add', async () => {
       if (closed) throw new Error(closed);
-      if (!projectId) throw new Error('Choose a project first.');
+      const project = await chosen('Choose a project first.');
       if (!draft.time.trim()) throw new Error('Enter how long it took, for example 1:30, 1.5 or 45m.');
       if (!day) throw new Error('Choose a day first.');
       const seconds = parseDuration(draft.time);
-      await sendJson('/api/time-entries', 'POST', { projectId, taskId: taskId || null, workDate: day, duration: draft.time.trim(), notes: draft.notes.trim() });
+      await sendJson('/api/time-entries', 'POST', { projectId: project, taskId: taskId || null, workDate: day, duration: draft.time.trim(), notes: draft.notes.trim() });
       return `${formatHours(seconds)} added on ${shortDay(day)}`;
     });
   }
   const start = (confirmed = false) => void run('start', async () => {
-    if (!projectId) throw new Error('Choose a project before you start the timer.');
-    await sendJson('/api/timer', 'POST', { projectId, taskId: taskId || null, notes: draft.notes.trim(), clientRequestId: crypto.randomUUID(), ...(confirmed ? { confirmWithdrawSubmitted: true } : {}) });
+    const project = await chosen('Choose a project before you start the timer.');
+    await sendJson('/api/timer', 'POST', { projectId: project, taskId: taskId || null, notes: draft.notes.trim(), clientRequestId: crypto.randomUUID(), ...(confirmed ? { confirmWithdrawSubmitted: true } : {}) });
     return 'The timer is running';
   });
   return <form data-panel="" aria-label="Add time" aria-busy={Boolean(busy)} noValidate onSubmit={add} className="mb-6 grid gap-4 px-6 py-5 max-sm:px-4 sm:grid-cols-2 lg:grid-cols-6">

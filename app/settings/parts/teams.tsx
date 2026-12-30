@@ -11,7 +11,7 @@ import { RowMenu } from '@/components/ui/row-menu';
 import { SearchSelect } from '@/components/ui/search-select';
 import { SettingsSection } from '@/components/ui/settings';
 import { Counted } from '../../frame/list';
-import { ListSkeleton, LoadFailed } from '../../frame/load-state';
+import { LoadFailed, PageLoader } from '../../frame/load-state';
 import { say } from '../../frame/toast';
 import { Window, WindowForm } from '../../frame/window';
 import { errorMessage, sendJson } from '../../lib/client-api';
@@ -27,7 +27,7 @@ export function Teams() {
   async function remove(team: Team) { setAsked(null); try { await sendJson('/api/teams', 'DELETE', { id: team.id }); await changed(); say(`${team.name} is deleted`); } catch (failure) { say(errorMessage(failure, 'This did not work. Try again.'), { problem: true }); } }
   const add = <Button type="button" onClick={() => setEditing('new')}><Plus aria-hidden="true" />Add team</Button>;
   return <SettingsSection title="Teams" description="Groups of people, to filter approvals by. Put somebody in a team under People." action={add}>
-    {!teams.data ? teams.error ? <LoadFailed what="Teams" error={teams.error} retry={teams.reload} /> : <ListSkeleton rows={3} /> : <TableFrame label="Teams" after={!rows.length && <Empty icon={UsersRound} title="No teams yet">Teams are optional. They help once a company has more people than fit on one page.</Empty>}>
+    {!teams.data ? teams.error ? <LoadFailed what="Teams" error={teams.error} retry={teams.reload} /> : <PageLoader /> : <TableFrame label="Teams" after={!rows.length && <Empty icon={UsersRound} title="No teams yet">Teams are optional. They help once a company has more people than fit on one page.</Empty>}>
       <thead><tr><th><Counted count={rows.length}>Team</Counted></th><th>Lead</th><th className="text-end max-sm:hidden">People</th><th className="w-12"><span className="sr-only">Actions</span></th></tr></thead>
       <tbody>{rows.map((team) => <tr key={team.id}><td className="font-medium [overflow-wrap:anywhere]">{team.name}</td><td>{team.managerId && byId.has(team.managerId) ? <Person id={team.managerId} name={personName(byId.get(team.managerId))} /> : <span className="text-muted-foreground">Nobody</span>}</td>
         <td className="text-end tabular-nums max-sm:hidden">{size(team.id)}</td><td><RowMenu label={`Actions for ${team.name}`}><DropdownMenuItem onSelect={() => setEditing(team)}>Edit</DropdownMenuItem><DropdownMenuItem onSelect={() => setAsked(team)}>Delete</DropdownMenuItem></RowMenu></td></tr>)}</tbody></TableFrame>}

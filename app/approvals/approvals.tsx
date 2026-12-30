@@ -10,7 +10,7 @@ import { Empty, TableFrame } from '@/components/ui/display';
 import { PageTabs } from '@/components/ui/page-tabs';
 import { SearchSelect } from '@/components/ui/search-select';
 import { Counted, ListTools, NothingFound, Pager } from '../frame/list';
-import { ListSkeleton, LoadFailed, StaleNote } from '../frame/load-state';
+import { LoadFailed, PageLoader, StaleNote } from '../frame/load-state';
 import { useViewer } from '../frame/viewer';
 import { useAddress, Window } from '../frame/window';
 import { useData } from '../lib/data';
@@ -38,7 +38,7 @@ export function Approvals() {
   const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value)).toString(), url = (state: Bucket, page = 1) => `/api/review?state=${state}&page=${page}&pageSize=25${query ? `&${query}` : ''}`;
   const allowed = reviews(viewer), counts = useData<Queue>(allowed ? url('submitted') : null).data?.counts;
   if (!allowed) return <div data-panel=""><Empty icon={LockKeyhole} title="Approvals are for managers and admins">You do not check anybody’s weeks. Your own weeks are on the Timesheet page.</Empty></div>;
-  const list = (state: Bucket) => <WeekList key={query} state={state} url={(page) => url(state, page)} filters={filters} setFilters={setFilters} open={(item) => record.open(`${item.timesheet.memberId}_${item.timesheet.weekStartDate}`)} />;
+  const list = (state: Bucket) => <WeekList state={state} url={(page) => url(state, page)} filters={filters} setFilters={setFilters} open={(item) => record.open(`${item.timesheet.memberId}_${item.timesheet.weekStartDate}`)} />;
   return <>
     <PageHeading title="Approvals" description="Check the weeks people submit. Approve them, or send them back with a comment." />
     <PageTabs label="Weeks by status" oneRow={[0, 82]} initial={tab ?? undefined} tabs={([['submitted', 'Waiting'], ['changes_requested', 'Sent back'], ['approved', 'Approved'], ['missing', 'Missing']] as const).map(([value, label]) => ({ value, label, count: counts?.[value] ?? 0, content: list(value) }))} />
@@ -62,7 +62,7 @@ function WeekList({ state, url, filters, setFilters, open }: { state: Bucket; ur
       <DateField label="Weeks from" caption="From" value={filters.from} onChange={(from) => set({ from })} max={filters.to || undefined} today={today} weekStart={company.weekStart} clearable className="md:w-38" />
       <DateField label="Weeks to" caption="To" value={filters.to} onChange={(to) => set({ to })} min={filters.from || undefined} today={today} weekStart={company.weekStart} clearable className="md:w-38" />
     </ListTools>
-    {!shown ? error ? <LoadFailed what="This list" error={error} retry={reload} /> : <ListSkeleton /> : <div data-refreshing={stale || undefined}><StaleNote error={error} retry={reload} />
+    {!shown ? error ? <LoadFailed what="This list" error={error} retry={reload} /> : <PageLoader /> : <div data-refreshing={stale || undefined}><StaleNote error={error} retry={reload} />
       <TableFrame label="Weeks" after={!shown.items.length && (filtered ? <NothingFound what="weeks" clear={() => { setFilters(none); setPage(1); }} /> : <Empty icon={CircleCheck} title={empty[state][0]}>{empty[state][1]}</Empty>)}>
         <thead><tr><th><Counted count={shown.total}>Person</Counted></th><th className="max-sm:hidden">Week</th>{state !== 'missing' && <><th className="max-lg:hidden">{state === 'submitted' ? 'Submitted' : 'Decided'}</th><th className="text-end">Time</th><th className="text-end max-md:hidden">Billable</th></>}</tr></thead>
         <tbody>{shown.items.map((item) => { const name = personName(item.person), when = state === 'submitted' ? item.timesheet.submittedAt : item.timesheet.reviewedAt; return <tr key={`${item.timesheet.memberId}:${item.timesheet.weekStartDate}`} data-row="">

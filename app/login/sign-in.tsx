@@ -5,12 +5,9 @@ import { useVisit } from '../frame/viewer';
 import { TabTitle } from '../frame/tab-title';
 import { ApiError, apiRequest, errorMessage } from '../lib/client-api';
 import { passwordResetRequestPath } from '../lib/auth-paths';
+import { nextPage } from '../lib/next-page';
 
-// Only same-site paths are followed after sign-in, never another origin.
-function nextPath() {
-  const next = new URLSearchParams(window.location.search).get('next') ?? '/';
-  return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') ? next : '/';
-}
+const nextPath = () => nextPage(new URLSearchParams(window.location.search).get('next'));
 
 export function SignIn({ changed, forgot }: { changed: boolean; forgot: boolean }) {
   const visit = useVisit(), [mode, setMode] = useState<'sign-in' | 'reset'>(forgot ? 'reset' : 'sign-in'), [email, setEmail] = useState('');

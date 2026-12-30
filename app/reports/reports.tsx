@@ -11,7 +11,7 @@ import { Menu } from '@/components/ui/row-menu';
 import { Select } from '@/components/ui/select';
 import { download } from '../frame/download';
 import { ListTools, Pager } from '../frame/list';
-import { ListSkeleton, LoadFailed, StaleNote } from '../frame/load-state';
+import { LoadFailed, PageLoader, StaleNote } from '../frame/load-state';
 import { say } from '../frame/toast';
 import { useViewer } from '../frame/viewer';
 import { errorMessage } from '../lib/client-api';
@@ -44,7 +44,7 @@ export function Reports() {
       <DateField className="md:w-48" label="From" caption="From" value={range.from} max={range.to} today={today} weekStart={company.weekStart} onChange={(from) => { if (from) change(from, range.to); }} />
       <DateField className="md:w-48" label="To" caption="To" value={range.to} min={range.from} today={today} weekStart={company.weekStart} onChange={(to) => { if (to) change(range.from, to); }} />
     </ListTools>
-    {!data ? error ? <LoadFailed what="The report" error={error} retry={reload} /> : <ListSkeleton /> : <div data-refreshing={stale || undefined} aria-busy={stale}><StaleNote error={error} retry={reload} />
+    {!data ? error ? <LoadFailed what="The report" error={error} retry={reload} /> : <PageLoader /> : <div data-refreshing={stale || undefined} aria-busy={stale}><StaleNote error={error} retry={reload} />
       {!data.totals.seconds ? <div data-panel=""><Empty icon={ChartColumn} title="No time in this period">Nothing was tracked from {dayName(data.from)} to {dayName(data.to)}. Choose another period.</Empty></div> : <>
         <div data-panel="" className="mb-6 overflow-clip"><Numbers items={[{ name: 'Total', value: formatHours(data.totals.seconds), note: `${dayName(data.from)} to ${dayName(data.to)}` }, { name: 'Billable', value: formatHours(data.totals.billableSeconds), note: `${Math.round(data.totals.billableSeconds / data.totals.seconds * 100)}% of the total` }, member.role === 'member' ? { name: 'Clients', value: data.totalsByGroup.clients, note: 'with time' } : { name: 'People', value: data.totalsByGroup.people, note: 'with time' }, { name: 'Projects', value: data.totalsByGroup.projects, note: `for ${pluralCount(data.totalsByGroup.clients, 'client')}` }]} /></div>
         <div className="grid gap-6 xl:grid-cols-2">{member.role !== 'member' && <Part title="People" column="Person" rows={data.byPerson} all={data.totals.seconds} />}<Part title="Projects" column="Project" rows={data.byProject} all={data.totals.seconds} /><Part title="Clients" column="Client" rows={data.byClient} all={data.totals.seconds} /><Part title="Tasks" column="Task" rows={data.byTask} all={data.totals.seconds} /></div>

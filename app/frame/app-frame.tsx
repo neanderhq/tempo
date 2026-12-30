@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { DropdownMenu } from 'radix-ui';
@@ -14,6 +14,7 @@ import { companyStorageKey, forgetCompany, openCompany, workIn } from '../lib/cl
 import { changed, useData } from '../lib/data';
 import { reviews, roleLabel, type Viewer, type Visit } from '../lib/viewer-types';
 import { HeaderTimer } from '../timesheet/timer';
+import { Coming, PageLoader } from './load-state';
 import { PageLink } from './page-link';
 import { PageNotice } from './page-notice';
 import { settingsMenu } from './settings-menu';
@@ -91,6 +92,9 @@ function Shell({ viewer, children }: { viewer: Viewer; children: ReactNode }) {
     document.addEventListener('visibilitychange', seen);
     return () => document.removeEventListener('visibilitychange', seen);
   }, []);
+  // The next page takes a moment: the logo stands in for the old one. A fast page never shows it.
+  const [late, setLate] = useState<string | null>(null), slow = target !== null && late === target, within = path.startsWith('/settings') && Boolean(target?.startsWith('/settings'));
+  useEffect(() => { if (!target) return; const handle = setTimeout(() => setLate(target), 140); return () => { clearTimeout(handle); setLate(null); }; }, [target]);
   const waiting = useData<{ total: number }>(reviews(viewer) ? '/api/review?state=submitted&pageSize=1' : null).data?.total;
 
   const items: Destination[] = [{ href: '/', label: 'Timesheet', icon: Table2 },
@@ -106,19 +110,19 @@ function Shell({ viewer, children }: { viewer: Viewer; children: ReactNode }) {
     if (await leave()) return;
     setSigningOut(false); say('You are still signed in, the server could not be reached. Try again.', { problem: true });
   }
-  const go = (_: MouseEvent, href: string) => { const next = new URL(href, window.location.href).pathname; setTarget(next === path ? null : next); };
+  const go = (href: string) => { const next = new URL(href, window.location.href).pathname; setTarget(next === path ? null : next); };
   const menu = viewer.companies.length > 1 ? <DropdownMenu.Portal><DropdownMenu.Content data-motion="popup" data-side-menu="" align="start" sideOffset={6} collisionPadding={8} className={menuPanel}>
     <DropdownMenu.Label className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">Your companies</DropdownMenu.Label>
     {viewer.companies.map((company) => <DropdownMenu.Item key={company.id} className={`${menuRow} data-[highlighted]:bg-accent`} onSelect={() => { if (company.id !== viewer.company.id) openCompany(company.id); }}>
       <span className="min-w-0 flex-1 truncate">{company.name}</span>{company.id === viewer.company.id && <Check aria-label="Open now" />}</DropdownMenu.Item>)}
   </DropdownMenu.Content></DropdownMenu.Portal> : undefined;
 
-  return <AppShell link={PageLink} brand={{ name: productName, href: '/', mark: <ProductIcon /> }} workspace={{ name: viewer.company.name, logo: viewer.logo, menu }} groups={[{ caption: 'Workspace', items }]} manage={manage}
+  return <Coming value={{ target, slow, go }}><AppShell link={PageLink} brand={{ name: productName, href: '/', mark: <ProductIcon /> }} workspace={{ name: viewer.company.name, logo: viewer.logo, menu }} groups={[{ caption: 'Workspace', items }]} manage={manage}
     account={{ page: { href: '/settings/profile', label: 'Profile' }, id: viewer.member.id, name: viewer.user.name, role: roleLabel[viewer.member.role], email: viewer.user.email, signOut: () => void signOut(), signingOut }}
-    current={page?.href ?? ''} crumbs={crumbs} headerEnd={<HeaderTimer />} onNavigate={go}>
-    <PageEnter page={path.startsWith('/settings') ? '/settings' : path}>{children}</PageEnter>
+    current={page?.href ?? ''} crumbs={crumbs} headerEnd={<HeaderTimer />} onNavigate={(_, href) => go(href)}>
+    <PageEnter page={path.startsWith('/settings') ? '/settings' : path}><div className={slow && !within ? 'hidden' : 'contents'}>{children}</div></PageEnter>{slow && !within && <PageLoader />}
     <Toast />
-  </AppShell>;
+  </AppShell></Coming>;
 }
 
 export function NotFoundPage() {

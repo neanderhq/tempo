@@ -7,7 +7,7 @@ import { RowMenu } from '@/components/ui/row-menu';
 import { Select } from '@/components/ui/select';
 import { SettingsSection } from '@/components/ui/settings';
 import { Counted, ListTools, NothingFound, Pager } from '../../frame/list';
-import { ListSkeleton, LoadFailed, StaleNote } from '../../frame/load-state';
+import { LoadFailed, PageLoader, StaleNote } from '../../frame/load-state';
 import { say } from '../../frame/toast';
 import { useViewer } from '../../frame/viewer';
 import { errorMessage, sendJson } from '../../lib/client-api';
@@ -30,7 +30,7 @@ export function EmailDelivery() {
   async function again(item: Delivery) { try { await sendJson('/api/jobs', 'POST', { id: item.id, action: item.reissuable ? 'reissue' : 'retry' }); await changed(); say('The email is queued again'); } catch (failure) { say(errorMessage(failure, 'This did not work. Try again.'), { problem: true }); } }
   const choices = Object.entries(states).filter(([value]) => value !== 'reissued').map(([value, [, label]]) => ({ value, label }));
   return <SettingsSection title="Email delivery" description="Every email the app wanted to send, and what became of it.">
-    {!data ? error ? <LoadFailed what="Emails" error={error} retry={reload} /> : <ListSkeleton tools /> : <><StaleNote error={error} retry={reload} />
+    {!data ? error ? <LoadFailed what="Emails" error={error} retry={reload} /> : <PageLoader /> : <><StaleNote error={error} retry={reload} />
       {(data.total > 0 || status) && <ListTools><Select aria-label="Status" value={status} onValueChange={(next) => { setStatus(next); setPage(1); }} className="md:w-56" options={[{ value: '', label: 'All statuses' }, ...choices]} /></ListTools>}
       <div data-refreshing={stale || undefined}><TableFrame label="Emails" after={!data.items.length && (status ? <NothingFound what="emails" clear={() => setStatus('')} /> : <Empty icon={Mail} title="No emails yet">Invitations, reminders and password emails appear here.</Empty>)}>
         <thead><tr><th><Counted count={data.total}>Email</Counted></th><th className="max-md:hidden">Queued</th><th>Status</th><th className="w-12"><span className="sr-only">Actions</span></th></tr></thead>
