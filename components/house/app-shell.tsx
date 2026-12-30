@@ -219,8 +219,9 @@ export function AppShell(props: ShellProps) {
             <Dialog.Root open={open} onOpenChange={setOpen}>
               <Dialog.Trigger asChild><button type="button" data-side-icon="" data-ui="menu-button" aria-label="Open menu"><Menu aria-hidden="true" /></button></Dialog.Trigger>
               <Dialog.Portal>
-                <Dialog.Overlay data-side-overlay="" />
+                <Dialog.Overlay data-side-overlay="" onPointerDownCapture={event => { event.currentTarget.dataset.overMenu = String(!!document.querySelector('[data-side-drawer] [data-side-person][aria-expanded="true"]')) }} />
                 <Dialog.Content data-side-drawer="" data-ui="drawer" aria-describedby={undefined}
+                  onPointerDownOutside={event => { if (document.querySelector('[data-side-overlay][data-over-menu="true"]')) event.preventDefault() }}
                   onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}>
                   <Dialog.Title className="sr-only">Workspace menu</Dialog.Title>
                   <Sidebar {...props} drawer close={() => setOpen(false)} />
