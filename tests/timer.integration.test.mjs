@@ -4,7 +4,7 @@ import { test } from 'node:test';
 function startTimer(state, memberId, requestId) {
   const requestKey = `${memberId}:${requestId}`;
   if (state.requests.has(requestKey)) return state.requests.get(requestKey);
-  if (state.running.has(memberId)) throw new Error('A timer is already running for this member.');
+  if (state.running.has(memberId)) throw new Error('A timer is already running. Stop it first.');
   const timer = { id: `timer-${state.nextId++}`, memberId, requestId };
   state.running.set(memberId, timer);
   state.requests.set(requestKey, timer);

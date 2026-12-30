@@ -42,10 +42,24 @@ export function describeApiError(status: number, detail = '') {
   return reason || `Please check what you entered. ${kept}`;
 }
 
+// The company this page was opened for. Another tab can work in another one without mixing the two up.
+let working: string | null = null;
+export const workIn = (companyId: string) => { working = companyId; };
+/** Remembers the company for the next page and opens the first page in it. */
+export function openCompany(companyId: string, to = '/') {
+  try { localStorage.setItem(companyStorageKey, companyId); } catch { /* The cookie alone is enough. */ }
+  document.cookie = `${companyStorageKey}=${encodeURIComponent(companyId)}; path=/; max-age=31536000; samesite=lax`;
+  window.location.assign(to);
+}
+export function forgetCompany() {
+  try { localStorage.removeItem(companyStorageKey); } catch { /* Nothing was kept. */ }
+  document.cookie = `${companyStorageKey}=; path=/; max-age=0; samesite=lax`;
+}
+
 function headers(init?: RequestInit) {
   const result = new Headers(init?.headers);
   if (!result.has('content-type') && init?.body !== undefined) result.set('content-type', 'application/json');
-  const companyId = typeof localStorage === 'undefined' ? null : localStorage.getItem(companyStorageKey);
+  const companyId = working;
   if (companyId && !result.has('x-company-id')) result.set('x-company-id', companyId);
   return result;
 }

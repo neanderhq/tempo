@@ -67,6 +67,9 @@ export const companies = pgTable('companies', {
   reminderReviewHour: integer('reminder_review_hour').notNull().default(9),
   reminderReviewMinute: integer('reminder_review_minute').notNull().default(0),
   fallbackApproverId: uuid('fallback_approver_id'),
+  // Reminder emails for the whole company. Off means nobody gets them.
+  reminderSubmitEnabled: boolean('reminder_submit_enabled').notNull().default(true),
+  reminderReviewEnabled: boolean('reminder_review_enabled').notNull().default(true),
 }, (table): PgTableExtraConfigValue[] => [
   check('companies_week_start_check', sql`${table.weekStart} between 0 and 6`),
   check('companies_reminder_submit_weekday_check', sql`${table.reminderSubmitWeekday} between 0 and 6`),
@@ -77,6 +80,14 @@ export const companies = pgTable('companies', {
   check('companies_reminder_review_minute_check', sql`${table.reminderReviewMinute} between 0 and 59`),
   foreignKey({ name: 'companies_fallback_approver_company_fk', columns: [table.id, table.fallbackApproverId], foreignColumns: [members.companyId, members.id] }),
 ]);
+
+/** The company's logo, saved as a fresh small picture. Its address changes with it, because the address is its fingerprint. */
+export const companyLogos = pgTable('company_logos', {
+  companyId: uuid('company_id').primaryKey().references(() => companies.id),
+  image: text('image').notNull(),
+  sha256: text('sha256').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index('company_logos_sha256_index').on(table.sha256)]);
 
 export const members = pgTable('members', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -89,6 +100,10 @@ export const members = pgTable('members', {
   active: boolean('active').notNull().default(true),
   invitedAt: timestamp('invited_at', { withTimezone: true }),
   deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
+  // Which emails this person wants. An email somebody turned off is not sent.
+  notifyDue: boolean('notify_due').notNull().default(true),
+  notifyReturned: boolean('notify_returned').notNull().default(true),
+  notifyReview: boolean('notify_review').notNull().default(true),
 }, (table): PgTableExtraConfigValue[] => [
   unique('members_company_id_id_unique').on(table.companyId, table.id),
   unique('members_company_user_unique').on(table.companyId, table.userId),

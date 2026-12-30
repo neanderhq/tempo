@@ -276,7 +276,7 @@ test('company settings reject a timezone array without changing the stored timez
     method: 'PATCH',
     body: { timezone: ['UTC'] },
   });
-  assert.equal(await expectStatus(response, 400), 'Invalid timezone');
+  assert.equal(await expectStatus(response, 400), 'Choose a time zone from the list, for example Europe/Rome.');
   const { rows } = await pool.query('SELECT timezone FROM companies WHERE id=$1', [companyId]);
   assert.equal(rows[0].timezone, timezone);
 });

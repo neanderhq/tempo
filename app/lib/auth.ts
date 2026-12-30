@@ -227,4 +227,26 @@ async function resetPassword({ body }: { body: { token?: unknown; newPassword?: 
   return { status: true };
 }
 
+/** Somebody signed in chooses a new password. The one they use now must be right. Every other device is signed out, this one gets a fresh session. */
+export async function changePassword(body: { password?: unknown; newPassword?: unknown }, headers: Headers) {
+  const current = await getSession({ headers });
+  if (!current) throw new Response('Authentication required', { status: 401 });
+  if (typeof body.password !== 'string' || !body.password) throw new Response('Enter the password you use now.', { status: 400 });
+  const password = requirePassword(body.newPassword);
+  if (password === body.password) throw new Response('Choose a password that is different from the one you use now.', { status: 400 });
+  const { db } = getDatabase();
+  const [row] = await db.select().from(authUser).where(eq(authUser.id, current.user.id)).limit(1);
+  if (!row) throw new Response('Authentication required', { status: 401 });
+  const user = localUser(row), identity = { ...user, email: user.email.toLowerCase() };
+  if (body.password.length > passwordMax || !await authenticateIdentity(identity, body.password)) throw new Response('This is not the password you use now.', { status: 400 });
+  await managedAuth().updateUser(user.id, { password });
+  await managedAuth().revokeRefreshTokens(user.id);
+  const native = await authenticateIdentity(identity, password);
+  if (!native) throw new Response('Your new password is saved. Please sign in with it.', { status: 503 });
+  await db.delete(authSession).where(eq(authSession.userId, user.id));
+  const memberships = await db.select({ companyId: members.companyId, id: members.id }).from(members).where(and(eq(members.userId, user.id), eq(members.active, true)));
+  for (const member of memberships) await db.insert(auditEvents).values({ companyId: member.companyId, actorId: member.id, action: 'password_changed', subject: member.id, details: {} });
+  return issueSession(user, native.auth_time, headers);
+}
+
 export const auth = { api: { getSession, signUpEmail, signInEmail, resetPassword } };

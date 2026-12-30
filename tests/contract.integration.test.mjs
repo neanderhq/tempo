@@ -266,7 +266,9 @@ test('a member corrects a saved manual entry in place and the reviewer sees the 
   await expectStatus(await patch({ projectId: unassigned.id }, manager), 403);
   await expectStatus(await patch({ ...correction, taskId: originalTask }), 400);
   await expectStatus(await patch({ ...correction, taskId: archivedTask }), 409);
-  await expectStatus(await patch({ ...correction, id: captured[0].id }), 409);
+  // Time measured by the clock can go to another project too, but its day and length stay.
+  const reassigned = await expectStatus(await patch({ projectId: destination.id, id: captured[0].id, expectedVersion: captured[0].version }), 200);
+  assert.deepEqual([reassigned.projectId, reassigned.workDate, reassigned.seconds], [destination.id, '2026-10-13', 1800]);
   await expectStatus(await patch({ ...correction, expectedVersion: created.version + 1 }), 409);
   await pool.query('UPDATE projects SET archived_at=now() WHERE id=$1', [destination.id]);
   await expectStatus(await patch(correction), 409);
@@ -318,7 +320,7 @@ test('an approved week is frozen on every day, including empty days and timer st
   const week = '2026-10-05';
   const created = await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-05', seconds: 3600 }), 201);
   const approved = await approve(manager, await submit(worker, week));
-  const frozen = 'The approved week is frozen for all seven days.';
+  const frozen = 'This week is approved, so nothing in it can change. Ask an admin to open it again.';
 
   for (const workDate of ['2026-10-06', '2026-10-11']) assert.equal((await expectStatus(await addEntry(worker, { projectId: target.id, workDate, seconds: 600 }), 409)), frozen);
   await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-08', startedAt: '2026-10-08T09:00:00Z', endedAt: '2026-10-08T10:00:00Z' }), 409);
@@ -340,11 +342,11 @@ test('an approved week is frozen on every day, including empty days and timer st
 
   // The company cutoff locks every date on or before it, for manual entries and imports alike.
   await expectStatus(await call(companyRoute.PATCH, admin, '/api/company', { method: 'PATCH', body: { cutoffLockDate: '2026-10-20' } }), 200);
-  assert.equal((await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-20', seconds: 600 }), 409)).error, 'The company cutoff locks this date.');
+  assert.equal((await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-20', seconds: 600 }), 409)).error, 'This day is locked. Ask an admin if something in it has to change.');
   await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-10-21', seconds: 600 }), 201);
   const imported = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: false, idempotencyKey: randomUUID(), csv: `email,date,client,project,seconds,notes\n${worker.email},2026-10-19,Client,${target.name},1800,Locked` } }), 200);
   assert.equal(imported.applied, 0);
-  assert.deepEqual(imported.errors, [{ row: 2, error: 'The company cutoff locks this date.' }]);
+  assert.deepEqual(imported.errors, [{ row: 2, error: 'This day is locked. Ask an admin if something in it has to change.' }]);
   assert.equal(await count("SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND work_date='2026-10-19'", [companyId]), 0);
 });
 
@@ -354,7 +356,7 @@ test('the cutoff lock refuses edits, deletes, moves and timer stops on or before
   const manager = await person(companyId, 'manager');
   const worker = await person(companyId, 'member', { managerId: manager.id });
   const target = await project(companyId, [admin.id, worker.id]);
-  const locked = 'The company cutoff locks this date.';
+  const locked = 'This day is locked. Ask an admin if something in it has to change.';
   const early = await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-09-02', seconds: 1800, notes: 'early' }), 201);
   const late = await expectStatus(await addEntry(worker, { projectId: target.id, workDate: '2026-09-10', seconds: 1200, notes: 'late' }), 201);
   const setCutoff = (actor, cutoffLockDate) => call(companyRoute.PATCH, actor, '/api/company', { method: 'PATCH', body: { cutoffLockDate } });
@@ -515,7 +517,7 @@ test('an interval extending past the target member’s date window creates no ti
     startedAt: '2026-01-11T04:30:00Z',
     endedAt: '2026-01-11T05:30:00Z',
   }), 400);
-  assert.equal(error.error, 'Work date cannot be more than one day in the future.');
+  assert.equal(error.error, 'This day is still to come. Time can be added up to tomorrow.');
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1', [companyId]), 0);
 });
 
@@ -577,7 +579,7 @@ test('imports are idempotent per key and file, and a re-sent file cannot create 
   await expectStatus(await send(key, csv.replace('2400', '2500')), 409);
   const resent = await expectStatus(await send(randomUUID(), csv), 200);
   assert.equal(resent.applied, 0);
-  assert.deepEqual(resent.errors.map((error) => error.error), ['matching time entry already exists', 'matching time entry already exists']);
+  assert.deepEqual(resent.errors.map((error) => error.error), ['The same time is already there.', 'The same time is already there.']);
   const preview = await expectStatus(await send(randomUUID(), csv, true), 200);
   assert.equal(preview.errors.length, 2);
   assert.equal(await count('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1', [companyId]), 2);
@@ -629,11 +631,11 @@ test('CSV import rejects invalid headers and dimensions before saving a preview'
   const atLimit = [header, ...Array(1_000).fill(row)].join('\r\n');
 
   for (const [kind, csv, error] of [
-    ['people', 'email,Email\nmember@tempo.test,member@tempo.test', 'CSV header contains a duplicate column.'],
-    ['time', 'email,date,seconds,code,timezone\nmember@tempo.test,2026-07-06,120,P,UTC', 'CSV header contains an unexpected column.'],
+    ['people', 'email,Email\nmember@tempo.test,member@tempo.test', 'The first line names one column twice.'],
+    ['time', 'email,date,seconds,code,timezone\nmember@tempo.test,2026-07-06,120,P,UTC', 'The first line names a column the app does not know.'],
     ['people', 'role,timezone\nmember,UTC', 'CSV header must include email.'],
     ['time', 'date,seconds,code\n2026-07-06,120,P', 'CSV header must include email.'],
-    ['projects', `client,project\n${row}`, 'CSV row contains too many columns.'],
+    ['projects', `client,project\n${row}`, 'One line has more columns than the first line.'],
     ['projects', `${atLimit}\r\n${row}`, 'CSV must contain at most 1000 data rows.'],
   ]) {
     assert.ok(Buffer.byteLength(csv) < 128_000);
@@ -659,9 +661,9 @@ test('people import dry-run rejects addresses without a Tempo account before app
   const key = randomUUID();
   const csv = `email,role\n${missing},member`;
   const preview = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'people', dryRun: true, idempotencyKey: key, csv } }), 200);
-  assert.deepEqual(preview.errors, [{ row: 2, error: 'user account does not exist' }]);
+  assert.deepEqual(preview.errors, [{ row: 2, error: 'This person has no account yet. Invite them under People.' }]);
   const applied = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'people', dryRun: false, idempotencyKey: key, csv } }), 200);
-  assert.deepEqual(applied.errors, [{ row: 2, error: 'user account does not exist' }]);
+  assert.deepEqual(applied.errors, [{ row: 2, error: 'This person has no account yet. Invite them under People.' }]);
   assert.equal(await count('SELECT count(*)::int AS n FROM members WHERE company_id=$1', [companyId]), 1);
 });
 
@@ -677,10 +679,10 @@ test('project imports preserve task billability and time imports validate assign
   assert.equal(codeMatch.errors.length, 0);
   const other = await person(companyId, 'member'); const otherEmail = other.email;
   const validation = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: true, idempotencyKey: randomUUID(), csv: `email,date,code,seconds\n${otherEmail},2026-07-06,${code},120\n${worker.email},2099-01-01,${code},120` } }), 200);
-  assert.deepEqual(validation.errors.map((item) => item.error), ['The target member requires project membership.', 'Work date cannot be more than one day in the future.']);
+  assert.deepEqual(validation.errors.map((item) => item.error), ['This person is not on the project. Add them to it first.', 'This day is still to come. Time can be added up to tomorrow.']);
   await pool.query('UPDATE projects SET archived_at=now() WHERE id=$1', [projectRow.id]);
   const archived = await expectStatus(await call(importRoute.POST, admin, '/api/imports', { body: { kind: 'time', dryRun: true, idempotencyKey: randomUUID(), csv: `email,date,code,seconds\n${worker.email},2026-07-06,${code},120` } }), 200);
-  assert.equal(archived.errors[0].error, 'Archived projects cannot receive new time.');
+  assert.equal(archived.errors[0].error, 'This project is archived. Choose another one.');
 });
 
 test('company reminder weekdays and minute-precision times are saved and reminder scheduling uses them', async () => {
@@ -695,6 +697,9 @@ test('company reminder weekdays and minute-precision times are saved and reminde
 test('clients and projects can be restored after archiving while their existing time history remains', async () => {
   const companyId = await company(); const admin = await person(companyId, 'admin'); const worker = await person(companyId, 'member'); const target = await project(companyId, [worker.id]);
   await entry(worker, target.id, '2026-11-03', 900);
+  const refused = await expectStatus(await call(clientRoute.PATCH, admin, '/api/clients', { body: { id: target.clientId, archived: true } }), 409);
+  assert.match(refused.error, /still has an active project/);
+  await expectStatus(await call((await import('../app/api/projects/route.ts')).PATCH, admin, '/api/projects', { body: { id: target.id, archived: true } }), 200);
   await expectStatus(await call(clientRoute.PATCH, admin, '/api/clients', { body: { id: target.clientId, archived: true } }), 200);
   const clientRestored = await expectStatus(await call(clientRoute.PATCH, admin, '/api/clients', { body: { id: target.clientId, archived: false } }), 200);
   assert.equal(clientRestored.archivedAt, null);
@@ -1103,6 +1108,9 @@ test('every API route and method refuses another company: header switching is de
     'PATCH /api/tasks': [{ path: '/api/tasks', body: { id: bTask, name: 'Taken over' }, expect: [404] }],
     'GET /api/teams': [{ path: '/api/teams' }],
     'POST /api/teams': [{ path: '/api/teams', body: { name: `Alpha ${uuid()}`, managerId: bAdmin.id }, expect: [400, 404] }],
+    'DELETE /api/teams': [{ path: '/api/teams', body: { id: bTeam }, expect: [404] }],
+    // A logo is addressed by its fingerprint and carries no company data.
+    'GET /api/logo/[sha256]': [{ path: `/api/logo/${'0'.repeat(64)}`, params: { sha256: '0'.repeat(64) }, expect: [404] }],
     'PATCH /api/teams': [
       { path: '/api/teams', body: { id: bTeam, name: 'Taken over' }, expect: [404] },
       { path: '/api/teams', body: { id: aTeam, managerId: bAdmin.id }, expect: [400, 404] },
@@ -1136,7 +1144,7 @@ test('every API route and method refuses another company: header switching is de
     'DELETE /api/auth/[...all]': [{ path: '/api/auth/get-session', expect: anyHandled }],
   };
   // These routes do not select a company from the request, so a foreign x-company-id has nothing to switch.
-  const companyIndependent = new Set(['GET /api/health', 'POST /api/jobs/tick', 'GET /api/companies', 'POST /api/setup', 'GET /api/setup/status', 'GET /api/auth/[...all]', 'POST /api/auth/[...all]', 'PATCH /api/auth/[...all]', 'PUT /api/auth/[...all]', 'DELETE /api/auth/[...all]']);
+  const companyIndependent = new Set(['GET /api/health', 'GET /api/logo/[sha256]', 'POST /api/jobs/tick', 'GET /api/companies', 'POST /api/setup', 'GET /api/setup/status', 'GET /api/auth/[...all]', 'POST /api/auth/[...all]', 'PATCH /api/auth/[...all]', 'PUT /api/auth/[...all]', 'DELETE /api/auth/[...all]']);
 
   // Discover every route module and exported method so a new route without a case fails this test.
   const apiRoot = fileURLToPath(new URL('../app/api/', import.meta.url));
@@ -1150,7 +1158,7 @@ test('every API route and method refuses another company: header switching is de
   assert.ok(Object.keys(discovered).length >= 40);
 
   const send = async (label, handler, actor, method, request) => {
-    const response = await call(handler, actor, request.path, { method, headers: request.headers, body: request.body ?? (method === 'GET' || method === 'DELETE' ? undefined : {}) });
+    const response = await call(request.params ? (incoming) => handler(incoming, { params: Promise.resolve(request.params) }) : handler, actor, request.path, { method, headers: request.headers, body: request.body ?? (method === 'GET' || method === 'DELETE' ? undefined : {}) });
     const text = await exportText(response);
     // A record id the attacker already supplied is not a disclosure; everything else from B must stay out.
     const sent = request.path + JSON.stringify(request.body ?? {});
@@ -1439,7 +1447,7 @@ test('a refused timer stop can be retried with the same stopRequestId once the c
   const stop = () => call(timerRoute.POST, worker, '/api/timer', { body: { action: 'stop', stopRequestId, endedAt: '2026-09-16T10:30:00Z' } });
 
   // The approved week refuses the stop; the timer keeps running and nothing is remembered under the request id.
-  assert.equal(await expectStatus(await stop(), 409), 'The approved week is frozen for all seven days.');
+  assert.equal(await expectStatus(await stop(), 409), 'This week is approved, so nothing in it can change. Ask an admin to open it again.');
   const running = await expectStatus(await call(timerRoute.GET, worker, '/api/timer', { method: 'GET' }), 200);
   assert.deepEqual([running.id, running.stoppedAt, running.stopRequestId], [timer.id, null, null]);
 
@@ -1529,7 +1537,7 @@ test('date-only corrections cannot move timer or captured interval entries', asy
     const before = (await pool.query('SELECT * FROM time_entries WHERE id=$1', [id])).rows;
     for (const changes of [{ workDate: '2026-10-13' }, { workDate: '2026-10-13', notes: 'date move with notes', seconds: 60 }]) {
       const response = await expectStatus(await call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id, expectedVersion: 1, ...changes } }), 409);
-      assert.match(response.error, /Only manual duration entries/);
+      assert.match(response.error, /it stays on its day/);
       assert.deepEqual((await pool.query('SELECT * FROM time_entries WHERE id=$1', [id])).rows, before);
     }
   }

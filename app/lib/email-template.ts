@@ -28,7 +28,8 @@ function companyLabel(company: string) {
   return `${name.slice(0, end).trimEnd()}…`;
 }
 
-export function renderEmail(input: { kind: string; subject: string; text: string; link?: string | null; company?: string | null; templateVersion?: 2 }) {
+export function renderEmail(input: { kind: string; subject: string; text: string; link?: string | null; company?: string | null; logo?: string | null; templateVersion?: 2 | 3 }) {
+  if (input.templateVersion === 3) return familyEmail(input);
   const c = copy[input.kind] ?? { heading: input.subject, action: 'Open Neander Time Tracking' };
   const link = input.link && /^https?:\/\//.test(input.link) ? input.link : null;
   // Unversioned jobs may already have reached Resend under their existing key.
@@ -55,5 +56,29 @@ ${link ? `<tr><td style="padding:0 32px 28px${wrap}"><a href="${escapeHtml(link)
 <tr><td style="padding:16px 32px 24px;border-top:1px solid #e5e7eb;font-size:12px;line-height:1.5;color:#6b7280${wrap}">${escapeHtml(footer)}</td></tr>
 </table></td></tr></table></body></html>`;
   const text = [PRODUCT_NAME, '', c.heading, '', input.text, '', link ? `${c.action}: ${link}` : '', '', '--', footer].filter((line, index, all) => !(line === '' && all[index - 1] === '')).join('\n').trim();
+  return { html, text };
+}
+
+const button: Record<string, string> = { submission_due: 'Open this week', review_due: 'Open approvals' };
+/** The look of today: the company on top with its logo, one blue button, the product at the foot. */
+function familyEmail(input: { kind: string; subject: string; text: string; link?: string | null; company?: string | null; logo?: string | null }) {
+  const c = copy[input.kind] ?? { heading: input.subject, action: `Open ${PRODUCT_NAME}` }, company = companyLabel(input.company ?? '');
+  const heading = input.kind === 'invitation' ? `Join ${company || 'your team'} in ${PRODUCT_NAME}` : c.heading, action = button[input.kind] ?? c.action;
+  const link = input.link && /^https?:\/\//.test(input.link) ? input.link : null, logo = input.logo && /^https:\/\//.test(input.logo) ? input.logo : null;
+  const footer = `Sent by ${PRODUCT_NAME}${company ? ` on behalf of ${company}` : ''}. If you were not expecting this email, you can ignore it.`;
+  const wrap = 'overflow-wrap:anywhere;word-break:break-word', font = "font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(input.subject)}</title><style>a:focus{outline:2px solid #93b4f5;outline-offset:3px}</style></head>
+<body style="margin:0;padding:0;background:#f5f5f5;${font};color:#171717">
+<div data-preview aria-hidden="true" style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all">${escapeHtml(input.text)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f5f5;table-layout:fixed"><tr><td align="center" style="padding:32px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e5e5e5;border-radius:12px;table-layout:fixed">
+<tr><td style="padding:28px 32px 0;font-size:15px;line-height:24px;font-weight:600;${wrap}">${logo ? `<img src="${escapeHtml(logo)}" alt="" height="28" style="height:28px;width:auto;max-width:120px;margin-right:10px;vertical-align:middle;border:0">` : ''}<span style="vertical-align:middle">${escapeHtml(company || PRODUCT_NAME)}</span></td></tr>
+<tr><td style="padding:20px 32px 0;${wrap}"><h1 style="margin:0 0 10px;font-size:22px;line-height:30px;font-weight:600">${escapeHtml(heading)}</h1>
+<p style="margin:0 0 24px;font-size:15px;line-height:24px;color:#404040">${escapeHtml(input.text)}</p></td></tr>
+${link ? `<tr><td style="padding:0 32px 28px;${wrap}"><a href="${escapeHtml(link)}" style="display:inline-block;background:#1d4ed8;color:#ffffff;text-decoration:none;font-weight:500;font-size:14px;line-height:20px;padding:10px 16px;border-radius:8px">${escapeHtml(action)}</a>
+<p style="margin:18px 0 0;font-size:12px;line-height:18px;color:#666666">If the button does not work, copy this link into your browser:<br><span style="word-break:break-all;color:#404040">${escapeHtml(link)}</span></p></td></tr>` : ''}
+<tr><td style="padding:16px 32px 22px;border-top:1px solid #e5e5e5;font-size:12px;line-height:18px;color:#666666;${wrap}">${escapeHtml(footer)}</td></tr>
+</table></td></tr></table></body></html>`;
+  const text = [company || PRODUCT_NAME, '', heading, '', input.text, ...(link ? ['', `${action}: ${link}`] : []), '', '--', footer].join('\n');
   return { html, text };
 }

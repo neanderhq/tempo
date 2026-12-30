@@ -1,8 +1,6 @@
 import type { Metadata } from 'next';
-import SetupView from '../components/setup-view';
+import { titled } from '../lib/page-title';
+import { Setup } from './setup';
 
-export const metadata: Metadata = { title: 'Set up Neander Time Tracking', referrer: 'no-referrer' };
-
-export default function Page() {
-  return <SetupView />;
-}
+export const metadata: Metadata = { ...titled('Set up'), referrer: 'no-referrer' };
+export default function Page() { return <Setup />; }

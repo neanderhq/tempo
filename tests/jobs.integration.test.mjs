@@ -25,6 +25,8 @@ before(async () => {
 after(async () => { await mail.close(); });
 
 const monday = new Date('2026-11-30T09:00:00Z');
+// Weeks handed in on the Friday, not today: a late one gives the reviewer another day.
+const onTime = (id) => pool.query("UPDATE timesheets SET submitted_at='2026-11-27T16:00:00Z' WHERE id=$1", [id]);
 const options = { now: monday, limit: 1 };
 const run = (more) => runJobs({ ...options, ...more });
 async function queued(companyId, eventKey = `test:${randomUUID()}`, to = 'person@example.invalid') {
@@ -114,7 +116,7 @@ test('queueMail dedupes on event_key and stores the payload encrypted', async ()
   assert.equal(rows[0].status, 'pending');
   assert.ok(rows[0].payload.startsWith('v1.'));
   assert.ok(!rows[0].payload.includes('person@example.invalid'));
-  assert.equal(unseal(rows[0].payload).templateVersion, 2);
+  assert.equal(unseal(rows[0].payload).templateVersion, 3);
 });
 
 test('a revoked invitation and a reserved address never reach the managed API', async () => {
@@ -205,7 +207,7 @@ test('a scheduled reminder recovers a failure before SES acceptance through rece
   const member = await person(companyId, 'member');
   const recipient = 'reminder-member@example.invalid';
   await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [recipient, member.userId]);
-  const eventKey = `reminder:member:${member.id}:submission_due:2026-11-30`;
+  const eventKey = `reminder:member:${member.id}:submission_due:2026-11-23`;
   const now = new Date('2026-11-30T18:00:00Z');
   await run({ now, limit: 0 });
   const record = await job(eventKey);
@@ -238,9 +240,10 @@ for (const change of ['reassignment', 'deactivation', 'demotion']) {
     const recipient = `${randomUUID()}@example.invalid`;
     await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [recipient, reviewer.userId]);
     const sheets = [];
-    for (const week of ['2026-11-23', '2026-11-30']) {
+    for (const week of ['2026-11-16', '2026-11-23']) {
       const sheet = await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', { body: { action: 'submit', weekStartDate: week } }), 200);
       sheets.push(sheet);
+      await onTime(sheet.id);
     }
     const reviewJobs = async () => (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId])).rows;
     await run({ limit: 0 });
@@ -316,8 +319,9 @@ test('a reviewer deactivated after mail preparation receives no reminder submiss
   const member = await person(companyId, 'member', { managerId: reviewer.id });
   await pool.query('UPDATE "user" SET email=$1 WHERE id=$2', [`${randomUUID()}@example.invalid`, reviewer.userId]);
   const sheet = await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', {
-    body: { action: 'submit', weekStartDate: '2026-11-30' },
+    body: { action: 'submit', weekStartDate: '2026-11-23' },
   }), 200);
+  await onTime(sheet.id);
   await run({ limit: 0 });
   const { rows } = await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId]);
   const pending = rows.find(record => unseal(record.payload).timesheetId === sheet.id);
@@ -564,10 +568,10 @@ test('ordinary routes and scheduled jobs emit complete matching HTML and text fo
     }), 200);
     const reset = (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='password_reset'", [companyId])).rows[0];
     const work = await project(companyId, [member.id]);
-    const week = '2026-11-30';
+    const week = '2026-11-23';
     await entry(member, work.id, week, 1800);
-    await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', { body: { action: 'submit', weekStartDate: week } }), 200);
-    const now = new Date(week + 'T18:00:00Z');
+    await onTime((await expectStatus(await call(timesheetRoute.POST, member, '/api/timesheets', { body: { action: 'submit', weekStartDate: week } }), 200)).id);
+    const now = new Date('2026-11-30T18:00:00Z');
     await run({ now, limit: 0 });
     const submit = await job(`reminder:member:${admin.id}:submission_due:${week}`);
     const review = (await pool.query("SELECT * FROM delivery_jobs WHERE company_id=$1 AND kind='review_due'", [companyId])).rows[0];
@@ -575,8 +579,8 @@ test('ordinary routes and scheduled jobs emit complete matching HTML and text fo
     const casesByKind = [
       [invitation.record, invitation.invitation.email, unseal(invitation.record.payload).link.slice(origin.length)],
       [reset, memberEmail, '/api/auth/reset-password/'],
-      [submit, adminEmail, '/'],
-      [review, managerEmail, '/review'],
+      [submit, adminEmail, `/?week=${week}`],
+      [review, managerEmail, '/approvals'],
     ];
     captured[scenario] = {};
     for (const [record, to, path] of casesByKind) {
@@ -657,10 +661,10 @@ test('an unsupported company timezone leaves other reminders and pending deliver
   const now = new Date('2026-11-30T18:00:00Z');
   await run({ now });
   assert.equal((await job(pendingKey)).status, 'qa_blocked');
-  const invalidReminderKey = `reminder:member:${invalidMember.id}:submission_due:2026-11-30`;
+  const invalidReminderKey = `reminder:member:${invalidMember.id}:submission_due:2026-11-23`;
   assert.equal(await job(invalidReminderKey), undefined, 'the scheduler skips reminders for the invalid timezone');
 
-  const reminderKey = `reminder:member:${member.id}:submission_due:2026-11-30`;
+  const reminderKey = `reminder:member:${member.id}:submission_due:2026-11-23`;
   const reminder = await job(reminderKey);
   assert.ok(reminder);
   await dueNow(reminder.id);

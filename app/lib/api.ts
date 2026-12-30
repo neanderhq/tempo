@@ -108,7 +108,7 @@ export async function requireProjectAccess(db: Database | Tx, actor: Actor, proj
     eq(projectMembers.memberId, actor.memberId),
   )).limit(1);
   const [membership] = await (lock ? membershipQuery.for(lock) : membershipQuery);
-  if (!membership) throw new Response(write ? 'Project membership required' : 'Project not found', { status: write ? 403 : 404 });
+  if (!membership) throw new Response(write ? 'You are not on this project. Ask a manager to add you.' : 'Project not found', { status: write ? 403 : 404 });
   return project;
 }
 

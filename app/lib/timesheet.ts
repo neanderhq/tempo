@@ -86,11 +86,11 @@ export async function canApproveOwnWeek(db: Database | Tx, companyId: string, me
 
 export async function lockMutationWeeks(tx: Tx, companyId: string, memberId: string, dates: string[], weekStart: number, cutoffLockDate: string | null) {
   const unique = [...new Set(dates)].sort();
-  if (cutoffLockDate && unique.some((date) => date <= cutoffLockDate)) throw new Response('The company cutoff locks this date.', { status: 409 });
+  if (cutoffLockDate && unique.some((date) => date <= cutoffLockDate)) throw new Response('This day is locked. Ask an admin if something in it has to change.', { status: 409 });
   const locked = [];
   for (const start of [...new Set(unique.map((date) => weekStartForDate(date, weekStart)))].sort()) {
     const week = await lockTimesheet(tx, companyId, memberId, start);
-    if (week.state === 'approved') throw new Response('The approved week is frozen for all seven days.', { status: 409 });
+    if (week.state === 'approved') throw new Response('This week is approved, so nothing in it can change. Ask an admin to open it again.', { status: 409 });
     locked.push(week);
   }
   return locked;
@@ -116,6 +116,6 @@ export async function assertDailyTotals(tx: Tx, companyId: string, memberId: str
     const rows = await tx.select({ seconds: timeEntries.seconds }).from(timeEntries).where(and(eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, memberId), eq(timeEntries.workDate, date), isNull(timeEntries.deletedAt)));
     const existing = rows.reduce((sum, row) => sum + row.seconds, 0) - (replacing?.date === date ? replacing.seconds : 0);
     const added = additions.filter((item) => item.date === date).reduce((sum, item) => sum + item.seconds, 0);
-    if (existing + added > 86_400) throw new Response('A person cannot log more than 24 hours on one local day.', { status: 409 });
+    if (existing + added > 86_400) throw new Response('This day would then have more than 24 hours.', { status: 409 });
   }
 }

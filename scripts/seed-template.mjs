@@ -7,8 +7,9 @@ export const templateMarker = 'tempo-template-v1';
 export function templateFixture() {
   const monday = new Date();
   monday.setUTCHours(0, 0, 0, 0);
-  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7 - 7);
-  return createSeedFixture({ template: true, firstWeek: monday.toISOString().slice(0, 10) });
+  const today = monday.toISOString().slice(0, 10);
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7 - 28);
+  return createSeedFixture({ template: true, firstWeek: monday.toISOString().slice(0, 10), today });
 }
 export async function seedTemplate(client, password) {
   await client.query("SELECT pg_advisory_xact_lock(hashtext('tempo-template-v1'))");

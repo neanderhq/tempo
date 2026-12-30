@@ -1,5 +1,6 @@
 import { assertSameOrigin, jsonError, jsonOk, readJson, routeDatabaseError, runRoute } from '../../../lib/api';
-import { auth, hasResetToken, requestPasswordReset, signOut, signUpWithInvitation } from '../../../lib/auth';
+import { auth, changePassword, hasResetToken, requestPasswordReset, signOut, signUpWithInvitation } from '../../../lib/auth';
+import { mailConfigured } from '../../../lib/email';
 import { appOrigin } from '../../../lib/jobs';
 
 export const dynamic = 'force-dynamic';
@@ -39,9 +40,13 @@ export function POST(request: Request) {
         const result = await auth.api.signInEmail({ body, headers: request.headers });
         return Response.json(result.response, { headers: result.headers });
       }
+      case '/api/auth/change-password': {
+        const result = await changePassword({ password: body.password, newPassword: body.newPassword }, request.headers);
+        return Response.json({ status: true }, { headers: result.headers });
+      }
       case '/api/auth/request-password-reset':
         await requestPasswordReset(body.email);
-        return jsonOk({ message: 'If the address exists, a reset link is on its way.' });
+        return jsonOk({ message: 'If the address exists, a reset link is on its way.', emailReady: mailConfigured() });
       case '/api/auth/reset-password':
         return jsonOk(await auth.api.resetPassword({ body }));
       default:

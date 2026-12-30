@@ -1,6 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Database } from '../../db';
-import { companies, members, tasks, timeEntries, timers, timesheets } from '../../db/schema';
+import { clients, companies, members, projects, tasks, timeEntries, timers, timesheets } from '../../db/schema';
 import { splitByLocalDate, validateCapturedInterval } from '../../lib/time';
 import { audit, assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, weekStartForDate } from '../../lib/timesheet';
 import { workingTimezone } from '../../lib/validation';
@@ -11,8 +11,11 @@ type TimerBody = { action?: 'start' | 'stop' | 'discard'; projectId?: string; ta
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
-    const [timer] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
-    return jsonOk(timer ?? null);
+    const [row] = await db.select({ timer: timers, project: projects.name, client: clients.name, task: tasks.name }).from(timers)
+      .innerJoin(projects, and(eq(projects.companyId, actor.companyId), eq(projects.id, timers.projectId))).innerJoin(clients, and(eq(clients.companyId, actor.companyId), eq(clients.id, projects.clientId)))
+      .leftJoin(tasks, and(eq(tasks.companyId, actor.companyId), eq(tasks.id, timers.taskId)))
+      .where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
+    return jsonOk(row ? { ...row.timer, project: row.project, client: row.client, task: row.task } : null);
   });
 }
 
@@ -27,14 +30,14 @@ export async function POST(request: Request) {
     const [existingRequest] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), eq(timers.clientRequestId, body.clientRequestId))).limit(1);
     if (existingRequest) return jsonOk(existingRequest);
     const project = await requireProjectAccess(db, actor, body.projectId, true);
-    if (project.archivedAt) return jsonError('Archived projects cannot receive new time.', 409);
+    if (project.archivedAt) return jsonError('This project is archived. Choose another one.', 409);
     if (body.taskId) {
       const [task] = await db.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, body.taskId), eq(tasks.projectId, body.projectId))).limit(1);
-      if (!task) return jsonError('Task does not belong to the project.', 400);
-      if (task.archivedAt) return jsonError('Archived tasks cannot receive new time.', 409);
+      if (!task) return jsonError('This task belongs to another project. Choose the task again.', 400);
+      if (task.archivedAt) return jsonError('This task is archived. Choose another one, or no task.', 409);
     }
     const [running] = await db.select({ id: timers.id }).from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
-    if (running) return jsonError('A timer is already running for this member.', 409);
+    if (running) return jsonError('A timer is already running. Stop it first.', 409);
     const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId))).limit(1);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     const currentWeek = weekStartForDate(new Intl.DateTimeFormat('en-CA', { timeZone: workingTimezone(member?.timezone, company?.timezone), year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()), company?.weekStart ?? 0);
@@ -42,8 +45,8 @@ export async function POST(request: Request) {
       const started = await db.transaction(async (tx) => {
         await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, actor.companyId)).for('update');
         const [lockedWeek] = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, actor.companyId), eq(timesheets.memberId, actor.memberId), eq(timesheets.weekStartDate, currentWeek))).for('update');
-        if (lockedWeek?.state === 'approved') throw new Response('The approved week is frozen for all seven days.', { status: 409 });
-        if (lockedWeek?.state === 'submitted' && !body.confirmWithdrawSubmitted) throw Response.json({ error: 'This week is submitted for approval.', code: 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED', weekStarts: [currentWeek] }, { status: 409 });
+        if (lockedWeek?.state === 'approved') throw new Response('This week is approved, so nothing in it can change. Ask an admin to open it again.', { status: 409 });
+        if (lockedWeek?.state === 'submitted' && !body.confirmWithdrawSubmitted) throw Response.json({ error: 'This week is submitted.', code: 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED', weekStarts: [currentWeek] }, { status: 409 });
         const [timer] = await tx.insert(timers).values({ companyId: actor.companyId, memberId: actor.memberId, projectId: body.projectId!, taskId: body.taskId ?? null, notes: body.notes?.trim() ?? '', startedAt: new Date(), clientRequestId: body.clientRequestId! }).returning();
         return { timer };
       });
@@ -99,12 +102,11 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
     )).limit(1).for('share');
     if (!currentMembership) throw new Response('Active company membership required', { status: 403 });
     const project = await requireProjectAccess(tx, { ...actor, role: currentMembership.role }, running.projectId, true, 'share');
-    if (project.archivedAt) throw jsonError('Archived projects cannot receive new time.', 409);
+    // Archived after the timer started: the work was done, so its time is saved all the same.
     const [task] = running.taskId ? await tx.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, running.taskId), eq(tasks.projectId, running.projectId))).limit(1).for('share') : [];
-    if (running.taskId && !task) throw jsonError('Task does not belong to the project.', 400);
-    if (task?.archivedAt) throw jsonError('Archived tasks cannot receive new time.', 409);
+    if (running.taskId && !task) throw jsonError('This task belongs to another project. Choose the task again.', 400);
     const submittedWeeks = locked.filter((week) => week.state === 'submitted');
-    if (submittedWeeks.length && !body.confirmWithdrawSubmitted) throw Response.json({ error: 'This week is submitted for approval.', code: 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED', weekStarts: submittedWeeks.map((week) => week.weekStartDate) }, { status: 409 });
+    if (submittedWeeks.length && !body.confirmWithdrawSubmitted) throw Response.json({ error: 'This week is submitted.', code: 'SUBMITTED_WEEK_CONFIRMATION_REQUIRED', weekStarts: submittedWeeks.map((week) => week.weekStartDate) }, { status: 409 });
     await assertNoOverlap(tx, actor.companyId, actor.memberId, timer.startedAt, endedAt);
     await assertDailyTotals(tx, actor.companyId, actor.memberId, segments.map((segment) => ({ date: segment.workDate, seconds: segment.seconds })));
     const [stopped] = await tx.update(timers).set({ stoppedAt: endedAt, stopRequestId }).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id))).returning();

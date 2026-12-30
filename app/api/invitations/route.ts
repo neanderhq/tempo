@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, desc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { auth } from '../../lib/auth';
 import { getDatabase } from '../../db';
 import { mailConfigured } from '../../lib/email';
 import { audit, type Tx } from '../../lib/timesheet';
 import { appOrigin, canAdmitInvitation, queueMail } from '../../lib/jobs';
-import { authUser, authVerification, companyInvitations, deliveryJobs, members, teams } from '../../db/schema';
+import { authUser, authVerification, companies, companyInvitations, deliveryJobs, members, teams } from '../../db/schema';
 import { assertSameOrigin, jsonError, jsonOk, logRouteFailure, readJson, requireActor, requireRole, routeDatabaseError, runRoute, type Actor } from '../../lib/api';
 
 function hashToken(token: string) { return createHash('sha256').update(token).digest('hex'); }
@@ -77,7 +77,17 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return runRoute(async () => {
     assertSameOrigin(request);
-    const body = await readJson<{ action?: 'create' | 'accept' | 'replace' | 'link' | 'cancel'; invitationId?: string; token?: string; email?: string; role?: 'admin' | 'manager' | 'member'; managerId?: string | null; teamId?: string | null }>(request);
+    const body = await readJson<{ action?: 'create' | 'look' | 'accept' | 'replace' | 'link' | 'cancel'; invitationId?: string; token?: string; proof?: string; email?: string; role?: 'admin' | 'manager' | 'member'; managerId?: string | null; teamId?: string | null }>(request);
+    if (body.action === 'look') {
+      // Fills in the page behind the link: only for somebody who holds the whole link, never from the token alone.
+      const { token, proof } = body;
+      if (typeof token !== 'string' || typeof proof !== 'string') return jsonError('This invitation link is not complete. Open it again from the email.', 400);
+      const [found] = await getDatabase().db.select({ email: companyInvitations.email, company: companies.name }).from(companyInvitations)
+        .innerJoin(companies, eq(companies.id, companyInvitations.companyId))
+        .innerJoin(authVerification, and(eq(authVerification.id, sql`'tempo-invite:' || ${companyInvitations.id}`), eq(authVerification.identifier, 'tempo-invite:' + hashToken(proof))))
+        .where(and(eq(companyInvitations.tokenHash, hashToken(token)), eq(companyInvitations.status, 'pending'), gt(companyInvitations.expiresAt, new Date()))).limit(1);
+      return found ? jsonOk(found) : jsonError('This invitation was already used, cancelled or has expired. Ask the person who invited you for a new one.', 410);
+    }
     if (body.action === 'accept') {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session || !body.token) return jsonError('Sign in and invitation token are required.', 401);
@@ -87,8 +97,8 @@ export async function POST(request: Request) {
         const [invitation] = await tx.select().from(companyInvitations).where(and(
           eq(companyInvitations.tokenHash, invitationHash), eq(companyInvitations.status, 'pending'),
         )).for('update').limit(1);
-        if (!invitation || invitation.expiresAt < new Date()) return jsonError('Invitation is invalid or expired.', 410);
-        if (invitation.email.toLowerCase() !== session.user.email.toLowerCase()) return jsonError('This invitation was issued to a different email address.', 403);
+        if (!invitation || invitation.expiresAt < new Date()) return jsonError('This invitation was already used, cancelled or has expired. Ask the person who invited you for a new one.', 410);
+        if (invitation.email.toLowerCase() !== session.user.email.toLowerCase()) return jsonError('This invitation is for another email address than the one you are signed in with.', 403);
         const [member] = await tx.insert(members).values({
           companyId: invitation.companyId, userId: session.user.id, role: invitation.role,
           managerId: invitation.managerId, teamId: invitation.teamId, invitedAt: new Date(),

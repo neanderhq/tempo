@@ -190,6 +190,6 @@ test('withdrawing a submitted week is explicit, advances the revision, and recor
   const events = await get(audit.GET, await person(companyId, 'admin'), '/api/audit');
   const row = events.find((event) => event.action === 'withdraw' && event.subject === submitted.id);
   assert.equal(row.entityType, 'Timesheet');
-  assert.match(row.summary, /Withdrew week of 5 Oct, revision 2/);
+  assert.match(row.summary, /^Took back the week of Oct 5, 2026$/);
   assert.equal(row.actorName, 'member person');
 });

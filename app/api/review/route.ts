@@ -3,7 +3,7 @@ import { authUser, companies, members, projectMembers, projects, timeEntries, ti
 import { jsonError, jsonOk, pagination, requireActor, runRoute } from '../../lib/api';
 import { weekStartForDate } from '../../lib/timesheet';
 import { reviewedMembersPredicate } from '../../lib/visibility';
-import { reminderDueAt } from '../../lib/jobs';
+import { joinedOn, reminderDueAt } from '../../lib/jobs';
 import { ValidationError, workingTimezone } from '../../lib/validation';
 
 const buckets = ['missing', 'submitted', 'changes_requested', 'approved'] as const;
@@ -69,7 +69,8 @@ export async function GET(request: Request) {
     // Missing: an active person with no current submission (no timesheet or a draft) for a week whose due time has passed.
     const currentWeek = weekStartForDate(localToday(zone), company.weekStart);
     const lastWeek = toWeek && toWeek < currentWeek ? toWeek : currentWeek;
-    const firstWeek = fromWeek ?? lastWeek;
+    // Without a range: this week and the one before it, so nobody drops out of sight on Monday morning.
+    const firstWeek = fromWeek ?? addDays(lastWeek, -7);
     const weeks: string[] = [];
     for (let week = firstWeek; week <= lastWeek; week = addDays(week, 7)) {
       if (weeks.length === maxMissingWeeks) return jsonError(`Choose a date range of at most ${maxMissingWeeks} weeks.`);
@@ -81,7 +82,7 @@ export async function GET(request: Request) {
     const missingFrom = sql`from ${members} cross join unnest(${`{${weeks.join(',')}}`}::date[]) as due_week(week_start_date)
       left join ${timesheets} on ${timesheets.companyId} = ${members.companyId} and ${timesheets.memberId} = ${members.id} and ${timesheets.weekStartDate} = due_week.week_start_date
       left join ${authUser} on ${authUser.id} = ${members.userId}
-      where ${memberFilters} and ${members.active} and (${timesheets.id} is null or ${timesheets.state} = 'draft') ${onProject}`;
+      where ${memberFilters} and ${members.active} and due_week.week_start_date + 6 >= coalesce(${joinedOn(zone)}::date, due_week.week_start_date) and (${timesheets.id} is null or ${timesheets.state} = 'draft') ${onProject}`;
     const missingTotal = weeks.length ? Number((await db.execute<{ total: number }>(sql`select count(*)::int as total ${missingFrom}`)).rows[0].total) : 0;
 
     const counts: Record<Bucket, number> = { missing: missingTotal, submitted: 0, changes_requested: 0, approved: 0 };
@@ -94,7 +95,7 @@ export async function GET(request: Request) {
         select ${members.id} as member_id, ${members.userId} as user_id, ${members.role} as role, ${members.managerId} as manager_id, ${members.teamId} as team_id, ${members.timezone} as timezone,
           to_char(due_week.week_start_date, 'YYYY-MM-DD') as week_start_date, ${timesheets.id} as timesheet_id, ${authUser.name} as name, ${authUser.email} as email
         ${missingFrom}
-        order by due_week.week_start_date, ${members.id} limit ${pageSize} offset ${offset}`);
+        order by due_week.week_start_date desc, lower(coalesce(${authUser.name}, ${authUser.email})), ${members.id} limit ${pageSize} offset ${offset}`);
       items = rows.map((row) => ({
         timesheet: { id: row.timesheet_id, memberId: row.member_id, weekStartDate: row.week_start_date, state: 'missing' },
         member: { id: row.member_id, companyId: actor.companyId, userId: row.user_id, role: row.role, managerId: row.manager_id, teamId: row.team_id, timezone: row.timezone, active: true },

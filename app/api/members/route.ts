@@ -1,4 +1,4 @@
-import { and, asc, count, eq } from 'drizzle-orm';
+import { and, asc, count, eq, sql } from 'drizzle-orm';
 import { authUser, companies, members } from '../../db/schema';
 import { canManageMember, jsonError, jsonOk, pagination, readJson, requireActor, runRoute } from '../../lib/api';
 import { audit } from '../../lib/timesheet';
@@ -9,11 +9,11 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
-    const { page, pageSize, offset } = pagination(request, { pageSize: 50, maxPageSize: 100 });
+    const { page, pageSize, offset } = pagination(request, { pageSize: 50, maxPageSize: 1000 });
     const conditions = actor.role === 'admin' ? eq(members.companyId, actor.companyId) : actor.role === 'manager' ? and(eq(members.companyId, actor.companyId), eq(members.managerId, actor.memberId)) : and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId));
     const [{ total }] = await db.select({ total: count() }).from(members).where(conditions);
     // Name and email come from the sign-in account so screens can show people rather than ids.
-    const rows = await db.select({ member: members, name: authUser.name, email: authUser.email }).from(members).leftJoin(authUser, eq(authUser.id, members.userId)).where(conditions).orderBy(asc(members.id)).limit(pageSize).offset(offset);
+    const rows = await db.select({ member: members, name: authUser.name, email: authUser.email }).from(members).leftJoin(authUser, eq(authUser.id, members.userId)).where(conditions).orderBy(asc(sql`lower(coalesce(${authUser.name}, ${authUser.email}))`), asc(members.id)).limit(pageSize).offset(offset);
     return jsonOk({ items: rows.map(({ member, name, email }) => ({ ...member, name, email })), page, pageSize, total });
   });
 }
@@ -58,7 +58,7 @@ export async function PATCH(request: Request) {
       if (active !== undefined) { values.active = active; values.deactivatedAt = active ? null : new Date(); }
       if (target.role === 'admin' && target.active && (active === false || (role !== undefined && role !== 'admin'))) {
         const [{ adminCount }] = await tx.select({ adminCount: count() }).from(members).where(and(eq(members.companyId, actor.companyId), eq(members.role, 'admin'), eq(members.active, true)));
-        if (adminCount <= 1) return jsonError('The company must keep one active admin.', 409);
+        if (adminCount <= 1) return jsonError('The company needs at least one active admin. Make somebody else an admin first.', 409);
       }
       const [updated] = await tx.update(members).set(values).where(targetScope).returning();
       await audit(tx, actor.companyId, actor.memberId, 'member_updated', target.id, { changes: values });

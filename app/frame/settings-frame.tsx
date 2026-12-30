@@ -1,0 +1,49 @@
+'use client';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { Bell, Building, CircleUserRound, DatabaseBackup, History, KeyRound, LockKeyhole, Mail, MonitorSmartphone, Palette, Upload, Users, UsersRound, type LucideIcon } from 'lucide-react';
+import { PageHeading } from '@/components/house/app-shell';
+import { SlideMark } from '@/components/house/motion';
+import { PageLink } from './page-link';
+import { settingsMenu, type SettingsPart } from './settings-menu';
+import { useViewer } from './viewer';
+
+const icons: Record<SettingsPart, LucideIcon> = { profile: CircleUserRound, password: KeyRound, devices: MonitorSmartphone, notifications: Bell, appearance: Palette, general: Building, people: Users, teams: UsersRound, reminders: LockKeyhole, import: Upload, email: Mail, audit: History, backup: DatabaseBackup };
+
+/** The Settings title and menu. It stays in place while the parts beside it change. */
+export function SettingsFrame({ target, children }: { target?: string; children: ReactNode }) {
+  const { member } = useViewer(), path = usePathname(), current = target ?? path, menu = useRef<HTMLElement>(null);
+  // An old address: clients and projects stood in Settings before.
+  const router = useRouter();
+  useEffect(() => { if (window.location.hash === '#clients-projects') router.replace('/projects'); }, [router]);
+  // On a phone the menu is one line that scrolls: bring the open part into view.
+  useEffect(() => {
+    const nav = menu.current, track = nav?.firstElementChild;
+    if (!nav || !track) return;
+    const sizes = new ResizeObserver(() => {
+      const on = nav.querySelector<HTMLElement>('[aria-current=page]');
+      if (on && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = on.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
+    });
+    sizes.observe(nav); for (const group of track.children) sizes.observe(group);
+    return () => sizes.disconnect();
+  }, [current]);
+  return <>
+    <PageHeading title="Settings" description={member.role === 'member' ? 'Your account and how the app looks.' : 'Your account, and how this workspace runs.'} />
+    <div className="flex flex-col gap-6 md:flex-row md:gap-8">
+      <nav ref={menu} aria-label="Settings" data-stick="" data-settings-menu="" className="shrink-0 md:w-48">
+        <div data-slide-track="" className="relative flex gap-1 max-md:w-max max-md:px-4 md:flex-col">
+          <SlideMark className="rounded-lg bg-[var(--nav-active)]" />
+          {settingsMenu(member.role).map((group, index) => <div key={group.caption} role="group" aria-label={group.caption} className={`flex gap-1 md:flex-col ${index ? 'md:mt-4' : ''}`}>
+            <p aria-hidden="true" className="px-3 pb-1 text-xs font-medium text-muted-foreground max-md:hidden">{group.caption}</p>
+            {group.items.map((item) => {
+              const Icon = icons[item.part];
+              return <PageLink key={item.href} href={item.href} scroll={false} aria-current={current === item.href ? 'page' : undefined}
+                className="relative flex min-h-9 items-center gap-2.5 rounded-lg px-3 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:text-foreground max-md:min-h-11 md:not-aria-[current=page]:hover:bg-accent"><Icon aria-hidden="true" className="size-4 shrink-0" />{item.label}</PageLink>;
+            })}
+          </div>)}
+        </div>
+      </nav>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  </>;
+}
