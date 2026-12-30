@@ -32,7 +32,7 @@ after(async () => {
     await pool.query('UPDATE members SET manager_id=NULL, team_id=NULL WHERE company_id=$1', [companyId]);
     await pool.query('UPDATE teams SET manager_id=NULL WHERE company_id=$1', [companyId]);
     await pool.query("DELETE FROM verification WHERE id IN (SELECT 'tempo-invite:' || id FROM company_invitations WHERE company_id=$1)", [companyId]);
-    for (const table of ['backups', 'audit_events', 'delivery_attempts', 'delivery_jobs', 'company_invitations', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members', 'teams']) {
+    for (const table of ['company_logos', 'backups', 'audit_events', 'delivery_attempts', 'delivery_jobs', 'company_invitations', 'import_rows', 'import_batches', 'timesheet_revisions', 'timesheets', 'time_entries', 'timers', 'project_members', 'tasks', 'projects', 'clients', 'members', 'teams']) {
       await pool.query(`DELETE FROM ${table} WHERE company_id=$1`, [companyId]);
     }
     await pool.query('DELETE FROM companies WHERE id=$1', [companyId]);
@@ -60,7 +60,7 @@ export async function person(companyId, role, { managerId = null, timezone = nul
   trackUser(user.id);
   const cookie = `${fixtureCookie}${user.id}`;
   sessions.set(cookie, user);
-  const id = (await pool.query('INSERT INTO members (company_id, user_id, role, manager_id, timezone, team_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id', [companyId, user.id, role, managerId, timezone, teamId])).rows[0].id;
+  const id = (await pool.query('INSERT INTO members (company_id, user_id, role, manager_id, timezone, team_id, invited_at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [companyId, user.id, role, managerId, timezone, teamId, '2026-09-01T08:00:00Z'])).rows[0].id;
   return { id, userId: user.id, email: user.email, cookie, companyId };
 }
 

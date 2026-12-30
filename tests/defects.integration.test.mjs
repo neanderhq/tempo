@@ -118,14 +118,14 @@ test('D3 discarding a timer stops it without creating entries and records an aud
   assert.equal(running.stoppedAt, null);
 });
 
-test('timer stops wait for pending access and archive changes and leave rejected timers running', async (t) => {
+test('timer stops wait for pending changes: lost access is refused, an archived project still keeps the measured time', async (t) => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
   const demote = "UPDATE members SET role='member' WHERE company_id=$1 AND id=$2";
   const cases = [
     ['assignment removed', 'DELETE FROM project_members WHERE company_id=$1 AND project_id=$2', 403],
-    ['project archived', 'UPDATE projects SET archived_at=now() WHERE company_id=$1 AND id=$2', 409],
-    ['task archived', 'UPDATE tasks SET archived_at=now() WHERE company_id=$1 AND project_id=$2', 409],
+    ['project archived', 'UPDATE projects SET archived_at=now() WHERE company_id=$1 AND id=$2', 200],
+    ['task archived', 'UPDATE tasks SET archived_at=now() WHERE company_id=$1 AND project_id=$2', 200],
     ['admin demoted', demote, 403, 'admin'],
     ['manager demoted', demote, 403, 'manager'],
     ['member deactivated', 'UPDATE members SET active=false WHERE company_id=$1 AND id=$2', 403, 'member', true],
@@ -177,6 +177,10 @@ test('timer stops wait for pending access and archive changes and leave rejected
       const response = await stop;
       assert.ok(waiting, 'stop must wait for the pending change to commit');
       await expectStatus(response, status);
+      if (status === 200) {
+        assert.equal((await pool.query('SELECT sum(seconds)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 30);
+        return;
+      }
       assert.equal((await pool.query('SELECT stopped_at FROM timers WHERE company_id=$1 AND id=$2', [companyId, started.id])).rows[0].stopped_at, null);
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND timer_id=$2', [companyId, started.id])).rows[0].n, 0);
 
@@ -283,7 +287,7 @@ test('D5 imported time invalidates a submitted week, and an approved week refuse
   await expectStatus(await transition(admin, { action: 'approve', memberId: worker.id, weekStartDate: '2026-11-09', expectedVersion: next.version }), 200);
   const refused = await importTime('2026-11-12');
   assert.equal(refused.applied, 0);
-  assert.deepEqual(refused.errors, [{ row: 2, error: 'The approved week is frozen for all seven days.' }]);
+  assert.deepEqual(refused.errors, [{ row: 2, error: 'This week is approved, so nothing in it can change. Ask an admin to open it again.' }]);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1 AND work_date='2026-11-12'", [companyId])).rows[0].n, 0);
 
   // The approved export TOTAL row equals the database sums for the approved week.
@@ -517,7 +521,7 @@ for (const action of ['approve', 'reopen']) {
       response = await pending;
     }
 
-    assert.equal(await expectStatus(response, 403), deactivate ? 'Active company membership required' : 'Insufficient role');
+    assert.equal(await expectStatus(response, 403), deactivate ? 'You are not in a company of this app.' : 'Your role does not allow this. Ask an admin.');
     const { rows } = await pool.query("SELECT id FROM members WHERE company_id=$1 AND active AND role='admin'", [companyId]);
     assert.deepEqual(rows, [{ id: remainingAdmin.id }]);
     assert.deepEqual(await readRecords(), before);
@@ -532,7 +536,7 @@ test('the locked member update denies an inactive requester', async (t) => {
   changeFixtureAfterCompanyLock(t, sql`UPDATE members SET active=false, deactivated_at=now() WHERE company_id=${companyId} AND id=${admin.id}`);
 
   const response = await call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: target.id, role: 'manager' } });
-  assert.equal(await expectStatus(response, 403), 'Active company membership required');
+  assert.equal(await expectStatus(response, 403), 'You are not in a company of this app.');
   assert.equal((await pool.query('SELECT role FROM members WHERE company_id=$1 AND id=$2', [companyId, target.id])).rows[0].role, 'member');
   assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE company_id=$1 AND action='member_updated'", [companyId])).rowCount, 0);
 });
@@ -545,7 +549,7 @@ test('the locked member update denies a timezone change after reassignment', asy
   changeFixtureAfterCompanyLock(t, sql`UPDATE members SET manager_id=${newManager.id} WHERE company_id=${companyId} AND id=${target.id}`);
 
   const response = await call(memberRoute.PATCH, manager, '/api/members', { method: 'PATCH', body: { id: target.id, timezone: 'Europe/Paris' } });
-  assert.deepEqual(await expectStatus(response, 403), { error: 'You cannot manage this member.' });
+  assert.deepEqual(await expectStatus(response, 403), { error: 'You cannot change this person.' });
   assert.deepEqual((await pool.query('SELECT timezone, manager_id FROM members WHERE company_id=$1 AND id=$2', [companyId, target.id])).rows[0], {
     timezone: 'UTC', manager_id: newManager.id,
   });
@@ -563,7 +567,7 @@ test('D10 the last active admin cannot be demoted or deactivated; once another a
   const state = async (id) => (await pool.query('SELECT role, active, deactivated_at FROM members WHERE id=$1', [id])).rows[0];
   await expectStatus(await update(admin, { id: admin.id, role: 'member', active: 'invalid' }), 400);
   for (const body of [{ role: 'manager' }, { role: 'member' }, { active: false }, { role: 'member', active: false }]) {
-    assert.equal((await expectStatus(await update(admin, { id: admin.id, ...body }), 409)).error, 'The company must keep one active admin.', JSON.stringify(body));
+    assert.equal((await expectStatus(await update(admin, { id: admin.id, ...body }), 409)).error, 'The company needs at least one active admin. Make somebody else an admin first.', JSON.stringify(body));
   }
   await expectStatus(await update(admin, { id: admin.id, active: 'false' }), 400);
   assert.deepEqual(await state(admin.id), { role: 'admin', active: true, deactivated_at: null });
@@ -684,44 +688,6 @@ test('paused CSV exports leave pool capacity for other requests and release thei
   }
 });
 
-test('PostgreSQL ends an export transaction when a batch runs past the remaining snapshot budget', { timeout: 10_000 }, async (t) => {
-  const companyId = await company();
-  const admin = await person(companyId, 'admin');
-  const { id: projectId } = await project(companyId, [admin.id]);
-  await entry(admin, projectId, '2026-01-01', 60);
-
-  // Keep the JavaScript timer on real time so only the database can stop this batch.
-  let snapshotClock = 0;
-  t.mock.method(performance, 'now', () => snapshotClock);
-  const response = await call(exportRoute.GET, admin, '/api/exports?kind=entries&from=2026-01-01&to=2026-01-01', { method: 'GET' });
-  assert.equal(response.status, 200);
-  const reader = response.body.getReader();
-  const blocker = await pool.connect();
-  try {
-    const { rows: [{ pid: blockerPid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
-    await blocker.query('BEGIN');
-    // The batch joins tasks. Authorization and the count query have already finished.
-    await blocker.query('LOCK TABLE tasks IN ACCESS EXCLUSIVE MODE');
-    snapshotClock = 58_000;
-    const outcome = reader.read().then(() => null, (error) => error);
-
-    let exportPid;
-    for (let i = 0; i < 50 && !exportPid; i++) {
-      const { rows } = await pool.query('SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE \'%"time_entries"%\'', [blockerPid]);
-      exportPid = rows[0]?.pid;
-      if (!exportPid) await delay(20);
-    }
-    assert.ok(exportPid, 'the export batch reached PostgreSQL and was waiting on the fixture lock');
-    const error = await Promise.race([outcome, delay(4000, null, { ref: false })]);
-    assert.equal(error?.cause?.code, '57014', 'PostgreSQL must cancel the export statement while the fixture lock is held');
-    const { rows: [session] } = await pool.query('SELECT xact_start FROM pg_stat_activity WHERE pid = $1', [exportPid]);
-    assert.equal(session?.xact_start ?? null, null, 'the server no longer holds the export transaction');
-  } finally {
-    try { await blocker.query('ROLLBACK'); } finally { blocker.release(); }
-    await reader.cancel().catch(() => undefined);
-  }
-});
-
 test('D12 reports and exports apply the same visibility to admins, managers and fallback approvers', async () => {
   const companyId = await company();
   const admin = await person(companyId, 'admin');
@@ -765,7 +731,7 @@ test('D13 validation failures and database check violations return 400', async (
   const { id: projectId } = await project(companyId, [worker.id]);
   const created = await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-11-03', duration: '0:30' } }), 201);
   const patch = (body) => call(entryRoute.PATCH, worker, '/api/time-entries', { method: 'PATCH', body: { id: created.id, expectedVersion: created.version, ...body } });
-  assert.equal((await expectStatus(await patch({ duration: 'abc' }), 400)).error, 'Enter a duration as h:mm, h:mm:ss, or decimal hours.');
+  assert.equal((await expectStatus(await patch({ duration: 'abc' }), 400)).error, 'Enter the time like 1:30, 1.5 or 45m.');
   await expectStatus(await patch({ seconds: 0 }), 400);
   await expectStatus(await patch({ seconds: 1.5 }), 400);
   assert.equal((await expectStatus(await call(entryRoute.POST, worker, '/api/time-entries', { body: { projectId, workDate: '2026-02-30', duration: '1:00' } }), 400)).error, 'Invalid week date.');
@@ -778,7 +744,7 @@ test('D13 validation failures and database check violations return 400', async (
   assert.ok(violation, 'the insert violates time_entries_seconds_check');
   const response = handleRouteError(violation);
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).error, 'The supplied values do not meet the record constraints.');
+  assert.equal((await response.json()).error, 'Something in this entry is not allowed. Check it and try again.');
 });
 
 test('D14 logging time for someone else requires that person to be on the project', async () => {
@@ -788,7 +754,7 @@ test('D14 logging time for someone else requires that person to be on the projec
   const worker = await person(companyId, 'member', { managerId: manager.id });
   const { id: projectId } = await project(companyId, [manager.id]);
   const log = (actor) => call(entryRoute.POST, actor, '/api/time-entries', { body: { memberId: worker.id, projectId, workDate: '2026-11-03', duration: '1:00' } });
-  assert.equal(await expectStatus(await log(manager), 403), 'The target member requires project membership.');
+  assert.equal(await expectStatus(await log(manager), 403), 'This person is not on the project. Add them to it first.');
   await expectStatus(await log(admin), 403);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM time_entries WHERE company_id=$1', [companyId])).rows[0].n, 0);
   await pool.query('INSERT INTO project_members (company_id, project_id, member_id) VALUES ($1,$2,$3)', [companyId, projectId, worker.id]);

@@ -34,7 +34,7 @@ test('Neander migration runner creates the complete schema in an empty database'
     const fresh = new pg.Client({ connectionString: databaseUrl.toString() });
     await fresh.connect();
     try {
-      const expectedTables = Object.keys(JSON.parse(readFileSync('drizzle/meta/0010_snapshot.json', 'utf8')).tables)
+      const expectedTables = Object.keys(JSON.parse(readFileSync('drizzle/meta/0014_snapshot.json', 'utf8')).tables)
         .map((table) => table.slice('public.'.length)).sort();
       const actualTables = await fresh.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename");
       assert.deepEqual(actualTables.rows.map((row) => row.tablename), expectedTables);

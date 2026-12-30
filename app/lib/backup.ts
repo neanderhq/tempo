@@ -12,13 +12,15 @@ import { isValidTimezone } from './validation';
 // {table, count, sha256}; a restore always creates a new company with fresh ids and never touches the source.
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Row = Record<string, unknown>;
-type TableSpec = { table: string; refs?: Record<string, string>; later?: string[] };
+type TableSpec = { table: string; refs?: Record<string, string>; later?: string[]; added?: true };
 
 // Insert order. refs names every column that points at another row of the company (column -> table);
 // later columns close a cycle, so they are written after every row exists.
+// `added` marks a table that older backup files do not have; it is then restored as empty.
 // tests/backup.integration.test.mjs fails when a company table or foreign key is missing here.
 export const backupTables: TableSpec[] = [
   { table: 'companies', refs: { fallback_approver_id: 'members' }, later: ['fallback_approver_id'] },
+  { table: 'company_logos', added: true },
   { table: 'members', refs: { manager_id: 'members', team_id: 'teams' }, later: ['manager_id', 'team_id'] },
   { table: 'teams', refs: { manager_id: 'members' } },
   { table: 'clients' },
@@ -93,13 +95,14 @@ export function verifyBackup(input: unknown) {
   const file = input as Partial<BackupFile> | null;
   if (!file || typeof file !== 'object' || file.format !== 'tempo-backup' || file.version !== 1) throw new BackupRejected('This is not a Neander Time Tracking backup file (format tempo-backup, version 1).');
   if (!Array.isArray(file.manifest) || !file.tables || typeof file.tables !== 'object') throw new BackupRejected('Backup is missing its manifest or tables.');
-  const expected = backupTables.map((spec) => spec.table);
   const listed = file.manifest.map((entry) => entry?.table);
+  const older = backupTables.filter((spec) => spec.added && !listed.includes(spec.table) && file.tables?.[spec.table] === undefined).map((spec) => spec.table);
+  const expected = backupTables.map((spec) => spec.table).filter((table) => !older.includes(table));
   const missing = expected.filter((table) => !listed.includes(table) || !Array.isArray(file.tables?.[table]));
   const unknown = [...listed, ...Object.keys(file.tables)].filter((table) => !expected.includes(table as string));
   if (missing.length || unknown.length || listed.length !== expected.length) throw new BackupRejected(`Backup tables do not match this version of Neander Time Tracking (missing: ${missing.join(', ') || 'none'}; unexpected: ${[...new Set(unknown)].join(', ') || 'none'}).`);
 
-  const tables = file.tables as Record<string, Row[]>;
+  const tables = { ...file.tables, ...Object.fromEntries(older.map((table) => [table, []])) } as Record<string, Row[]>;
   const checks = file.manifest.map((entry) => {
     const rows = tables[entry.table];
     const actual = tableSha256(rows);
@@ -134,7 +137,7 @@ export function verifyBackup(input: unknown) {
       }
     }
   }
-  return { file: file as BackupFile, checks, manifestSha256: sha256(canonicalJson(file.manifest)) };
+  return { file: { ...file, tables } as BackupFile, checks, manifestSha256: sha256(canonicalJson(file.manifest)) };
 }
 
 function projectTotals(rows: Row[]) {
@@ -177,7 +180,10 @@ export async function restoreBackup(db: Database, actor: Actor, input: unknown) 
     if (table !== 'companies') copy.company_id = newCompanyId;
     for (const column of Object.keys(refs)) copy[column] = later.includes(column) || row[column] == null ? null : idMap.get(String(row[column]));
     if (table === 'companies') copy.name = `${String(row.name)} (restored ${restoredAt.slice(0, 10)})`;
+    // Files from before these switches existed: everything was on.
+    if (table === 'companies') for (const key of ['reminder_submit_enabled', 'reminder_review_enabled']) copy[key] = row[key] ?? true;
     if (table === 'members') {
+      for (const key of ['notify_due', 'notify_returned', 'notify_review']) copy[key] = row[key] ?? true;
       const restorer = row.user_id === actor.userId;
       copy.active = restorer;
       copy.role = restorer ? 'admin' : row.role;

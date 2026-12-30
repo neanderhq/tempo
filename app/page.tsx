@@ -1,9 +1,5 @@
-import type { Metadata } from 'next';
-import TimesheetView from './components/timesheet-view';
+import { titled } from './lib/page-title';
+import { Timesheet } from './timesheet/timesheet';
 
-// The root page shares the layout's segment, so the title template does not apply and the suffix is written out.
-export const metadata: Metadata = { title: { absolute: 'Timesheet · Neander Time Tracking' } };
-
-export default function Page() {
-  return <TimesheetView />;
-}
+export const metadata = titled('Timesheet');
+export default function Page() { return <Timesheet />; }

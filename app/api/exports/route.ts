@@ -27,7 +27,7 @@ export async function GET(request: Request) {
     const { pool } = getDatabase();
     // Reserve capacity for other routes before requesting a snapshot connection.
     const limit = Math.min(MAX_EXPORT_SNAPSHOTS, pool.options.max - 1);
-    if (activeExports >= limit) return jsonError('Too many CSV exports are in progress. Try again shortly.', 503);
+    if (activeExports >= limit) return jsonError('Other downloads are running. Try again in a moment.', 503);
     activeExports++;
     const client = await pool.connect().catch((error: unknown) => {
       activeExports--;

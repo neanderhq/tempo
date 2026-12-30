@@ -9,32 +9,29 @@ export type CapturedInterval = {
   endedAt: Date;
 };
 
+/** Reads what people type for a length of time: 1:30, 1.5, 1,5, 1.5h, 90m, 1h 30m, 1h30 or 45 min. */
 export function parseDuration(value: string): number {
-  const input = value.trim();
+  const input = value.trim().toLowerCase().replace(/\s+/g, ' ');
   const clock = /^(\d+):([0-5]\d)(?::([0-5]\d))?$/.exec(input);
+  const words = /^(?:(\d+) ?(?:h|hr|hrs|hour|hours) ?)?(?:(\d+) ?(?:m|min|mins|minute|minutes)?)?$/.exec(input);
   let seconds: bigint;
 
   if (clock) {
-    if (clock[1].length > 12) throw new ValidationError('Duration is too large.');
+    if (clock[1].length > 12) throw new ValidationError('Enter more than nothing and at most 24 hours.');
     seconds = BigInt(clock[1]) * 3600n + BigInt(clock[2]) * 60n + BigInt(clock[3] ?? '0');
+  } else if (words && /[a-z]/.test(input) && (words[1] ?? words[2] ?? '').length < 13 && (words[2] ?? '').length < 13) {
+    seconds = BigInt(words[1] ?? '0') * 3600n + BigInt(words[2] ?? '0') * 60n;
   } else {
-    const decimal = /^(\d+)(?:\.(\d+))?$/.exec(input);
-    if (!decimal) throw new ValidationError('Enter a duration as h:mm, h:mm:ss, or decimal hours.');
-    const fraction = decimal[2] ?? '';
-    if (fraction.length > 12 || decimal[1].length > 12) {
-      throw new ValidationError('Duration is too precise or too large.');
-    }
-    const denominator = 10n ** BigInt(fraction.length);
-    const numerator = (BigInt(decimal[1]) * denominator + BigInt(fraction || '0')) * 3600n;
-    if (numerator % denominator !== 0n) {
-      throw new ValidationError('Duration must resolve to whole seconds.');
-    }
+    const decimal = /^(\d+)(?:[.,](\d+))? ?(h|hr|hrs|hour|hours|m|min|mins|minute|minutes)?$/.exec(input);
+    if (!decimal) throw new ValidationError('Enter the time like 1:30, 1.5 or 45m.');
+    const fraction = decimal[2] ?? '', unit = decimal[3]?.startsWith('m') ? 60n : 3600n;
+    if (fraction.length > 12 || decimal[1].length > 12) throw new ValidationError('Enter a shorter number, for example 1.5.');
+    const denominator = 10n ** BigInt(fraction.length), numerator = (BigInt(decimal[1]) * denominator + BigInt(fraction || '0')) * unit;
+    if (numerator % denominator !== 0n) throw new ValidationError('Enter a shorter number, for example 1.33.');
     seconds = numerator / denominator;
   }
 
-  if (seconds < 1n || seconds > BigInt(MAX_SECONDS_PER_DAY)) {
-    throw new ValidationError('Duration must be between one second and 24 hours.');
-  }
+  if (seconds < 1n || seconds > BigInt(MAX_SECONDS_PER_DAY)) throw new ValidationError('Enter more than nothing and at most 24 hours.');
   return Number(seconds);
 }
 
@@ -88,7 +85,7 @@ export function splitByLocalDate(start: Date, end: Date, timeZone: string): Capt
   const startMs = start.getTime();
   const endMs = end.getTime();
   if (![startMs, endMs].every(Number.isFinite) || startMs >= endMs) throw new ValidationError('Intervals must have valid start and end times.');
-  if (endMs - startMs > MAX_SECONDS_PER_DAY * 1000) throw new ValidationError('A captured interval cannot exceed 24 hours.');
+  if (endMs - startMs > MAX_SECONDS_PER_DAY * 1000) throw new ValidationError('One entry can hold up to 24 hours.');
   try { new Intl.DateTimeFormat('en-US', { timeZone }).format(start); } catch { throw new ValidationError('Invalid IANA timezone.'); }
 
   const segments: CapturedInterval[] = [];
@@ -109,6 +106,6 @@ export function splitByLocalDate(start: Date, end: Date, timeZone: string): Capt
 export function validateCapturedInterval(start: Date, end: Date) {
   const elapsed = end.getTime() - start.getTime();
   if (!Number.isFinite(elapsed) || elapsed < 1000) throw new ValidationError('End time must be after start time.');
-  if (elapsed > MAX_SECONDS_PER_DAY * 1000) throw new ValidationError('A captured interval cannot exceed 24 hours.');
+  if (elapsed > MAX_SECONDS_PER_DAY * 1000) throw new ValidationError('One entry can hold up to 24 hours.');
   return Math.round(elapsed / 1000);
 }

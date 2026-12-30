@@ -75,8 +75,8 @@ test('an admin backup restores into a new company with every row and total, and 
 
   // Only admins can back up or restore.
   for (const actor of [manager, member]) {
-    assert.equal(await expectStatus(await create(actor, { origin }), 403), 'Insufficient role');
-    assert.equal(await expectStatus(await restore(actor, {}), 403), 'Insufficient role');
+    assert.equal(await expectStatus(await create(actor, { origin }), 403), 'Your role does not allow this. Ask an admin.');
+    assert.equal(await expectStatus(await restore(actor, {}), 403), 'Your role does not allow this. Ask an admin.');
   }
 
   await expectStatus(await call(backupRoute.GET, admin, '/api/backups', { method: 'GET' }), 405);
@@ -276,7 +276,7 @@ test('company settings reject a timezone array without changing the stored timez
     method: 'PATCH',
     body: { timezone: ['UTC'] },
   });
-  assert.equal(await expectStatus(response, 400), 'Invalid timezone');
+  assert.equal(await expectStatus(response, 400), 'Choose a time zone from the list, for example Europe/Rome.');
   const { rows } = await pool.query('SELECT timezone FROM companies WHERE id=$1', [companyId]);
   assert.equal(rows[0].timezone, timezone);
 });

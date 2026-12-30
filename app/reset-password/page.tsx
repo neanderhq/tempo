@@ -1,11 +1,9 @@
 import type { Metadata } from 'next';
-import ResetPasswordView from '../components/reset-password-view';
+import { titled } from '../lib/page-title';
+import { NewPassword } from './new-password';
 
-export const metadata: Metadata = { title: 'Choose a new password' };
-
+export const metadata: Metadata = { ...titled('Choose a new password'), referrer: 'no-referrer' };
 export default async function Page({ searchParams }: { searchParams: Promise<{ token?: string | string[]; error?: string | string[] }> }) {
   const params = await searchParams;
-  const token = typeof params.token === 'string' ? params.token : null;
-  const invalidLink = params.error === 'INVALID_TOKEN';
-  return <ResetPasswordView token={token} invalidLink={invalidLink} />;
+  return <NewPassword token={typeof params.token === 'string' && params.error !== 'INVALID_TOKEN' ? params.token : null} />;
 }

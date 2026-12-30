@@ -108,7 +108,7 @@ test('the verified first publisher can establish one administrator and sign back
     const conflict = await Promise.race([competitor, delay(10000, null, { ref: false })]);
     assert.ok(conflict, 'the competing claim returns while the winning password update is paused');
     assert.equal(conflict.status, 409);
-    assert.match((await conflict.json()).error, /setup is in progress/);
+    assert.match((await conflict.json()).error, /setup is already running/);
 
     assert.equal((await postSetup({action:'send-link',email})).status,200);
     const { oobCode: lateCode } = await findPublisherLink(email, process.env);

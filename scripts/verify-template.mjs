@@ -156,13 +156,12 @@ async function main() {
     browser = await chromium.launch();
     const { session } = await json(await member.get('/api/me'));
     const deepLink = `${origin}/reports?source=email&campaign=weekly%20summary`;
-    async function verifyDeepLink(email, signInLink, signInPassword = password) {
+    async function verifyDeepLink(email, signInPassword = password) {
       const page = await browser.newPage({ ignoreHTTPSErrors: true });
       try {
         await page.goto(deepLink);
-        await page.getByRole('link', { name: signInLink, exact: true }).click();
-        await page.getByLabel('Email').fill(email);
-        await page.getByLabel('Password').fill(signInPassword);
+        await page.getByLabel('Email address').fill(email);
+        await page.locator('input[autocomplete="current-password"]').fill(signInPassword);
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
         await page.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
         assert.equal(page.url(), deepLink, 'Member sign-in must return to the full workspace URL');
@@ -170,7 +169,7 @@ async function main() {
         await page.close();
       }
     }
-    await verifyDeepLink(session.user.email, 'Sign in');
+    await verifyDeepLink(session.user.email);
 
     // Add a configured workspace and enroll a member through the normal invitation API.
     const email = `${name}@tempo.test`;
@@ -203,7 +202,7 @@ async function main() {
       assert.equal(enrolled.companyId, companyId);
       assert.equal(enrolled.role, 'member');
       assert.equal((await json(await anonymous.get('/api/setup/status'))).setupOpen, false);
-      await verifyDeepLink(email, 'Open sign in', invitePassword);
+      await verifyDeepLink(email, invitePassword);
     } finally {
       await db.query("DELETE FROM verification WHERE id IN (SELECT 'tempo-invite:' || id FROM company_invitations WHERE company_id=$1)", [companyId]);
       await db.query('DELETE FROM company_invitations WHERE company_id=$1', [companyId]);

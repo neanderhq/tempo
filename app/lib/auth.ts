@@ -14,7 +14,7 @@ const sessionCookie = 'tempo.session_token';
 const resetAggregateLimit = 10;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const invalidCredentials = () => new Response('That email and password do not match an account.', { status: 401 });
-const invalidReset = () => new Response('This password reset link is invalid, expired, or already used.', { status: 400 });
+const invalidReset = () => new Response('This link was already used or no longer works. Ask for a new one.', { status: 400 });
 export const localUser = (user: typeof authUser.$inferSelect) => ({ id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified });
 type User = ReturnType<typeof localUser>;
 
@@ -81,7 +81,7 @@ export async function signUpWithInvitation(body: { name?: unknown; email?: unkno
   const email = accountAddress(body.email);
   const { token, proof } = body;
   const credential = /^[A-Za-z0-9_-]{43}$/;
-  const invalidInvitation = () => new Response('Use a current invitation sent to this email address.', { status: 403 });
+  const invalidInvitation = () => new Response('This invitation no longer works for this email address. Ask for a new one.', { status: 403 });
   if (!email || typeof token !== 'string' || !credential.test(token)
       || typeof proof !== 'string' || !credential.test(proof)) throw invalidInvitation();
   const proofIdentifier = 'tempo-invite:' + digest(proof);
@@ -221,10 +221,32 @@ async function resetPassword({ body }: { body: { token?: unknown; newPassword?: 
     else await enrollIdentity(user, password);
     await managedAuth().revokeRefreshTokens(user.id);
   } catch {
-    throw new Response('Neander Time Tracking could not confirm the password update. Request a new reset link.', { status: 503 });
+    throw new Response('It is not certain that your new password was saved. Ask for a new link.', { status: 503 });
   }
   await db.delete(authSession).where(eq(authSession.userId, user.id));
   return { status: true };
+}
+
+/** Somebody signed in chooses a new password. The one they use now must be right. Every other device is signed out, this one gets a fresh session. */
+export async function changePassword(body: { password?: unknown; newPassword?: unknown }, headers: Headers) {
+  const current = await getSession({ headers });
+  if (!current) throw new Response('Sign in first.', { status: 401 });
+  if (typeof body.password !== 'string' || !body.password) throw new Response('Enter the password you use now.', { status: 400 });
+  const password = requirePassword(body.newPassword);
+  if (password === body.password) throw new Response('Choose a password that is different from the one you use now.', { status: 400 });
+  const { db } = getDatabase();
+  const [row] = await db.select().from(authUser).where(eq(authUser.id, current.user.id)).limit(1);
+  if (!row) throw new Response('Sign in first.', { status: 401 });
+  const user = localUser(row), identity = { ...user, email: user.email.toLowerCase() };
+  if (body.password.length > passwordMax || !await authenticateIdentity(identity, body.password)) throw new Response('This is not the password you use now.', { status: 400 });
+  await managedAuth().updateUser(user.id, { password });
+  await managedAuth().revokeRefreshTokens(user.id);
+  const native = await authenticateIdentity(identity, password);
+  if (!native) throw new Response('Your new password is saved. Please sign in with it.', { status: 503 });
+  await db.delete(authSession).where(eq(authSession.userId, user.id));
+  const memberships = await db.select({ companyId: members.companyId, id: members.id }).from(members).where(and(eq(members.userId, user.id), eq(members.active, true)));
+  for (const member of memberships) await db.insert(auditEvents).values({ companyId: member.companyId, actorId: member.id, action: 'password_changed', subject: member.id, details: {} });
+  return issueSession(user, native.auth_time, headers);
 }
 
 export const auth = { api: { getSession, signUpEmail, signInEmail, resetPassword } };

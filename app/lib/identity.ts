@@ -7,7 +7,7 @@ function config() {
   const tenantId = process.env.NEANDER_AUTH_TENANT_ID;
   const apiKey = process.env.NEANDER_AUTH_API_KEY;
   const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
-  if (!projectId || !tenantId || !apiKey) throw new Response('Managed sign-in is unavailable.', { status: 503 });
+  if (!projectId || !tenantId || !apiKey) throw new Response('Signing in does not work at the moment. Try again in a few minutes.', { status: 503 });
   if (emulator && (!projectId.startsWith('demo-tempo-') || apiKey !== 'tempo-fixture-key'
       || !/^(127\.0\.0\.1|host\.docker\.internal):\d+$/.test(emulator))) {
     throw new Response('Invalid identity test configuration.', { status: 503 });
@@ -53,9 +53,9 @@ export async function authenticateIdentity(identity: Identity, password: string)
     const code = result.error?.message;
     if (['EMAIL_NOT_FOUND', 'INVALID_PASSWORD', 'INVALID_LOGIN_CREDENTIALS', 'USER_DISABLED'].includes(code)) return null;
     if (code === 'TOO_MANY_ATTEMPTS_TRY_LATER' || response.status === 429) {
-      throw new Response('Too many requests. Try again in a minute.', { status: 429 });
+      throw new Response('That was too often. Try again in a minute.', { status: 429 });
     }
-    throw new Response('Managed sign-in is unavailable.', { status: 503 });
+    throw new Response('Signing in does not work at the moment. Try again in a few minutes.', { status: 503 });
   }
   const token = await managedAuth().verifyIdToken(result.idToken, true);
   return token.uid === identity.id && token.email?.toLowerCase() === identity.email ? token : null;
@@ -78,6 +78,6 @@ export async function enrollIdentity(identity: Identity, password: string) {
   // The same enrollment may have committed remotely before its local transaction finished.
   const token = await authenticateIdentity(identity, password);
   if (token) return token;
-  if (uncertainImport) throw new Response('Managed sign-in is unavailable.', { status: 503 });
+  if (uncertainImport) throw new Response('Signing in does not work at the moment. Try again in a few minutes.', { status: 503 });
   throw new Response('That email already has an account. Sign in to continue.', { status: 409 });
 }

@@ -75,13 +75,22 @@ export async function reviewerFor(db: Database | Tx, companyId: string, memberId
   return admin ?? null;
 }
 
+/** Only for an admin whom nobody else can review: no other active admin, and no manager or stand-in who may approve. */
+export async function canApproveOwnWeek(db: Database | Tx, companyId: string, memberId: string) {
+  const admins = await db.select({ id: members.id }).from(members).where(and(eq(members.companyId, companyId), eq(members.role, 'admin'), eq(members.active, true))).limit(2);
+  if (admins.length !== 1 || admins[0].id !== memberId) return false;
+  const reviewer = await reviewerFor(db, companyId, memberId);
+  // A stand-in who is a plain member cannot approve anything, so that person does not count as a reviewer.
+  return !reviewer || reviewer.id === memberId || reviewer.role === 'member';
+}
+
 export async function lockMutationWeeks(tx: Tx, companyId: string, memberId: string, dates: string[], weekStart: number, cutoffLockDate: string | null) {
   const unique = [...new Set(dates)].sort();
-  if (cutoffLockDate && unique.some((date) => date <= cutoffLockDate)) throw new Response('The company cutoff locks this date.', { status: 409 });
+  if (cutoffLockDate && unique.some((date) => date <= cutoffLockDate)) throw new Response('This day is locked. Ask an admin if something in it has to change.', { status: 409 });
   const locked = [];
   for (const start of [...new Set(unique.map((date) => weekStartForDate(date, weekStart)))].sort()) {
     const week = await lockTimesheet(tx, companyId, memberId, start);
-    if (week.state === 'approved') throw new Response('The approved week is frozen for all seven days.', { status: 409 });
+    if (week.state === 'approved') throw new Response('This week is approved, so nothing in it can change. Ask an admin to open it again.', { status: 409 });
     locked.push(week);
   }
   return locked;
@@ -99,7 +108,7 @@ export async function invalidateSubmitted(tx: Tx, actorId: string, locked: Array
 // Call inside the mutation transaction after lockMutationWeeks so concurrent writers for the same person serialize.
 export async function assertNoOverlap(tx: Tx, companyId: string, memberId: string, start: Date, end: Date, ignoreId?: string) {
   const [overlap] = await tx.select({ id: timeEntries.id }).from(timeEntries).where(and(eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, memberId), isNull(timeEntries.deletedAt), lt(timeEntries.startedAt, end), gt(timeEntries.endedAt, start), ignoreId ? ne(timeEntries.id, ignoreId) : undefined)).limit(1);
-  if (overlap) throw new Response('The interval overlaps an existing time entry.', { status: 409 });
+  if (overlap) throw new Response('You already have timed work in these hours. Choose other times, or change that entry first.', { status: 409 });
 }
 
 export async function assertDailyTotals(tx: Tx, companyId: string, memberId: string, additions: Array<{ date: string; seconds: number }>, replacing?: { id: string; date: string; seconds: number }) {
@@ -107,6 +116,6 @@ export async function assertDailyTotals(tx: Tx, companyId: string, memberId: str
     const rows = await tx.select({ seconds: timeEntries.seconds }).from(timeEntries).where(and(eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, memberId), eq(timeEntries.workDate, date), isNull(timeEntries.deletedAt)));
     const existing = rows.reduce((sum, row) => sum + row.seconds, 0) - (replacing?.date === date ? replacing.seconds : 0);
     const added = additions.filter((item) => item.date === date).reduce((sum, item) => sum + item.seconds, 0);
-    if (existing + added > 86_400) throw new Response('A person cannot log more than 24 hours on one local day.', { status: 409 });
+    if (existing + added > 86_400) throw new Response('This day would then have more than 24 hours.', { status: 409 });
   }
 }

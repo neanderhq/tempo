@@ -5,11 +5,11 @@ import { managedAuth, managedAuthConfiguration, authenticateIdentity } from './i
 // The platform mounts the adapters when the server starts.
 const requireRuntime = createRequire('/run/secrets/package.json');
 const publisherPath = '/cloud/auth/first-publisher';
-const unavailable = () => new Response('The verified Neander publisher is temporarily unavailable.', { status: 503 });
+const unavailable = () => new Response('Neander could not confirm who published the app. Try again in a moment.', { status: 503 });
 
 async function previewOwnerEmail() {
   const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
-  if (!helper) throw new Response('Publish or open a managed Preview in Neander before setting up Neander Time Tracking.', { status: 503 });
+  if (!helper) throw new Response('Publish the app in Neander first, or open its preview there.', { status: 503 });
   if (!isAbsolute(helper)) throw unavailable();
   let owner: unknown;
   try {
@@ -18,7 +18,7 @@ async function previewOwnerEmail() {
   } catch {
     throw unavailable();
   }
-  if (owner === null) throw new Response('Only the verified project owner can set up Neander Time Tracking in Preview.', { status: 403 });
+  if (owner === null) throw new Response('Only the owner of this project can set up the app here.', { status: 403 });
   if (typeof owner !== 'string' || !owner.trim()) throw unavailable();
   return owner;
 }
@@ -47,7 +47,7 @@ export async function publisherEmail() {
   } catch {
     throw unavailable();
   }
-  if (response.status === 409) throw new Response('The original publisher needs to verify their account in Neander.', { status: 409 });
+  if (response.status === 409) throw new Response('The person who published the app has to confirm their account in Neander first.', { status: 409 });
   if (!response.ok) throw unavailable();
   const result: unknown = await response.json().catch(() => { throw unavailable(); });
   if (typeof result !== 'object' || result === null || !('email' in result)
@@ -79,7 +79,7 @@ export async function sendPublisherLink(email: string, origin: string) {
 export async function verifyPublisherClaim(email: string, code: string) {
   if (email !== await publisherEmail()) throw new Response('Use the email address you published with in Neander.', { status: 403 });
   const signIn = await identityRequest('signInWithEmailLink', { email, oobCode: code });
-  if (!signIn.ok) throw new Response('The sign-in link is invalid or expired. Request a new link.', { status: 401 });
+  if (!signIn.ok) throw new Response('This link no longer works. Ask for a new one.', { status: 401 });
   const { idToken } = await signIn.json();
   if (typeof idToken !== 'string') throw unavailable();
   const claims = await managedAuth().verifyIdToken(idToken, true);
@@ -94,7 +94,7 @@ export async function completePublisherClaim(
 ) {
   const { idToken, id, email } = proof;
   const updated = await identityRequest('update', { idToken, password, returnSecureToken: true });
-  if (!updated.ok) throw new Response('Request a new sign-in link to finish setting up Neander Time Tracking.', { status: 401 });
+  if (!updated.ok) throw new Response('Ask for a new link to finish the setup.', { status: 401 });
   const user = { id, email, name, emailVerified: true };
   const authenticated = await authenticateIdentity(user, password);
   if (!authenticated) throw unavailable();

@@ -1,12 +1,14 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { authUser, companies, companyInvitations, deliveryAttempts, deliveryJobs, members, timesheets } from '../db/schema';
+import { authUser, companies, companyInvitations, companyLogos, deliveryAttempts, deliveryJobs, members, timeEntries, timesheets } from '../db/schema';
 import { getDatabase, type Database } from '../db';
 import { authSecret } from './auth-secret';
 import { mailConfigured, managedEmail, type ManagedReceipt } from './email';
 import { renderEmail } from './email-template';
 import { isSupportedWeekDate, weekStartForDate } from './timesheet-calendar';
 import { audit, reviewerFor, type Tx } from './timesheet';
+import { reminderDay, weekLabel } from './display';
+import { logoAddress } from './logo';
 import { isValidTimezone } from './validation';
 
 export function canRetryDelivery(job: { status: string; managedRequest: string | null }) {
@@ -29,7 +31,7 @@ export type MailPayload = {
   revision?: number;
 };
 
-type StoredMailPayload = MailPayload & { templateVersion?: 2 };
+type StoredMailPayload = MailPayload & { templateVersion?: 2 | 3 };
 
 // Payloads carry private links (invitation and reset tokens), so they are encrypted at rest.
 function sealKey() {
@@ -73,13 +75,27 @@ export async function canAdmitInvitation(tx: Tx, companyId: string) {
 // Call inside the transaction that makes the business change. Returns true only when a new job
 // was queued; the event key dedupes repeats.
 export async function queueMail(tx: Tx | Database, input: { companyId: string | null; kind: string; eventKey: string; payload: MailPayload }) {
-  const payload: StoredMailPayload = { ...input.payload, templateVersion: 2 };
+  const payload: StoredMailPayload = { ...input.payload, templateVersion: 3 };
   const result = await tx.insert(deliveryJobs).values({
     companyId: input.companyId, kind: input.kind, eventKey: input.eventKey, payload: seal(payload),
     // Start the admission window when the job is queued, after any lock wait.
     createdAt: input.kind === 'password_reset' || input.kind === 'invitation' ? sql`statement_timestamp()` : undefined,
   }).onConflictDoNothing({ target: deliveryJobs.eventKey });
   return (result.rowCount ?? 0) > 0;
+}
+
+/** Tells somebody that a finished week needs them again, with the reason in the reviewer's own words. */
+export async function queueWeekMail(tx: Tx, kind: 'week_returned' | 'week_reopened', sheet: typeof timesheets.$inferSelect, actorId: string, reason: string) {
+  if (sheet.memberId === actorId) return;
+  const nameOf = (id: string) => tx.select({ name: authUser.name, email: authUser.email, active: members.active, wanted: members.notifyReturned }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, sheet.companyId), eq(members.id, id))).limit(1);
+  const [[person], [actor]] = [await nameOf(sheet.memberId), await nameOf(actorId)];
+  if (!person?.active || !person.wanted) return;
+  const week = weekLabel(sheet.weekStartDate), by = actor?.name || 'Your reviewer';
+  await queueMail(tx, { companyId: sheet.companyId, kind, eventKey: `${kind}:${sheet.id}:${sheet.version}`, payload: {
+    to: person.email, subject: kind === 'week_returned' ? `Please change your week of ${week}` : `Your week of ${week} is open again`,
+    text: kind === 'week_returned' ? `${by} sent back your week of ${week}: “${reason}” Please change it and submit it again.` : `${by} opened your approved week of ${week} again: “${reason}” Please check it and submit it again.`,
+    link: `${appOrigin()}/?week=${sheet.weekStartDate}`, memberId: sheet.memberId, timesheetId: sheet.id, revision: sheet.revision,
+  } });
 }
 
 function localNow(now: Date, timeZone: string) {
@@ -105,13 +121,20 @@ function addDays(date: string, days: number) {
   const value = new Date(`${date}T00:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10);
 }
 
+/** When the reminder for a week is due. See reminderDay: a week is never due before it is nearly over. */
 export function reminderDueAt(weekStartDate: string, weekStart: number, weekday: number, hour: number, timeZone: string, minute = 0) {
-  return localDateTimeToUtc(addDays(weekStartDate, (weekday - weekStart + 7) % 7), hour, minute, timeZone);
+  return localDateTimeToUtc(reminderDay(weekStartDate, weekStart, weekday), hour, minute, timeZone);
 }
+
+/** The first day somebody could have worked here: the day they joined, or their first saved time when that is earlier. */
+export const joinedOn = (zone: string) => sql<string | null>`to_char(least((coalesce(${members.invitedAt}, ${authUser.createdAt} at time zone 'UTC') at time zone ${zone})::date,
+  (select min(${timeEntries.workDate}) from ${timeEntries} where ${timeEntries.companyId} = ${members.companyId} and ${timeEntries.memberId} = ${members.id} and ${timeEntries.deletedAt} is null)), 'YYYY-MM-DD')`;
 
 async function reviewRecipient(db: Database | Tx, companyId: string, memberId: string) {
   const reviewer = await reviewerFor(db, companyId, memberId);
   if (!reviewer) return null;
+  // Nobody is reminded of their own week, and an email somebody turned off is not sent.
+  if (reviewer.id === memberId || !reviewer.notifyReview) return null;
   const [user] = await db.select({ email: authUser.email }).from(authUser).where(eq(authUser.id, reviewer.userId)).limit(1);
   return user?.email ?? null;
 }
@@ -121,20 +144,26 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
   let queued = 0;
   for (const company of await tx.select().from(companies)) {
     if (!isValidTimezone(company.timezone)) continue;
-    const week = weekStartForDate(localNow(now, company.timezone).date, company.weekStart);
-    const dueSubmitAt = reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, company.timezone, company.reminderSubmitMinute);
-    if (now >= dueSubmitAt) {
-      const people = await tx.select({ member: members, email: authUser.email }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, company.id), eq(members.active, true)));
+    const thisWeek = weekStartForDate(localNow(now, company.timezone).date, company.weekStart);
+    // A week can fall due in itself or in the days after it. Anything older than a week is left alone.
+    for (const week of company.reminderSubmitEnabled ? [addDays(thisWeek, -7), thisWeek] : []) {
+      const dueSubmitAt = reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, company.timezone, company.reminderSubmitMinute);
+      if (now < dueSubmitAt || now.getTime() - dueSubmitAt.getTime() > 7 * 86_400_000) continue;
+      const people = await tx.select({ member: members, email: authUser.email, joined: joinedOn(company.timezone) }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, company.id), eq(members.active, true), eq(members.notifyDue, true)));
       for (const person of people) {
+        if (person.joined && person.joined > addDays(week, 6)) continue;
         const [sheet] = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.memberId, person.member.id), eq(timesheets.weekStartDate, week))).limit(1);
         if (sheet && (sheet.state === 'submitted' || sheet.state === 'approved' || (sheet.submittedAt && sheet.submittedAt <= dueSubmitAt))) continue;
-        if (await queueMail(tx, { companyId: company.id, kind: 'submission_due', eventKey: `reminder:member:${person.member.id}:submission_due:${week}`, payload: { to: person.email, subject: 'Your Neander Time Tracking timesheet is due', text: `Your timesheet for the week of ${week} is due. Please review your time and submit it.`, link: `${appOrigin()}/`, memberId: person.member.id, weekStartDate: week } })) queued += 1;
+        if (await queueMail(tx, { companyId: company.id, kind: 'submission_due', eventKey: `reminder:member:${person.member.id}:submission_due:${week}`, payload: { to: person.email, subject: 'Your Neander Time Tracking timesheet is due', text: `Your timesheet for the week of ${weekLabel(week)} is due. Please check your time and submit it.`, link: `${appOrigin()}/?week=${week}`, memberId: person.member.id, weekStartDate: week } })) queued += 1;
       }
     }
+    if (!company.reminderReviewEnabled) continue;
     const waiting = await tx.select().from(timesheets).where(and(eq(timesheets.companyId, company.id), eq(timesheets.state, 'submitted')));
     for (const sheet of waiting) {
       if (!isSupportedWeekDate(sheet.weekStartDate, company.weekStart)) continue;
-      if (now < reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone, company.reminderReviewMinute)) continue;
+      const dueReviewAt = reminderDueAt(sheet.weekStartDate, company.weekStart, company.reminderReviewWeekday, company.reminderReviewHour, company.timezone, company.reminderReviewMinute);
+      // A week handed in late leaves the reviewer a day before the email comes.
+      if (now.getTime() < Math.max(dueReviewAt.getTime(), (sheet.submittedAt?.getTime() ?? 0) + (sheet.submittedAt && sheet.submittedAt > new Date(dueReviewAt.getTime() - 86_400_000) ? 86_400_000 : 0))) continue;
       const recipient = await reviewRecipient(tx, company.id, sheet.memberId);
       if (recipient === null) continue;
       const revision = sheet.submittedRevision ?? sheet.revision;
@@ -151,7 +180,7 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
       }
 
       const eventKey = `${legacyKey}:${createHash('sha256').update(recipient).digest('hex')}`;
-      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey, payload: { to: recipient, subject: 'A Neander Time Tracking timesheet is waiting for review', text: `A timesheet for the week of ${sheet.weekStartDate} is waiting for your review.`, link: `${appOrigin()}/review`, timesheetId: sheet.id, revision } })) {
+      if (await queueMail(tx, { companyId: company.id, kind: 'review_due', eventKey, payload: { to: recipient, subject: 'A Neander Time Tracking timesheet is waiting for review', text: `A timesheet for the week of ${weekLabel(sheet.weekStartDate)} is waiting for your review.`, link: `${appOrigin()}/approvals`, timesheetId: sheet.id, revision } })) {
         queued += 1;
         continue;
       }
@@ -168,18 +197,28 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
 async function stillWanted(db: Database | Tx, job: Pick<ClaimedJob, 'companyId' | 'kind'>, payload: MailPayload) {
   if (job.kind === 'invitation' && payload.invitationId) {
     const [invitation] = await db.select().from(companyInvitations).where(eq(companyInvitations.id, payload.invitationId)).limit(1);
-    return Boolean(invitation && invitation.status === 'pending' && invitation.expiresAt > new Date());
+    // Only the newest link is sent. An email that waited while somebody made a new one would lead nowhere.
+    const token = payload.link && URL.parse(payload.link)?.pathname.split('/').at(-1);
+    return Boolean(invitation && invitation.status === 'pending' && invitation.expiresAt > new Date()
+      && token && createHash('sha256').update(token).digest('hex') === invitation.tokenHash);
   }
   if (job.kind === 'submission_due' && job.companyId && payload.memberId && payload.weekStartDate) {
-    const [member] = await db.select({ active: members.active }).from(members).where(and(eq(members.companyId, job.companyId), eq(members.id, payload.memberId))).limit(1);
-    if (!member?.active) return false;
+    const [member] = await db.select({ active: members.active, wanted: members.notifyDue, on: companies.reminderSubmitEnabled }).from(members).innerJoin(companies, eq(companies.id, members.companyId)).where(and(eq(members.companyId, job.companyId), eq(members.id, payload.memberId))).limit(1);
+    if (!member?.active || !member.wanted || !member.on) return false;
     const [sheet] = await db.select({ state: timesheets.state }).from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.memberId, payload.memberId), eq(timesheets.weekStartDate, payload.weekStartDate))).limit(1);
     return !sheet || (sheet.state !== 'submitted' && sheet.state !== 'approved');
+  }
+  if (job.kind === 'week_returned' || job.kind === 'week_reopened') {
+    if (!job.companyId || !payload.timesheetId) return false;
+    const [sheet] = await db.select({ state: timesheets.state, revision: timesheets.revision, active: members.active, wanted: members.notifyReturned }).from(timesheets).innerJoin(members, eq(members.id, timesheets.memberId))
+      .where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.id, payload.timesheetId))).limit(1);
+    return Boolean(sheet?.active && sheet.wanted && sheet.revision === payload.revision && sheet.state === (job.kind === 'week_returned' ? 'changes_requested' : 'draft'));
   }
   if (job.kind === 'review_due') {
     if (!job.companyId || !payload.timesheetId) return false;
     const [sheet] = await db.select().from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.id, payload.timesheetId))).limit(1);
-    if (!sheet || sheet.state !== 'submitted' || (sheet.submittedRevision ?? sheet.revision) !== payload.revision) return false;
+    const [company] = await db.select({ on: companies.reminderReviewEnabled }).from(companies).where(eq(companies.id, job.companyId)).limit(1);
+    if (!company?.on || !sheet || sheet.state !== 'submitted' || (sheet.submittedRevision ?? sheet.revision) !== payload.revision) return false;
     return await reviewRecipient(db, job.companyId, sheet.memberId) === payload.to;
   }
   return true;
@@ -284,8 +323,9 @@ async function deliver(db: Database, job: ClaimedJob): Promise<Outcome> {
       if (!request) {
         if (payload.to.toLowerCase().endsWith('.test')) return { status: 'qa_blocked', detail: 'Not sent: .test address' };
         if (!mailConfigured()) return { status: 'not_configured', detail: 'Neander managed email is unavailable.' };
-        const [company] = job.companyId ? await db.select({ name: companies.name }).from(companies).where(eq(companies.id, job.companyId)).limit(1) : [];
-        const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name, templateVersion: payload.templateVersion });
+        const [company] = job.companyId ? await db.select({ name: companies.name, logo: companyLogos.sha256 }).from(companies).leftJoin(companyLogos, eq(companyLogos.companyId, companies.id)).where(eq(companies.id, job.companyId)).limit(1) : [];
+        const logo = logoAddress(company?.logo);
+        const message = renderEmail({ kind: job.kind, subject: payload.subject, text: payload.text, link: payload.link, company: company?.name, logo: logo && `${appOrigin()}${logo}`, templateVersion: payload.templateVersion });
         request = { body: JSON.stringify({ to: payload.to, subject: payload.subject, text: message.text, html: message.html }), receiptKnown: false };
         const managedRequest = seal(request);
         const [saved] = await db.update(deliveryJobs).set({ managedRequest }).where(ownsLease(job)).returning({ id: deliveryJobs.id });

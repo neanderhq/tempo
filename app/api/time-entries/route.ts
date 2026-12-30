@@ -4,13 +4,14 @@ import { parseDuration, splitByLocalDate, validateCapturedInterval } from '../..
 import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, type Tx } from '../../lib/timesheet';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
 import { validateEntryTarget, validateWorkDates } from '../../lib/time-entry-validation';
+import { workingTimezone } from '../../lib/validation';
 import type { Database } from '../../db';
 
 type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown };
 
 async function targetMember(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true))).limit(1);
-  if (!member || !canManageMember(actor, member) && member.id !== actor.memberId) throw new Response('Member record is not accessible', { status: 403 });
+  if (!member || !canManageMember(actor, member) && member.id !== actor.memberId) throw new Response('You cannot open this person.', { status: 403 });
   return member;
 }
 
@@ -19,7 +20,7 @@ async function requireTargetProject(db: Database | Tx, actor: Awaited<ReturnType
   if (memberId !== actor.memberId) {
     const query = db.select({ id: projectMembers.memberId }).from(projectMembers).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.projectId, projectId), eq(projectMembers.memberId, memberId))).limit(1);
     const [membership] = await (lock ? query.for(lock) : query);
-    if (!membership) throw new Response('The target member requires project membership.', { status: 403 });
+    if (!membership) throw new Response('This person is not on the project. Add them to it first.', { status: 403 });
   }
   return project;
 }
@@ -27,8 +28,8 @@ async function requireTargetProject(db: Database | Tx, actor: Awaited<ReturnType
 async function requireEntryTask(db: Database | Tx, companyId: string, projectId: string, taskId: string, lock?: 'share') {
   const query = db.select().from(tasks).where(and(eq(tasks.companyId, companyId), eq(tasks.id, taskId), eq(tasks.projectId, projectId))).limit(1);
   const [task] = await (lock ? query.for(lock) : query);
-  if (!task) throw jsonError('Task does not belong to the project.');
-  if (task.archivedAt) throw jsonError('Archived tasks cannot receive new time.', 409);
+  if (!task) throw jsonError('This task belongs to another project. Choose the task again.');
+  if (task.archivedAt) throw jsonError('This task is archived. Choose another one, or no task.', 409);
   return task;
 }
 
@@ -52,10 +53,10 @@ export async function POST(request: Request) {
     const { db, actor } = await requireActor(request);
     const body = await readJson<EntryBody>(request);
     const member = await targetMember(db, actor, body.memberId ?? actor.memberId);
-    if (!body.projectId || !body.workDate) return jsonError('Project and work date are required.');
+    if (!body.projectId || !body.workDate) return jsonError('Choose a project and a day.');
     const project = await requireTargetProject(db, actor, member.id, body.projectId);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
-    const memberTimezone = member.timezone ?? company?.timezone ?? 'UTC';
+    const memberTimezone = workingTimezone(member.timezone, company?.timezone);
     const targetError = await validateEntryTarget(db, actor.companyId, member, project, body.workDate, memberTimezone, company?.cutoffLockDate ?? null, member.id !== actor.memberId);
     if (targetError) return jsonError(targetError.message, targetError.status);
     const taskBillable = body.taskId ? (await requireEntryTask(db, actor.companyId, body.projectId, body.taskId)).billable : undefined;
@@ -80,7 +81,7 @@ export async function POST(request: Request) {
       return jsonOk(inserted, 201);
     }
     const seconds = body.seconds ?? (body.duration ? parseDuration(body.duration) : 0);
-    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400) return jsonError('Duration must be between one second and 24 hours.');
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400) return jsonError('Enter more than nothing and at most 24 hours.');
     const [entry] = await db.transaction(async (tx) => {
       const locked = await lockMutationWeeks(tx, actor.companyId, member.id, [body.workDate!], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
       await assertDailyTotals(tx, actor.companyId, member.id, [{ date: body.workDate!, seconds }]);
@@ -103,10 +104,11 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     if (!body.id) return jsonError('Entry id is required.');
     if (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1) return jsonError('expectedVersion is required.');
     const [entry] = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, body.id), isNull(timeEntries.deletedAt))).limit(1);
-    if (!entry) return jsonError('Entry not found.', 404);
+    if (!entry) return jsonError('This entry no longer exists.', 404);
     const entryMember = await targetMember(db, actor, entry.memberId);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
-    await requireTargetProject(db, actor, entry.memberId, entry.projectId);
+    // For somebody else, only while that person is on the project. Your own time you can always put right.
+    if (entry.memberId !== actor.memberId) await requireTargetProject(db, actor, entry.memberId, entry.projectId);
     const expectedVersion = body.expectedVersion;
     // Timestamp edits derive their own date; only an independent date change is a reassignment.
     const correctingDate = body.workDate !== undefined && body.workDate !== entry.workDate
@@ -115,24 +117,29 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     if (correcting) {
       if (body.projectId !== undefined && (typeof body.projectId !== 'string' || !body.projectId.trim())) return jsonError('Project id is required.');
       if (body.taskId != null && (typeof body.taskId !== 'string' || !body.taskId.trim())) return jsonError('Choose a task or use null to clear it.');
-      if (entry.source !== 'manual' || entry.startedAt || entry.endedAt || body.startedAt !== undefined || body.endedAt !== undefined) {
-        return jsonError('Only manual duration entries can be reassigned.', 409);
-      }
+      // Time measured by the clock keeps its day. Its project, task and times can be put right.
+      if (correctingDate && (entry.source === 'timer' || entry.startedAt || entry.endedAt)) return jsonError('This time was measured by the timer, so it stays on its day. Change its start and end instead.', 409);
     }
     let segment: ReturnType<typeof splitByLocalDate>[number] | undefined;
-    // Existing captured intervals remain authoritative even for a notes-only edit.
-    if (!body.deleted && (body.startedAt !== undefined || body.endedAt !== undefined || entry.startedAt || entry.endedAt)) {
-      const start = body.startedAt !== undefined ? new Date(body.startedAt) : entry.startedAt;
-      const end = body.endedAt !== undefined ? new Date(body.endedAt) : entry.endedAt;
+    const captured = Boolean(entry.startedAt || entry.endedAt);
+    const start = body.startedAt !== undefined ? new Date(body.startedAt) : entry.startedAt;
+    // A length somebody typed keeps the start of measured time and moves its end. Seconds that are only sent along change nothing.
+    const typed = body.seconds ?? (body.duration ? parseDuration(body.duration) : undefined);
+    const lengthened = !body.deleted && captured && entry.startedAt && body.startedAt === undefined && body.endedAt === undefined && body.duration && body.seconds === undefined && typed !== undefined && typed !== entry.seconds;
+    if (lengthened && (!Number.isInteger(typed) || typed < 1 || typed > 86_400)) return jsonError('Enter more than nothing and at most 24 hours.');
+    const end = lengthened ? new Date(entry.startedAt!.getTime() + typed * 1000) : body.endedAt !== undefined ? new Date(body.endedAt) : entry.endedAt;
+    // Captured time keeps its day and length until its own times change. A corrected time zone never moves it to another day.
+    const timesChanged = start?.getTime() !== entry.startedAt?.getTime() || end?.getTime() !== entry.endedAt?.getTime();
+    if (!body.deleted && timesChanged) {
       if (!start || !end) return jsonError('Both startedAt and endedAt are required for an interval.');
       validateCapturedInterval(start, end);
-      const segments = splitByLocalDate(start, end, entryMember.timezone ?? company?.timezone ?? 'UTC');
-      if (segments.length !== 1) return jsonError('An edited interval must fit within one local day.', 409);
+      const segments = splitByLocalDate(start, end, workingTimezone(entryMember.timezone, company?.timezone));
+      if (segments.length !== 1) return jsonError('Start and end have to be on the same day.', 409);
       segment = segments[0];
     }
-    const workDate = body.deleted ? entry.workDate : segment?.workDate ?? body.workDate ?? entry.workDate;
-    const seconds = segment?.seconds ?? body.seconds ?? (body.duration ? parseDuration(body.duration) : undefined);
-    if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400)) return jsonError('Duration must be between one second and 24 hours.');
+    const workDate = body.deleted || lengthened ? entry.workDate : segment?.workDate ?? (captured ? entry.workDate : body.workDate ?? entry.workDate);
+    const seconds = segment?.seconds ?? (captured ? undefined : typed);
+    if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400)) return jsonError('Enter more than nothing and at most 24 hours.');
     const result = await db.transaction(async (tx) => {
       const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, workDate], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
       const [current] = await tx.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), isNull(timeEntries.deletedAt))).for('update');
@@ -140,13 +147,13 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
       if (body.deleted) { const [deleted] = await tx.update(timeEntries).set({ deletedAt: new Date(), version: current.version + 1 }).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning(); await invalidateSubmitted(tx, actor.memberId, locked); return { row: deleted }; }
       const values: Partial<typeof timeEntries.$inferInsert> = { notes: body.notes, billable: body.billable, version: current.version + 1, updatedAt: new Date() };
       if (correcting) {
-        if (locked.some((week) => week.state === 'submitted')) throw jsonError('Withdraw the submitted week before editing this entry.', 409);
+        if (locked.some((week) => week.state === 'submitted')) throw jsonError('This week is submitted. Take it back before you change it.', 409);
         const projectId = body.projectId ?? current.projectId;
         const projectChanged = projectId !== current.projectId;
         const taskId = body.taskId === undefined ? (projectChanged ? null : current.taskId) : body.taskId;
-        const project = await requireTargetProject(tx, actor, current.memberId, projectId, 'share');
         if (projectChanged || taskId !== current.taskId) {
-          if (project.archivedAt) throw jsonError('Archived projects cannot receive new time.', 409);
+          const project = await requireTargetProject(tx, actor, current.memberId, projectId, 'share');
+          if (project.archivedAt) throw jsonError('This project is archived. Choose another one.', 409);
           const task = taskId ? await requireEntryTask(tx, actor.companyId, projectId, taskId, 'share') : null;
           values.projectId = projectId;
           values.taskId = taskId;
@@ -160,9 +167,9 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
         values.startedAt = segment.startedAt; values.endedAt = segment.endedAt;
       }
       if (values.workDate) {
-        const today = new Intl.DateTimeFormat('en-CA', { timeZone: entryMember.timezone ?? company?.timezone ?? 'UTC' }).format(new Date());
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: workingTimezone(entryMember.timezone, company?.timezone) }).format(new Date());
         const max = new Date(`${today}T00:00:00Z`); max.setUTCDate(max.getUTCDate() + 1);
-        if (values.workDate > max.toISOString().slice(0, 10)) throw new Response('Work date cannot be more than one day in the future.', { status: 400 });
+        if (values.workDate > max.toISOString().slice(0, 10)) throw new Response('This day is still to come. Time can be added up to tomorrow.', { status: 400 });
       }
       await assertDailyTotals(tx, actor.companyId, entry.memberId, [{ date: workDate, seconds: Number(values.seconds ?? current.seconds) }], { id: current.id, date: current.workDate, seconds: current.seconds });
       const [updated] = await tx.update(timeEntries).set(values).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning();
@@ -170,7 +177,7 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
       await invalidateSubmitted(tx, actor.memberId, locked);
       return { row: updated };
     });
-    if ('conflict' in result) return Response.json({ error: 'Entry changed in another tab.', currentData: result.current, unsentInput: body.clientInput }, { status: 409 });
+    if ('conflict' in result) return Response.json({ error: 'This entry was changed somewhere else in the meantime. Close it and open it again.', currentData: result.current, unsentInput: body.clientInput }, { status: 409 });
     return jsonOk(result.row);
   });
 }
