@@ -107,18 +107,18 @@ function PeopleList({ people, teams, admin, invite }: { people: PersonRow[]; tea
   if (!people.length) return <div data-panel=""><Empty icon={Users} title="Nobody here yet" action={<Button type="button" onClick={invite}>Invite person</Button>}>People whose manager you are appear here.</Empty></div>;
   return <>
     <ListTools search={{ label: 'Search people', value: text, onChange: setText }}>
-      <Select aria-label="Status" value={status} onValueChange={setStatus} className="md:w-36" options={[{ value: 'active', label: 'Active' }, { value: 'inactive', label: 'Deactivated' }, { value: '', label: 'All statuses' }]} />
-      <Select aria-label="Role" value={role} onValueChange={setRole} className="md:w-36" options={[{ value: '', label: 'All roles' }, ...roles]} />
-      {teams.length > 0 && <SearchSelect label="Team" value={teamId} onPick={setTeam} className="md:w-44" options={[{ value: '', label: 'All teams' }, ...teams.map((one) => ({ value: one.id, label: one.name }))]} />}
+      <Select aria-label="Status" value={status} onValueChange={setStatus} className="md:w-32" options={[{ value: 'active', label: 'Active' }, { value: 'inactive', label: 'Deactivated' }, { value: '', label: 'All statuses' }]} />
+      <Select aria-label="Role" value={role} onValueChange={setRole} className="md:w-32" options={[{ value: '', label: 'All roles' }, ...roles]} />
+      {teams.length > 0 && <SearchSelect label="Team" value={teamId} onPick={setTeam} className="md:w-36" options={[{ value: '', label: 'All teams' }, ...teams.map((one) => ({ value: one.id, label: one.name }))]} />}
     </ListTools>
     <TableFrame label="People" after={!found.length && <NothingFound what="people" clear={() => { setText(''); setRole(''); setStatus(''); setTeam(''); }} />}>
-      <thead><tr><th><Counted count={found.length}>Person</Counted></th><th className="max-md:hidden">Role</th><th className="max-lg:hidden">Manager</th><th className="max-lg:hidden">Team</th><th className="max-sm:hidden">Status</th></tr></thead>
+      <thead><tr><th><Counted count={found.length}>Person</Counted></th><th className="max-md:hidden">Role</th><th className="max-xl:hidden">Manager</th><th className="max-xl:hidden">Team</th><th className="max-sm:hidden">Status</th></tr></thead>
       <tbody>{shown.map((person) => <tr key={person.id} data-row="">
         <td><div className="flex min-w-0 items-center gap-3"><InitialsAvatar id={person.id} name={personName(person)} size="small" /><div className="min-w-0"><button type="button" data-row-link="" onClick={() => record.open(person.id)}>{personName(person)}{person.id === member.id && ' (you)'}</button>
           <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{person.email}<span className="md:hidden"> · {roleLabel[person.role]}{!person.active && ' · Deactivated'}</span></p></div></div></td>
         <td className="max-md:hidden">{roleLabel[person.role]}</td>
-        <td className="max-lg:hidden">{person.managerId ? byId.has(person.managerId) ? personName(byId.get(person.managerId)) : person.managerId === member.id ? 'You' : 'Somebody else' : <span className="text-muted-foreground">Nobody</span>}</td>
-        <td className="max-lg:hidden">{person.teamId ? team.get(person.teamId) : <span className="text-muted-foreground">None</span>}</td>
+        <td className="max-xl:hidden">{person.managerId ? byId.has(person.managerId) ? personName(byId.get(person.managerId)) : person.managerId === member.id ? 'You' : 'Somebody else' : <span className="text-muted-foreground">Nobody</span>}</td>
+        <td className="max-xl:hidden">{person.teamId ? team.get(person.teamId) : <span className="text-muted-foreground">None</span>}</td>
         <td className="max-sm:hidden"><Badge tone={person.active ? 'success' : 'neutral'}>{person.active ? 'Active' : 'Deactivated'}</Badge></td></tr>)}</tbody>
     </TableFrame>
     <Pager label="Pages of people" {...pages} />

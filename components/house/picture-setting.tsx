@@ -1,9 +1,9 @@
-import { useRef, useState, type ReactNode } from "react"
-import { ImageUp } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import { Camera, LoaderCircle } from "lucide-react"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { SettingRow } from "./setting-row"
 
-// The company's logo or a person's photo, as one row of the settings: upload, replace, remove. It is saved at once.
+// The company's logo or a person's photo, as one row of the settings. The picture itself is the button: it adds one, or opens a menu to choose another or remove it. Saved at once.
 // The picture is opened here and saved as a fresh, small copy, so nothing else that was in the file is kept.
 async function readPicture(file: File, photo: boolean, limit: number): Promise<Blob> {
   if (file.size > 20 * 1024 * 1024) throw new Error("Choose a picture of up to 20 MB.")
@@ -29,35 +29,49 @@ async function readPicture(file: File, photo: boolean, limit: number): Promise<B
   } finally { URL.revokeObjectURL(url) }
 }
 
-/** `picture` is the address of the saved one. `empty` stands in its place until there is one: the first letter of the company, or the person's avatar. `onSave` gets null to remove it and throws an Error with the words to show. */
+/** `picture` is the address of the saved one. `empty` stands in its place until there is one: the first letter of the company, or the person's avatar. `onSave` gets null to remove it and throws an Error with the words to show. Without `onSave` the picture is only shown. */
 export function PictureSetting({ id, label, help, picture, empty, photo = false, limit = 128 * 1024, onSave }: {
   id: string; label: string; help: string; picture?: string | null; empty: ReactNode; photo?: boolean; limit?: number
-  onSave: (picture: Blob | null) => Promise<void>
+  onSave?: (picture: Blob | null) => Promise<void>
 }) {
-  const input = useRef<HTMLInputElement>(null), button = useRef<HTMLButtonElement>(null)
+  const input = useRef<HTMLInputElement>(null), button = useRef<HTMLButtonElement>(null), back = useRef(false)
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [status, setStatus] = useState("")
+  const name = label.toLowerCase(), words = `${picture ? "Change" : "Add"} ${name}`
+  // The button is a new one when a picture came or went: the keyboard goes back to it after that.
+  useEffect(() => { if (!busy && back.current) { back.current = false; button.current?.focus({ preventScroll: true }) } }, [busy, picture])
   async function save(file: File | null) {
+    if (!onSave || busy) return
     setBusy(true); setProblem(""); setStatus("")
     try {
       await onSave(file && await readPicture(file, photo, limit))
       setStatus(file ? `${label} saved.` : `${label} removed.`)
     } catch (error) { setProblem((error as Error).message) }
+    back.current = true
     setBusy(false)
-    button.current?.focus()
   }
+  const choose = () => { if (!busy) input.current?.click() }
+  const shown = <span data-picture={photo ? "photo" : "logo"}>{picture ? <img src={picture} alt={onSave ? "" : label} /> : empty}</span>
+  if (!onSave) return <SettingRow id={id} label={label} help={help}>{shown}</SettingRow>
+  const press = (
+    <button ref={button} type="button" data-picture-button={photo ? "photo" : "logo"} data-busy={busy || undefined} aria-label={words} title={words} aria-disabled={busy || undefined} aria-describedby={`${id}-help`} onClick={picture ? undefined : choose}>
+      {shown}
+      <span data-picture-layer="" aria-hidden="true">{busy ? <LoaderCircle data-loader="spin" /> : <Camera />}</span>
+      <span data-picture-badge="" aria-hidden="true"><Camera /></span>
+    </button>
+  )
   return (
     <SettingRow id={id} label={label} help={help} error={problem} status={status}>
       <input ref={input} type="file" accept="image/*" hidden
         onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void save(file) }} />
-      <div data-picture-setting="">
-        <span data-picture={photo ? "photo" : "logo"}>
-          {picture ? <img src={picture} alt={`${label} now`} /> : empty}
-        </span>
-        <Button ref={button} data-action="secondary" type="button" variant="secondary" aria-disabled={busy} aria-describedby={`${id}-help`} onClick={() => { if (!busy) input.current?.click() }}>
-          <ImageUp aria-hidden="true" />{picture ? `Replace ${label.toLowerCase()}` : `Upload ${label.toLowerCase()}`}
-        </Button>
-        {picture && <Button type="button" variant="ghost" aria-disabled={busy} onClick={() => { if (!busy) void save(null) }}>Remove<span className="sr-only"> {label.toLowerCase()}</span></Button>}
-      </div>
+      {picture && !busy ? (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>{press}</DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={choose}>Choose another</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void save(null)}>Remove {name}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : press}
     </SettingRow>
   )
 }

@@ -86,11 +86,11 @@ export function Timesheet() {
         {week !== thisWeek && <Button type="button" variant="ghost" size="sm" onClick={() => go(thisWeek)}>This week</Button>}
         <p className="ms-auto text-muted-foreground tabular-nums">{data && <><strong className="font-semibold text-foreground">{formatHours(data.totals.totalSeconds)}</strong> · {formatHours(data.totals.billableSeconds)} billable</>}</p>
       </div>
-      <div className="mb-4 overflow-x-auto [scrollbar-width:none]"><div role="group" aria-label="Show one day" data-slide-track="" className="relative grid min-w-[640px] grid-cols-8 rounded-lg bg-muted p-0.5">
+      <div className="mb-4 overflow-x-auto [scrollbar-width:none]"><div role="group" aria-label="Show one day" data-slide-track="" className="relative grid min-w-[560px] grid-cols-8 rounded-lg bg-muted p-0.5">
         <SlideMark className={tabMark} />
         {[null, ...dates].map((date) => <button key={date ?? 'week'} type="button" aria-pressed={shown === date} aria-label={date ? `${shortDay(date)}, ${formatHours(total(date))}${lock && date <= lock ? ', locked' : ''}` : 'Whole week'} onClick={() => show(date)}
           className="relative grid min-h-12 cursor-pointer content-center gap-0.5 rounded-md px-1 text-center text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground aria-pressed:text-foreground">
-          <span className="flex items-center justify-center gap-1">{date ? <>{weekdayShort(date)} {Number(date.slice(8))}{lock && date <= lock && <LockKeyhole aria-hidden="true" className="size-3" />}{date === today && <span title="Today" className="size-1.5 rounded-full bg-primary" />}</> : <><span className="md:hidden">Week</span><span className="max-md:hidden">Whole week</span></>}</span>
+          <span className="flex items-center justify-center gap-1">{date ? <>{weekdayShort(date)} {Number(date.slice(8))}{lock && date <= lock && <LockKeyhole aria-hidden="true" className="size-3" />}{date === today && <span title="Today" className="size-1.5 rounded-full bg-primary" />}</> : <><span className="min-[1101px]:hidden">Week</span><span className="max-[1101px]:hidden">Whole week</span></>}</span>
           <span className="text-xs font-normal tabular-nums">{!data ? '–' : date ? total(date) ? formatHours(total(date)) : '–' : formatHours(data.totals.totalSeconds)}</span></button>)}
       </div></div>
       {!data ? sheet.error && !sheet.stale ? <LoadFailed what="This week" error={sheet.error} retry={sheet.reload} /> : <ListSkeleton label="Loading this week" rows={4} /> : <>

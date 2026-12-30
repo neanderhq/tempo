@@ -42,6 +42,8 @@ export async function visit(): Promise<Visit> {
     // Next stops a page this way when it must be drawn per request. Everything else is a real failure.
     if (error && typeof error === 'object' && 'digest' in error) throw error;
     console.error('viewer_error', { message: error instanceof Error ? error.name : 'unknown' });
+    // Nobody is signed in on this device: the sign-in page needs nothing from the database.
+    if (!(await cookies()).getAll().some(({ name }) => name.endsWith('.session_token'))) return { status: 'signed-out', setupOpen: false, empty: false, brand: null };
     return { status: 'error', brand: null };
   }
 }

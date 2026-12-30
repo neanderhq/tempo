@@ -472,12 +472,20 @@ try {
   await button(asked(a, 'Delete Design?'), 'Delete team').click();
   await said(a, 'Design is deleted');
   await visit(a, '/settings/reminders', 'Reminders & lock');
-  await a.getByRole('switch').first().click();
-  await a.waitForLoadState('networkidle');
+  await Promise.all([a.waitForResponse((answer) => answer.url().endsWith('/api/company') && answer.request().method() === 'PATCH'), a.getByRole('switch').first().click()]);
   assert.equal((await pool.query('SELECT reminder_submit_enabled AS on FROM companies WHERE id=$1', [companyId])).rows[0].on, false);
   await visit(a, '/settings/general', 'General');
   await rename(a, a.locator('main'), 'Company name', 'Tempo UI Check Ltd');
   assert.equal((await pool.query('SELECT name FROM companies WHERE id=$1', [companyId])).rows[0].name, 'Tempo UI Check Ltd');
+  // The logo itself is the button: it adds one, then offers to change or remove it.
+  const picture = Buffer.from(await a.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64; canvas.getContext('2d').fillRect(8, 8, 48, 48); return canvas.toDataURL().split(',')[1]; }), 'base64');
+  const [chooser] = await Promise.all([a.waitForEvent('filechooser'), button(a.locator('main'), 'Add logo').click()]);
+  await chooser.setFiles({ name: 'logo.png', mimeType: 'image/png', buffer: picture });
+  await button(a.locator('main'), 'Change logo').click();
+  await a.getByRole('menuitem', { name: 'Choose another' }).waitFor();
+  await a.getByRole('menuitem', { name: 'Remove logo' }).click();
+  await button(a.locator('main'), 'Add logo').waitFor();
+  assert.equal((await pool.query('SELECT 1 FROM company_logos WHERE company_id=$1', [companyId])).rowCount, 0);
   await visit(a, '/settings/backup', 'Backup');
   const [backup] = await Promise.all([a.waitForEvent('download'), button(a.locator('main'), 'Download').click()]);
   assert.match(backup.suggestedFilename(), /\.json$/);

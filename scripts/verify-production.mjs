@@ -63,7 +63,7 @@ try {
   browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin,{waitUntil:'networkidle'});
-  assert.equal(await page.title(),'Sign in · Neander Time Tracking');await page.getByRole('heading',{name:'Neander Time Tracking'}).waitFor();
+  assert.equal(await page.title(),'Sign in · Neander Time Tracking');await page.getByRole('heading',{name:'Welcome back'}).waitFor();
   const assets=await page.locator('script[src]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('src')));
   assert.ok(assets.some(s=>s.startsWith('/_next/static/')));
   for(const asset of assets){const r=await fetch(new URL(asset,origin));assert.equal(r.status,200);}
@@ -77,7 +77,7 @@ try {
   const passwordPage = await browser.newPage();
   try { await verifyPasswordForms(passwordPage); }
   finally { await passwordPage.close(); }
-  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Neander Time Tracking'}).waitFor();
+  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Welcome back'}).waitFor();
   console.log('PASS: missing-secret startup refusal, built-container health/404, Tempo UI and page titles, password form boundaries, static JS, restart and mobile-width smoke.');
 } finally {
   await browser?.close();spawnSync('docker',['rm','--force',refusedName],{stdio:'pipe'});const result=spawnSync('docker',['rm','--force',name],{stdio:'pipe'});

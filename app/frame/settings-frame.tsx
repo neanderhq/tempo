@@ -29,16 +29,16 @@ export function SettingsFrame({ target, children }: { target?: string; children:
   }, [current]);
   return <>
     <PageHeading title="Settings" description={member.role === 'member' ? 'Your account and how the app looks.' : 'Your account, and how this workspace runs.'} />
-    <div className="flex flex-col gap-6 md:flex-row md:gap-8">
-      <nav ref={menu} aria-label="Settings" data-stick="" data-settings-menu="" className="shrink-0 md:w-[206px]">
-        <div data-slide-track="" className="relative flex gap-1 max-md:w-max max-md:px-4 md:flex-col">
+    <div className="flex flex-col gap-6 min-[1101px]:flex-row min-[1101px]:gap-8">
+      <nav ref={menu} aria-label="Settings" data-stick="" data-settings-menu="" className="shrink-0 min-[1101px]:w-[206px]">
+        <div data-slide-track="" className="relative flex gap-1 max-[1101px]:w-max max-[1101px]:px-6 max-[901px]:px-4 min-[1101px]:flex-col">
           <SlideMark className="rounded-lg bg-[var(--nav-active)]" />
-          {settingsMenu(member.role).map((group, index) => <div key={group.caption} role="group" aria-label={group.caption} className={`flex gap-1 md:flex-col md:gap-0.5 ${index ? 'md:mt-4' : ''}`}>
-            <p aria-hidden="true" className="px-3 pb-1 text-xs font-medium text-muted-foreground max-md:hidden">{group.caption}</p>
+          {settingsMenu(member.role).map((group, index) => <div key={group.caption} role="group" aria-label={group.caption} className={`flex gap-1 min-[1101px]:flex-col min-[1101px]:gap-0.5 ${index ? 'min-[1101px]:mt-4' : ''}`}>
+            <p aria-hidden="true" className="px-3 pb-1 text-xs font-medium text-muted-foreground max-[1101px]:hidden">{group.caption}</p>
             {group.items.map((item) => {
               const Icon = icons[item.part];
               return <PageLink key={item.href} href={item.href} scroll={false} aria-current={current === item.href ? 'page' : undefined}
-                className="relative flex min-h-9 items-center gap-2.5 rounded-lg px-3 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:text-foreground max-md:min-h-11 md:not-aria-[current=page]:hover:bg-accent"><Icon aria-hidden="true" className="size-4 shrink-0" />{item.label}</PageLink>;
+                className="relative flex min-h-9 items-center gap-2.5 rounded-lg px-3 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:text-foreground max-md:min-h-11 min-[1101px]:not-aria-[current=page]:hover:bg-accent"><Icon aria-hidden="true" className="size-4 shrink-0" />{item.label}</PageLink>;
             })}
           </div>)}
         </div>

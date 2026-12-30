@@ -21,6 +21,7 @@ import { VisitProvider } from './viewer';
 
 const open = ['/login', '/setup', '/reset-password'];
 const isOpen = (path: string) => open.includes(path) || path.startsWith('/invite/');
+const needsSignIn = (path: string) => path === '/' || /^\/(approvals|reports|projects|settings)(\/|$)/.test(path);
 
 /** Around every page. It asks once who is here, then stays in place while the pages change. */
 export function AppFrame({ visit: given, children }: { visit: Visit; children: ReactNode }) {
@@ -29,7 +30,7 @@ export function AppFrame({ visit: given, children }: { visit: Visit; children: R
   const held = useMemo(() => ({ visit, update }), [visit, update]);
   return <VisitProvider value={held}>
     {isOpen(path) ? children : visit.status === 'ready' ? <Shell viewer={visit.viewer}>{children}</Shell>
-      : visit.status === 'signed-out' ? <ToSignIn to={visit.empty ? '/setup' : null} />
+      : visit.status === 'signed-out' ? needsSignIn(path) ? <ToSignIn to={visit.empty ? '/setup' : null} /> : <main>{children}</main>
         : visit.status === 'choose' ? <ChooseCompany companies={visit.companies} />
           : visit.status === 'no-company' ? <NoCompany email={visit.email} />
             : <main><PageNotice title="The app could not be opened" action={<Button type="button" onClick={() => window.location.reload()}>Try again</Button>}>Something went wrong on our side. Your time is safe.</PageNotice></main>}

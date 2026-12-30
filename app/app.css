@@ -60,10 +60,16 @@ details[data-fold] > summary:focus-visible { outline: 2px solid var(--focus-soft
   [data-page-heading] > [data-heading-actions] { flex-shrink: 0; min-height: 56px; }
 }
 
-/* On a phone the settings menu is one line that scrolls sideways, to the edge of the screen. */
-@media (max-width: 767px) {
-  nav[data-settings-menu] { align-self: stretch; margin-inline: -16px; overflow-x: auto; scrollbar-width: none; }
+/* Up to 1100 px the settings menu is one line above the page that scrolls sideways, so tables keep their room. */
+@media (max-width: 1100px) {
+  nav[data-settings-menu] { position: static; align-self: stretch; max-height: none; margin: 0 -24px; padding: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   nav[data-settings-menu]::-webkit-scrollbar { display: none; }
+}
+@media (max-width: 900px) { nav[data-settings-menu] { margin-inline: -16px; } }
+/* Six filters need two lines beside the side panel, or their names are cut. */
+@media (min-width: 768px) and (max-width: 1100px) {
+  [data-list-tools]:not(:has([data-list-search])) { flex-wrap: wrap; }
+  [data-list-tools]:not(:has([data-list-search])) > * { flex: 1 1 30%; max-width: 240px; }
 }
 /* On a phone every button is as tall as a finger needs. */
 @media (max-width: 767px) {
