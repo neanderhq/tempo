@@ -4,6 +4,7 @@ import { parseDuration, splitByLocalDate, validateCapturedInterval } from '../..
 import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, type Tx } from '../../lib/timesheet';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
 import { validateEntryTarget, validateWorkDates } from '../../lib/time-entry-validation';
+import { workingTimezone } from '../../lib/validation';
 import type { Database } from '../../db';
 
 type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown };
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
     if (!body.projectId || !body.workDate) return jsonError('Project and work date are required.');
     const project = await requireTargetProject(db, actor, member.id, body.projectId);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
-    const memberTimezone = member.timezone ?? company?.timezone ?? 'UTC';
+    const memberTimezone = workingTimezone(member.timezone, company?.timezone);
     const targetError = await validateEntryTarget(db, actor.companyId, member, project, body.workDate, memberTimezone, company?.cutoffLockDate ?? null, member.id !== actor.memberId);
     if (targetError) return jsonError(targetError.message, targetError.status);
     const taskBillable = body.taskId ? (await requireEntryTask(db, actor.companyId, body.projectId, body.taskId)).billable : undefined;
@@ -120,18 +121,20 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
       }
     }
     let segment: ReturnType<typeof splitByLocalDate>[number] | undefined;
-    // Existing captured intervals remain authoritative even for a notes-only edit.
-    if (!body.deleted && (body.startedAt !== undefined || body.endedAt !== undefined || entry.startedAt || entry.endedAt)) {
-      const start = body.startedAt !== undefined ? new Date(body.startedAt) : entry.startedAt;
-      const end = body.endedAt !== undefined ? new Date(body.endedAt) : entry.endedAt;
+    const captured = Boolean(entry.startedAt || entry.endedAt);
+    const start = body.startedAt !== undefined ? new Date(body.startedAt) : entry.startedAt;
+    const end = body.endedAt !== undefined ? new Date(body.endedAt) : entry.endedAt;
+    // Captured time keeps its day and length until its own times change. A corrected time zone never moves it to another day.
+    const timesChanged = start?.getTime() !== entry.startedAt?.getTime() || end?.getTime() !== entry.endedAt?.getTime();
+    if (!body.deleted && timesChanged) {
       if (!start || !end) return jsonError('Both startedAt and endedAt are required for an interval.');
       validateCapturedInterval(start, end);
-      const segments = splitByLocalDate(start, end, entryMember.timezone ?? company?.timezone ?? 'UTC');
+      const segments = splitByLocalDate(start, end, workingTimezone(entryMember.timezone, company?.timezone));
       if (segments.length !== 1) return jsonError('An edited interval must fit within one local day.', 409);
       segment = segments[0];
     }
-    const workDate = body.deleted ? entry.workDate : segment?.workDate ?? body.workDate ?? entry.workDate;
-    const seconds = segment?.seconds ?? body.seconds ?? (body.duration ? parseDuration(body.duration) : undefined);
+    const workDate = body.deleted ? entry.workDate : segment?.workDate ?? (captured ? entry.workDate : body.workDate ?? entry.workDate);
+    const seconds = segment?.seconds ?? (captured ? undefined : body.seconds ?? (body.duration ? parseDuration(body.duration) : undefined));
     if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400)) return jsonError('Duration must be between one second and 24 hours.');
     const result = await db.transaction(async (tx) => {
       const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, workDate], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
@@ -160,7 +163,7 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
         values.startedAt = segment.startedAt; values.endedAt = segment.endedAt;
       }
       if (values.workDate) {
-        const today = new Intl.DateTimeFormat('en-CA', { timeZone: entryMember.timezone ?? company?.timezone ?? 'UTC' }).format(new Date());
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: workingTimezone(entryMember.timezone, company?.timezone) }).format(new Date());
         const max = new Date(`${today}T00:00:00Z`); max.setUTCDate(max.getUTCDate() + 1);
         if (values.workDate > max.toISOString().slice(0, 10)) throw new Response('Work date cannot be more than one day in the future.', { status: 400 });
       }

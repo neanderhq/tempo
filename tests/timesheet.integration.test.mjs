@@ -141,7 +141,7 @@ for (const resubmitAction of ['submit', 'resubmit']) {
       ]));
     } finally {
       if (companyId) {
-        for (const table of ['audit_events', 'timesheet_revisions', 'timesheets', 'time_entries', 'project_members', 'tasks', 'projects', 'clients', 'members']) {
+        for (const table of ['delivery_attempts', 'delivery_jobs', 'audit_events', 'timesheet_revisions', 'timesheets', 'time_entries', 'project_members', 'tasks', 'projects', 'clients', 'members']) {
           await pool.query(`DELETE FROM ${table} WHERE company_id=$1`, [companyId]);
         }
         await pool.query('DELETE FROM companies WHERE id=$1', [companyId]);

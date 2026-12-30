@@ -8,6 +8,8 @@ const copy: Record<string, { heading: string; action: string }> = {
   invitation: { heading: "You're invited to a Neander Time Tracking workspace", action: 'Accept invitation' },
   password_reset: { heading: 'Reset your password', action: 'Choose a new password' },
   submission_due: { heading: 'Your timesheet is due', action: 'Open Neander Time Tracking' },
+  week_returned: { heading: 'Your week needs a change', action: 'Open this week' },
+  week_reopened: { heading: 'Your week is open again', action: 'Open this week' },
   review_due: { heading: 'A timesheet is waiting for your review', action: 'Review timesheets' },
 };
 

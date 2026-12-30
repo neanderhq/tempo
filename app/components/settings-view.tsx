@@ -2,6 +2,8 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { AppShell, Company, ErrorNote, Role, Viewer } from './app-shell';
+import { ZonePicker } from './zone-picker';
+import { isValidTimezone } from '../lib/validation';
 import { ApiError, apiRequest, errorMessage, sendJson } from '../lib/client-api';
 
 export type Person = { id: string; userId: string; role: Role; managerId: string | null; teamId: string | null; timezone: string | null; active: boolean; name: string | null; email: string | null };
@@ -10,7 +12,6 @@ type Project = { id: string; name: string; code: string; clientId: string; billa
 type Team = { id: string; name: string; managerId: string | null };
 
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const timezones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
 export const personName = (person?: Person | null) => person ? person.name ?? person.email ?? 'Unnamed person' : 'Nobody';
 
 export async function loadPeople() {
@@ -71,7 +72,6 @@ function Settings({ viewer }: { viewer: Viewer }) {
 
   return <>
     <ErrorNote message={error} />
-    <datalist id="timezones">{timezones.map((zone) => <option key={zone} value={zone} />)}</datalist>
     <div className="settings-grid">
       <Profile viewer={viewer} company={company} />
       <Sessions />
@@ -90,7 +90,8 @@ function Profile({ viewer, company }: { viewer: Viewer; company: Company }) {
   const nameAction = useAction();
   async function save(event: FormEvent) {
     event.preventDefault();
-    await action.run(() => sendJson('/api/members', 'PATCH', { id: viewer.member.id, timezone: timezone.trim() || null }), 'Your timezone is saved.', 'Could not save your timezone.');
+    await action.run(() => sendJson('/api/members', 'PATCH', { id: viewer.member.id, timezone: timezone.trim() || null }), 'Your time zone is saved.', 'Could not save your time zone.');
+    window.dispatchEvent(new Event('tempo:viewer-updated'));
   }
   async function saveName(event: FormEvent) {
     event.preventDefault();
@@ -100,7 +101,7 @@ function Profile({ viewer, company }: { viewer: Viewer; company: Company }) {
   }
   return <section className="panel"><p className="eyebrow">You</p><h2>{viewer.session.user.name}</h2><p className="muted">{viewer.session.user.email} · {viewer.member.role}</p>
     <form className="form-grid" onSubmit={saveName}><label>Your name<input required minLength={1} maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label><button className="outline-button" disabled={nameAction.busy}>Save name</button><Messages error={nameAction.error} notice={nameAction.notice} /></form>
-    <form className="form-grid" onSubmit={save}><label>Your timezone<input list="timezones" value={timezone} onChange={(event) => setTimezone(event.target.value)} placeholder={`Company default (${company.timezone})`} /></label><button className="outline-button" disabled={action.busy}>Save timezone</button></form>
+    <form className="form-grid" onSubmit={save}><div className="zone-field"><span>Your time zone</span><ZonePicker label="Your time zone" value={timezone} onChange={setTimezone} empty={`Same as the company (${company.timezone.replaceAll('_', ' ')})`} />{timezone && !isValidTimezone(timezone) && <small className="field-problem">“{timezone}” is not a time zone the app knows. Until you choose one, the company’s is used. Your earlier entries stay on their days.</small>}</div><button className="outline-button" disabled={action.busy}>Save timezone</button></form>
     <Messages error={action.error} notice={action.notice} /></section>;
 }
 
@@ -128,7 +129,7 @@ function CompanySettings({ viewer, company, people, onSaved }: { viewer: Viewer;
   return <section className="panel"><p className="eyebrow">Company</p><h2>Company settings</h2>
     <form className="form-grid" onSubmit={save}>
       <label>Name<input required value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-      <label>Timezone<input required list="timezones" value={draft.timezone} onChange={(event) => setDraft({ ...draft, timezone: event.target.value })} /></label>
+      <div className="zone-field"><span>Time zone</span><ZonePicker label="Company time zone" value={draft.timezone} onChange={(zone) => setDraft({ ...draft, timezone: zone })} /></div>
       <label>Week starts on<select value={draft.weekStart} onChange={(event) => setDraft({ ...draft, weekStart: Number(event.target.value) })}>{weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
       <label>Lock time on or before<input type="date" value={draft.cutoffLockDate} onChange={(event) => setDraft({ ...draft, cutoffLockDate: event.target.value })} /></label>
       <label>Fallback approver<select value={draft.fallbackApproverId} onChange={(event) => setDraft({ ...draft, fallbackApproverId: event.target.value })}><option value="">None (an admin reviews)</option>{people.filter((person) => person.active).map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>

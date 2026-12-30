@@ -1,13 +1,18 @@
 import { and, desc, eq } from 'drizzle-orm';
-import { members, timesheetRevisions, timesheets } from '../../db/schema';
+import { authUser, members, timesheetRevisions, timesheets } from '../../db/schema';
 import type { Database } from '../../db';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
 import { audit, companyFor, conflictResponse, lockTimesheet, readTimesheet, recordRevision, reviewerFor, snapshotForWeek, weekStartForDate } from '../../lib/timesheet';
 import type { Tx } from '../../lib/timesheet';
+import { canApproveOwnWeek } from '../../lib/timesheet';
+import { queueWeekMail } from '../../lib/jobs';
 
 type Body = { action?: 'submit' | 'return' | 'resubmit' | 'approve' | 'reopen' | 'withdraw'; memberId?: string; weekStartDate?: string; workDate?: string; comment?: string; reason?: string; expectedVersion?: number; clientInput?: unknown };
 
 class TimesheetConflict extends Error {}
+
+const maxComment = 2000;
+const ownApprovalNote = 'approved own week, no other reviewer';
 
 function virtualDraft(companyId: string, memberId: string, weekStartDate: string) {
   return {
@@ -37,7 +42,12 @@ export async function GET(request: Request) {
     const [returned] = stored?.state === 'changes_requested' ? await db.select({ comment: timesheetRevisions.comment }).from(timesheetRevisions)
       .where(and(eq(timesheetRevisions.companyId, actor.companyId), eq(timesheetRevisions.timesheetId, stored.id), eq(timesheetRevisions.state, 'changes_requested')))
       .orderBy(desc(timesheetRevisions.createdAt)).limit(1) : [];
-    return jsonOk({ timesheet, ...snapshot, returnComment: returned?.comment ?? null });
+    // Who did what with this week, newest first, so a reviewer sees the whole story before deciding.
+    const history = stored ? await db.select({ id: timesheetRevisions.id, state: timesheetRevisions.state, comment: timesheetRevisions.comment, createdAt: timesheetRevisions.createdAt, actorId: timesheetRevisions.actorId, actorName: authUser.name })
+      .from(timesheetRevisions).leftJoin(members, eq(members.id, timesheetRevisions.actorId)).leftJoin(authUser, eq(authUser.id, members.userId))
+      .where(and(eq(timesheetRevisions.companyId, actor.companyId), eq(timesheetRevisions.timesheetId, stored.id))).orderBy(desc(timesheetRevisions.createdAt)) : [];
+    const ownApproval = member.id === actor.memberId && await canApproveOwnWeek(db, actor.companyId, member.id);
+    return jsonOk({ timesheet, ...snapshot, returnComment: returned?.comment ?? null, history, ownApproval });
   });
 }
 
@@ -75,6 +85,7 @@ export async function POST(request: Request) {
       }
       if (body.action === 'return') {
         if (!body.comment?.trim()) throw jsonError('A comment is required when returning a timesheet.');
+        if (body.comment.length > maxComment) throw jsonError(`Keep the comment under ${maxComment} characters.`);
         requireRole(actor, ['admin', 'manager']);
         const reviewer = await reviewerFor(tx, actor.companyId, member.id);
         if (actor.role !== 'admin' && reviewer?.id !== actor.memberId) throw new Response('Only the assigned reviewer can return this timesheet.', { status: 403 });
@@ -82,26 +93,31 @@ export async function POST(request: Request) {
         const [updated] = await tx.update(timesheets).set({ state: 'changes_requested', reviewerId: actor.memberId, reviewedAt: new Date(), version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
         await recordRevision(tx, updated, actor.memberId, body.comment.trim());
         await audit(tx, actor.companyId, actor.memberId, 'return', current.id, { comment: body.comment.trim() });
+        await queueWeekMail(tx, 'week_returned', updated, actor.memberId, body.comment.trim());
         return updated;
       }
       if (body.action === 'approve') {
         requireRole(actor, ['admin', 'manager']);
         const reviewer = await reviewerFor(tx, actor.companyId, member.id);
-        if (actor.memberId === member.id) throw jsonError('You cannot approve your own timesheet.', 403);
+        // The only exception: nobody else can. It ends as soon as a second admin or a manager for this person exists.
+        const own = actor.memberId === member.id;
+        if (own && !await canApproveOwnWeek(tx, actor.companyId, member.id)) throw jsonError('Somebody else has to approve your own week.', 403);
         if (actor.role !== 'admin' && reviewer?.id !== actor.memberId) throw new Response('Only the assigned reviewer can approve this timesheet.', { status: 403 });
         if (current.state !== 'submitted') throw new TimesheetConflict('Only submitted timesheets can be approved.');
         const [updated] = await tx.update(timesheets).set({ state: 'approved', reviewerId: actor.memberId, reviewedAt: new Date(), version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
-        await recordRevision(tx, updated, actor.memberId, 'approved');
-        await audit(tx, actor.companyId, actor.memberId, 'approve', current.id, { revision: updated.revision });
+        await recordRevision(tx, updated, actor.memberId, own ? ownApprovalNote : 'approved');
+        await audit(tx, actor.companyId, actor.memberId, 'approve', current.id, { revision: updated.revision, ...(own ? { ownWeek: true } : {}) });
         return updated;
       }
       if (body.action === 'reopen') {
         requireRole(actor, ['admin']);
         if (!body.reason?.trim()) throw jsonError('A reason is required when reopening a timesheet.');
+        if (body.reason.length > maxComment) throw jsonError(`Keep the reason under ${maxComment} characters.`);
         if (current.state !== 'approved') throw new TimesheetConflict('Only approved timesheets can be reopened.');
         const [updated] = await tx.update(timesheets).set({ state: 'draft', revision: current.revision + 1, submittedAt: null, submittedRevision: null, reviewerId: null, reviewedAt: null, version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
         await recordRevision(tx, updated, actor.memberId, body.reason.trim());
         await audit(tx, actor.companyId, actor.memberId, 'reopen', current.id, { reason: body.reason.trim(), revision: updated.revision });
+        await queueWeekMail(tx, 'week_reopened', updated, actor.memberId, body.reason.trim());
         return updated;
       }
       if (body.action === 'withdraw') {

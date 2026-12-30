@@ -699,7 +699,7 @@ test('invitation creation, replacement and reissue share a per-company admission
   assert.equal(rowCount, 10);
   await expectStatus(await create(otherAdmin), 201);
   await pool.query("UPDATE delivery_jobs SET created_at = now() - interval '2 minutes' WHERE company_id=$1", [companyId]);
-  const acknowledgment = { message: 'Invitation request received.' };
+  const acknowledgment = { message: 'Invitation request received.', emailReady: true };
   assert.deepEqual(await expectStatus(await create(manager, invitation.email), 202), acknowledgment);
   assert.deepEqual(await expectStatus(await create(manager), 202), acknowledgment);
 });

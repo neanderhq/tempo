@@ -5,6 +5,7 @@ import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { ZonePicker } from './zone-picker';
 import { AuthCard, ErrorNote } from './app-shell';
 import { ApiError, apiRequest, errorMessage } from '../lib/client-api';
 import { isValidPassword, passwordMin, passwordRequirement } from '../lib/password-policy';
@@ -81,7 +82,7 @@ export default function SetupView() {
       <small id="setup-password-requirement" className="muted">{passwordRequirement}</small>
       <Label>Confirm password<Input required type="password" autoComplete="new-password" minLength={passwordMin} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></Label>
       <Label>Company name<Input required maxLength={120} autoComplete="organization" value={values.companyName} onChange={(e) => change('companyName', e.target.value)} /></Label>
-      <Label>Timezone (IANA)<Input required value={values.timezone} onChange={(e) => change('timezone', e.target.value)} /></Label>
+      <div className="zone-field"><span>Time zone</span><ZonePicker label="Company time zone" value={values.timezone} onChange={(zone) => change('timezone', zone)} /></div>
       <Label>Week starts on<select value={values.weekStart} onChange={(e) => change('weekStart', e.target.value)}><option value="1">Monday</option><option value="0">Sunday</option><option value="6">Saturday</option></select></Label>
       </>}
       {error && <div ref={rejection} tabIndex={-1}><ErrorNote message={error} /></div>}

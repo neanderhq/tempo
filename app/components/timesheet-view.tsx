@@ -6,7 +6,9 @@ import { Input } from '../../components/ui/input';
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell, ErrorNote, Viewer, addDays, dayLabel, formatHours, localDate } from './app-shell';
 import { ApiError, apiRequest, errorMessage, sendJson } from '../lib/client-api';
-import { elapsedClock, pluralCount } from '../lib/display';
+import { elapsedClock, pluralCount, weekLabel } from '../lib/display';
+import { workingTimezone } from '../lib/validation';
+import { StopTimer } from './stop-timer';
 
 type Project = { id: string; name: string; code: string; clientId: string; billableDefault: boolean };
 type Task = { id: string; projectId: string; name: string; archivedAt: string | null };
@@ -24,6 +26,7 @@ const feedback = {
   submit: { pending: 'Submitting week…', done: 'Week submitted.' },
   resubmit: { pending: 'Resubmitting week…', done: 'Week resubmitted.' },
 };
+type Notice = { id: string; kind: 'returned' | 'reopened' | 'approved'; weekStartDate: string; by: string | null; reason: string | null };
 type WeekAction = keyof typeof feedback;
 type Pending = WeekAction | 'refresh' | 'timer' | 'other';
 
@@ -38,13 +41,24 @@ export default function TimesheetView() {
   return <AppShell page="timesheet" title="Weekly timesheet">{(viewer) => <Week viewer={viewer} />}</AppShell>;
 }
 
+// Emails and messages lead straight to one week.
+function weekInAddress() {
+  const week = new URLSearchParams(window.location.search).get('week');
+  return week && /^\d{4}-\d{2}-\d{2}$/.test(week) && Number.isFinite(Date.parse(week)) ? week : null;
+}
+const seenKey = 'tempo.seen-approvals';
+function seen(): string[] { try { return JSON.parse(localStorage.getItem(seenKey) ?? '[]'); } catch { return []; } }
+
 function Week({ viewer }: { viewer: Viewer }) {
-  const [anchor, setAnchor] = useState(localDate());
+  const zone = workingTimezone(viewer.member.timezone, viewer.company.timezone);
+  const [anchor, setAnchor] = useState(() => weekInAddress() ?? localDate());
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [correcting, setCorrecting] = useState(false);
   const [timesheet, setTimesheet] = useState<Timesheet | null>(null);
   const [returnComment, setReturnComment] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [now, setNow] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
   const [entries, setEntries] = useState<Entry[]>([]);
   const [timer, setTimer] = useState<Timer>(null);
   const [error, setError] = useState('');
@@ -79,6 +93,7 @@ function Week({ viewer }: { viewer: Viewer }) {
         apiRequest<Entry[]>(`/api/time-entries?from=${start}&to=${addDays(start, 6)}`),
         apiRequest<Timer>('/api/timer'),
       ]);
+      apiRequest<Notice[]>('/api/timesheets/notices').then((rows) => setNotices(rows.filter((row) => row.kind !== 'approved' || !seen().includes(row.id))), () => undefined);
       const taskRows = await Promise.all(projectRows.map((project) => apiRequest<Task[]>(`/api/tasks?projectId=${project.id}`)));
       setTimesheet(sheet.timesheet); setReturnComment(sheet.returnComment ?? null);
       setProjects(projectRows); setTasks(taskRows.flat().filter((task) => !task.archivedAt));
@@ -165,16 +180,20 @@ function Week({ viewer }: { viewer: Viewer }) {
     if (saved && confirmWithdrawSubmitted) setTimerConfirmation(null);
   }
 
+  // The person says when they really stopped. The app never fills in an end by itself.
+  const chosenEnd = useRef<Date | null>(null);
+  const forgotten = timer && now - new Date(timer.startedAt).getTime() > 86_400_000 ? { id: timer.id, startedAt: timer.startedAt } : overdueTimer;
+  const asked = forgotten ?? (correcting && timer ? { id: timer.id, startedAt: timer.startedAt } : null);
   async function resolveOverdueTimer(choice: 'stop' | 'discard', confirmWithdrawSubmitted = false) {
-    if (!overdueTimer) return;
+    if (!asked || (choice === 'stop' && !chosenEnd.current)) return;
     await run(async () => {
-      const timerId = overdueTimer.id;
+      const timerId = asked.id;
       const request = { timerId, stopRequestId: stopRequestId(timerId) };
-      const endedAt = new Date(new Date(overdueTimer.startedAt).getTime() + 86_400_000).toISOString();
+      const endedAt = chosenEnd.current?.toISOString();
       await sendJson('/api/timer', 'POST', choice === 'stop' ? {
         ...request, action: 'stop', endedAt, ...(confirmWithdrawSubmitted ? { confirmWithdrawSubmitted: true } : {}),
       } : { ...request, action: 'discard' });
-      stopRequest.current = null; setOverdueTimer(null); setTimerConfirmation(null); await load(anchor);
+      stopRequest.current = null; setOverdueTimer(null); setCorrecting(false); chosenEnd.current = null; setTimerConfirmation(null); await load(anchor);
     }, 'The timer request failed.');
   }
 
@@ -206,6 +225,7 @@ function Week({ viewer }: { viewer: Viewer }) {
     setSuccess('');
     setError('');
     setEditing(null);
+    window.history.replaceState(null, '', date === localDate() ? '/' : `/?week=${date}`);
     setAnchor(date);
   }
 
@@ -253,16 +273,22 @@ function Week({ viewer }: { viewer: Viewer }) {
         <Link className="outline-button" href="/invitations">Invite teammates</Link>
       </div>
     </section>}
-    <ErrorNote message={error} />
+    <ErrorNote message={asked ? '' : error} />
     {refreshNeeded && <button className="outline-button" disabled={pending !== null}
       onClick={() => void run(() => refreshAfterWrite(refreshNeeded), 'Unable to refresh this week.', 'refresh')}>
       {pending === 'refresh' ? 'Refreshing week…' : 'Refresh week'}
     </button>}
-    {timerConfirmation && <div className="timer-confirmation" role="alertdialog" aria-modal="true" aria-labelledby="timer-confirm-title" aria-describedby="timer-confirm-copy" tabIndex={-1} ref={confirmationRef}><h2 id="timer-confirm-title">Keep this week submitted?</h2><p id="timer-confirm-copy">This week is submitted for approval. {timerConfirmation.action === 'stop' ? 'Saving this timer will withdraw it to Draft and you will need to submit it again.' : 'Starting a timer will not change it yet, but saving the timer will withdraw it to Draft.'}</p><div className="button-row">{timerConfirmation.action === 'stop' ? <><button className="stop-button" disabled={busy} onClick={() => overdueTimer ? void resolveOverdueTimer('stop', true) : void toggleTimer(true)}>Withdraw to Draft and save</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button><button className="quiet-button" disabled={busy} onClick={() => void (overdueTimer ? resolveOverdueTimer('discard') : discardRunningTimer(timerConfirmation.timerId))}>Discard timer</button></> : <><button className="start-button" disabled={busy} onClick={() => void toggleTimer(true)}>Start anyway</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button></>}</div></div>}
-    {overdueTimer && <div className="error-message" role="alert"><p>This timer has run for more than 24 hours since {new Date(overdueTimer.startedAt).toLocaleString()}. Save the first 24 hours or discard it.</p><div className="button-row"><button className="outline-button" disabled={busy} onClick={() => void resolveOverdueTimer('stop')}>Save first 24 hours</button><button className="quiet-button" disabled={busy} onClick={() => void resolveOverdueTimer('discard')}>Discard timer</button></div></div>}
+    {timerConfirmation && <div className="timer-confirmation" role="alertdialog" aria-modal="true" aria-labelledby="timer-confirm-title" aria-describedby="timer-confirm-copy" tabIndex={-1} ref={confirmationRef}><h2 id="timer-confirm-title">Keep this week submitted?</h2><p id="timer-confirm-copy">This week is submitted for approval. {timerConfirmation.action === 'stop' ? 'Saving this timer will withdraw it to Draft and you will need to submit it again.' : 'Starting a timer will not change it yet, but saving the timer will withdraw it to Draft.'}</p><div className="button-row">{timerConfirmation.action === 'stop' ? <><button className="stop-button" disabled={busy} onClick={() => asked ? void resolveOverdueTimer('stop', true) : void toggleTimer(true)}>Withdraw to Draft and save</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button><button className="quiet-button" disabled={busy} onClick={() => void (asked ? resolveOverdueTimer('discard') : discardRunningTimer(timerConfirmation.timerId))}>Discard timer</button></> : <><button className="start-button" disabled={busy} onClick={() => void toggleTimer(true)}>Start anyway</button><button className="quiet-button" disabled={busy} onClick={() => setTimerConfirmation(null)}>Keep submitted</button></>}</div></div>}
+    {asked && <section className="panel" aria-label="End time of the timer"><h2>{forgotten ? 'Your timer has been running for more than a day' : 'When did you stop?'}</h2><StopTimer key={asked.id} startedAt={asked.startedAt} zone={zone} busy={busy} refused={error} onSave={(end) => { chosenEnd.current = end; void resolveOverdueTimer('stop'); }} onDiscard={() => { if (window.confirm('Discard this timer? Its time is not saved.')) void resolveOverdueTimer('discard'); }} onCancel={forgotten ? undefined : () => setCorrecting(false)} /></section>}
+    {notices.filter((item) => item.weekStartDate !== weekStart || item.kind === 'reopened').map((item) => <div key={item.id} className={item.kind === 'approved' ? 'auth-message week-notice' : 'error-message week-notice'} role="status">
+      <p>{item.kind === 'returned' ? `${item.by ?? 'Your reviewer'} sent back your week of ${weekLabel(item.weekStartDate)}` : item.kind === 'reopened' ? `${item.by ?? 'An admin'} opened your approved week of ${weekLabel(item.weekStartDate)} again` : `Your week of ${weekLabel(item.weekStartDate)} is approved`}{item.reason ? `: “${item.reason}”` : '.'}</p>
+      <div className="button-row">{item.weekStartDate !== weekStart && item.kind !== 'approved' && <button className="outline-button" disabled={busy} onClick={() => goToWeek(item.weekStartDate)}>Open this week</button>}
+        {item.kind === 'approved' && <button className="quiet-button" onClick={() => { localStorage.setItem(seenKey, JSON.stringify([...seen(), item.id].slice(-100))); setNotices((current) => current.filter((row) => row.id !== item.id)); }}>Got it</button>}</div>
+    </div>)}
     <section className="content-grid">
-      <article className="hero-card"><div><p className="eyebrow">Timer</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? `${projectById.get(timer.projectId)?.name ?? 'Project'} · since ${new Date(timer.startedAt).toLocaleTimeString()} · ${elapsedClock(timer.startedAt, now)}` : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Timer project" value={timerProject} onChange={(event) => setTimerProject(event.target.value)} disabled={!projects.length || Boolean(timer)}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projectOptions}</select><select aria-label="Timer task" value={timerTaskId} onChange={(event) => setSelectedTimerTask(event.target.value)} disabled={Boolean(timer)}><option value="">No task</option>{timerTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || (!timer && !timerProject)}>{pending === 'timer' ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button>
-      {timer && !overdueTimer && !timerConfirmation && <button className="quiet-button" disabled={busy} onClick={() => void discardRunningTimer(timer.id)}>Discard timer</button>}
+      <article className="hero-card"><div><p className="eyebrow">Timer</p><h2>{timer ? 'Timer is running' : 'Ready when you are'}</h2><p className="muted">{timer ? `${projectById.get(timer.projectId)?.name ?? 'Project'} · since ${new Date(timer.startedAt).toLocaleTimeString()} · ${elapsedClock(timer.startedAt, now)}` : 'Choose a project and start tracking'}</p></div><div className="timer-controls"><select aria-label="Timer project" value={timerProject} onChange={(event) => setTimerProject(event.target.value)} disabled={!projects.length || Boolean(timer)}><option value="">{projects.length ? 'Select a project' : 'No projects available'}</option>{projectOptions}</select><select aria-label="Timer task" value={timerTaskId} onChange={(event) => setSelectedTimerTask(event.target.value)} disabled={Boolean(timer)}><option value="">No task</option>{timerTasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}</select><button className={timer ? 'stop-button' : 'start-button'} onClick={() => void toggleTimer()} disabled={busy || Boolean(asked) || (!timer && !timerProject)}>{pending === 'timer' ? 'Saving…' : timer ? 'Stop timer' : 'Start timer'}</button>
+      {timer && !asked && !timerConfirmation && <button className="quiet-button" disabled={busy} onClick={() => setCorrecting(true)}>I stopped earlier</button>}
+      {timer && !asked && !timerConfirmation && <button className="quiet-button" disabled={busy} onClick={() => void discardRunningTimer(timer.id)}>Discard timer</button>}
       </div></article>
       <div className="metric-row"><div><span className="metric-label"><CalendarDays size={16} aria-hidden="true" />This week</span><strong>{formatHours(totalSeconds)}</strong><small>{pluralCount(entries.length, 'entry', 'entries')}</small></div><div><span className="metric-label"><Clock3 size={16} aria-hidden="true" />Today</span><strong>{formatHours(daySeconds(today))}</strong><small title={viewer.member.timezone ?? viewer.company.timezone}>{(viewer.member.timezone ?? viewer.company.timezone).split('/').at(-1)?.replaceAll('_', ' ')} time</small></div><div><span className="metric-label"><ClipboardCheck size={16} aria-hidden="true" />Status</span><strong className="state-text">{timesheet ? stateLabel[timesheet.state] : '…'}</strong><small>Revision {timesheet?.revision ?? 1}</small></div></div>
       <section className="panel week-panel" id="entries">

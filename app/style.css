@@ -304,3 +304,37 @@ input[type="date"], input[type="file"] { min-width: 0; max-width: 100%; }
 
 .auth-card:has(.setup-sign-in) :is(a, button, input, select, [tabindex]) { scroll-margin-block: 10px; }
 .auth-card:has(.setup-sign-in) .error-message [data-slot="alert-description"] { color: color-mix(in oklab, var(--destructive) 85%, var(--foreground)); }
+
+/* The list of time zones, an opened week and the question about a forgotten timer. */
+.zone-field { display: grid; gap: 6px; font-size: 14px; min-width: 0; }
+[data-zone-picker] { display: flex; width: 100%; min-height: 40px; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper, #fff); padding: 0 12px; text-align: start; font: inherit; }
+[data-zone-picker] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-zone-picker] svg { width: 16px; flex: none; }
+[data-zone-list] { z-index: 60; width: min(360px, calc(100vw - 24px)); border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 6px; box-shadow: 0 12px 32px rgb(0 0 0 / .14); }
+[data-zone-list] input { width: 100%; min-height: 40px; border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; font: inherit; }
+[data-zone-list] [role=listbox] { max-height: 280px; overflow-y: auto; margin-top: 6px; }
+[data-zone-list] [role=option] { display: flex; min-height: 36px; align-items: center; gap: 8px; border-radius: 8px; padding: 0 10px; cursor: pointer; font-size: 14px; }
+[data-zone-list] [role=option] span { flex: 1; min-width: 0; }
+[data-zone-list] [role=option] svg { width: 16px; }
+[data-zone-list] [data-active] { background: #f3f4f6; }
+[data-zone-list] p { padding: 12px; font-size: 14px; }
+.field-problem { color: #b42318; }
+[data-week-detail] { flex-basis: 100%; display: grid; gap: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
+[data-week-totals] { display: flex; flex-wrap: wrap; gap: 32px; margin: 0; }
+[data-week-totals] dd { margin: 0; font-weight: 600; }
+[data-week-day] h3 { display: flex; justify-content: space-between; font-size: 14px; margin: 0 0 4px; }
+[data-week-day] ul, [data-week-history] ol { list-style: none; margin: 0; padding: 0; }
+[data-week-day] li { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); }
+[data-week-day] p, [data-week-history] p { margin: 4px 0 0; overflow-wrap: anywhere; }
+[data-week-day] small, [data-week-history] small { display: block; }
+[data-week-history] li { padding: 8px 0; border-top: 1px solid var(--line); }
+[data-week-history] h3 { font-size: 14px; margin: 0 0 4px; }
+[data-stop-timer] { display: grid; gap: 12px; margin-top: 12px; }
+[data-stop-timer] > div { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+[data-stop-timer] label { display: grid; gap: 6px; }
+[data-stop-timer] :is(input, select) { min-height: 40px; border: 1px solid var(--line); border-radius: 10px; padding-inline: 12px; }
+[data-stop-timer] input { width: 110px; }
+.workspace > .panel:has([data-stop-timer]) { margin-bottom: 16px; }
+.week-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.week-notice p { margin: 0; min-width: 0; flex: 1 1 260px; overflow-wrap: anywhere; }
+@media (max-width: 720px) { :is(.entry-row.wrap, .review-row) .entry-main { flex: 1 0 100%; } }

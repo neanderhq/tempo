@@ -75,6 +75,15 @@ export async function reviewerFor(db: Database | Tx, companyId: string, memberId
   return admin ?? null;
 }
 
+/** Only for an admin whom nobody else can review: no other active admin, and no manager or stand-in who may approve. */
+export async function canApproveOwnWeek(db: Database | Tx, companyId: string, memberId: string) {
+  const admins = await db.select({ id: members.id }).from(members).where(and(eq(members.companyId, companyId), eq(members.role, 'admin'), eq(members.active, true))).limit(2);
+  if (admins.length !== 1 || admins[0].id !== memberId) return false;
+  const reviewer = await reviewerFor(db, companyId, memberId);
+  // A stand-in who is a plain member cannot approve anything, so that person does not count as a reviewer.
+  return !reviewer || reviewer.id === memberId || reviewer.role === 'member';
+}
+
 export async function lockMutationWeeks(tx: Tx, companyId: string, memberId: string, dates: string[], weekStart: number, cutoffLockDate: string | null) {
   const unique = [...new Set(dates)].sort();
   if (cutoffLockDate && unique.some((date) => date <= cutoffLockDate)) throw new Response('The company cutoff locks this date.', { status: 409 });
@@ -99,7 +108,7 @@ export async function invalidateSubmitted(tx: Tx, actorId: string, locked: Array
 // Call inside the mutation transaction after lockMutationWeeks so concurrent writers for the same person serialize.
 export async function assertNoOverlap(tx: Tx, companyId: string, memberId: string, start: Date, end: Date, ignoreId?: string) {
   const [overlap] = await tx.select({ id: timeEntries.id }).from(timeEntries).where(and(eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, memberId), isNull(timeEntries.deletedAt), lt(timeEntries.startedAt, end), gt(timeEntries.endedAt, start), ignoreId ? ne(timeEntries.id, ignoreId) : undefined)).limit(1);
-  if (overlap) throw new Response('The interval overlaps an existing time entry.', { status: 409 });
+  if (overlap) throw new Response('You already have timed work in these hours. Choose other times, or change that entry first.', { status: 409 });
 }
 
 export async function assertDailyTotals(tx: Tx, companyId: string, memberId: string, additions: Array<{ date: string; seconds: number }>, replacing?: { id: string; date: string; seconds: number }) {

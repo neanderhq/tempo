@@ -3,6 +3,7 @@ import type { Database } from '../../db';
 import { companies, members, tasks, timeEntries, timers, timesheets } from '../../db/schema';
 import { splitByLocalDate, validateCapturedInterval } from '../../lib/time';
 import { audit, assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, weekStartForDate } from '../../lib/timesheet';
+import { workingTimezone } from '../../lib/validation';
 import { jsonError, jsonOk, readJson, requireActor, requireProjectAccess, runRoute } from '../../lib/api';
 
 type TimerBody = { action?: 'start' | 'stop' | 'discard'; projectId?: string; taskId?: string | null; timerId?: string; notes?: string; clientRequestId?: string; stopRequestId?: string; endedAt?: string; confirmWithdrawSubmitted?: boolean };
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
     if (running) return jsonError('A timer is already running for this member.', 409);
     const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId))).limit(1);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
-    const currentWeek = weekStartForDate(new Intl.DateTimeFormat('en-CA', { timeZone: member?.timezone ?? company?.timezone ?? 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()), company?.weekStart ?? 0);
+    const currentWeek = weekStartForDate(new Intl.DateTimeFormat('en-CA', { timeZone: workingTimezone(member?.timezone, company?.timezone), year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()), company?.weekStart ?? 0);
     try {
       const started = await db.transaction(async (tx) => {
         await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, actor.companyId)).for('update');
@@ -85,7 +86,7 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
   validateCapturedInterval(timer.startedAt, endedAt);
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, actor.memberId))).limit(1);
   const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
-  const segments = splitByLocalDate(timer.startedAt, endedAt, member?.timezone ?? company?.timezone ?? 'UTC');
+  const segments = splitByLocalDate(timer.startedAt, endedAt, workingTimezone(member?.timezone, company?.timezone));
   const result = await db.transaction(async (tx) => {
     const locked = await lockMutationWeeks(tx, actor.companyId, actor.memberId, segments.map((segment) => segment.workDate), company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
     const [running] = await tx.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.id, timer.id), isNull(timers.stoppedAt))).for('update');

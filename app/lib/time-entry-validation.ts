@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { projectMembers } from '../db/schema';
 import type { Database } from '../db';
+import { workingTimezone } from './validation';
 
 export function localToday(timezone: string) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -21,7 +22,7 @@ export async function validateEntryTarget(db: Database, companyId: string, membe
     const [assignment] = await db.select({ id: projectMembers.memberId }).from(projectMembers).where(and(eq(projectMembers.companyId, companyId), eq(projectMembers.projectId, project.id), eq(projectMembers.memberId, member.id))).limit(1);
     if (!assignment) return { message: 'The target member requires project membership.', status: 403 };
   }
-  const dateError = validateWorkDates([workDate], member.timezone ?? timezone);
+  const dateError = validateWorkDates([workDate], workingTimezone(member.timezone, timezone));
   if (dateError) return dateError;
   if (cutoffLockDate && workDate <= cutoffLockDate) return { message: 'The company cutoff locks this date.', status: 409 };
   return null;

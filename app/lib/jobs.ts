@@ -7,6 +7,7 @@ import { mailConfigured, managedEmail, type ManagedReceipt } from './email';
 import { renderEmail } from './email-template';
 import { isSupportedWeekDate, weekStartForDate } from './timesheet-calendar';
 import { audit, reviewerFor, type Tx } from './timesheet';
+import { weekLabel } from './display';
 import { isValidTimezone } from './validation';
 
 export function canRetryDelivery(job: { status: string; managedRequest: string | null }) {
@@ -80,6 +81,20 @@ export async function queueMail(tx: Tx | Database, input: { companyId: string | 
     createdAt: input.kind === 'password_reset' || input.kind === 'invitation' ? sql`statement_timestamp()` : undefined,
   }).onConflictDoNothing({ target: deliveryJobs.eventKey });
   return (result.rowCount ?? 0) > 0;
+}
+
+/** Tells somebody that a finished week needs them again, with the reason in the reviewer's own words. */
+export async function queueWeekMail(tx: Tx, kind: 'week_returned' | 'week_reopened', sheet: typeof timesheets.$inferSelect, actorId: string, reason: string) {
+  if (sheet.memberId === actorId) return;
+  const nameOf = (id: string) => tx.select({ name: authUser.name, email: authUser.email, active: members.active }).from(members).innerJoin(authUser, eq(authUser.id, members.userId)).where(and(eq(members.companyId, sheet.companyId), eq(members.id, id))).limit(1);
+  const [[person], [actor]] = [await nameOf(sheet.memberId), await nameOf(actorId)];
+  if (!person?.active) return;
+  const week = weekLabel(sheet.weekStartDate), by = actor?.name || 'Your reviewer';
+  await queueMail(tx, { companyId: sheet.companyId, kind, eventKey: `${kind}:${sheet.id}:${sheet.version}`, payload: {
+    to: person.email, subject: kind === 'week_returned' ? `Please change your week of ${week}` : `Your week of ${week} is open again`,
+    text: kind === 'week_returned' ? `${by} sent back your week of ${week}: “${reason}” Please change it and submit it again.` : `${by} opened your approved week of ${week} again: “${reason}” Please check it and submit it again.`,
+    link: `${appOrigin()}/?week=${sheet.weekStartDate}`, memberId: sheet.memberId, timesheetId: sheet.id, revision: sheet.revision,
+  } });
 }
 
 function localNow(now: Date, timeZone: string) {
@@ -168,13 +183,22 @@ export async function enqueueDueReminders(tx: Tx, now = new Date()) {
 async function stillWanted(db: Database | Tx, job: Pick<ClaimedJob, 'companyId' | 'kind'>, payload: MailPayload) {
   if (job.kind === 'invitation' && payload.invitationId) {
     const [invitation] = await db.select().from(companyInvitations).where(eq(companyInvitations.id, payload.invitationId)).limit(1);
-    return Boolean(invitation && invitation.status === 'pending' && invitation.expiresAt > new Date());
+    // Only the newest link is sent. An email that waited while somebody made a new one would lead nowhere.
+    const token = payload.link && URL.parse(payload.link)?.pathname.split('/').at(-1);
+    return Boolean(invitation && invitation.status === 'pending' && invitation.expiresAt > new Date()
+      && token && createHash('sha256').update(token).digest('hex') === invitation.tokenHash);
   }
   if (job.kind === 'submission_due' && job.companyId && payload.memberId && payload.weekStartDate) {
     const [member] = await db.select({ active: members.active }).from(members).where(and(eq(members.companyId, job.companyId), eq(members.id, payload.memberId))).limit(1);
     if (!member?.active) return false;
     const [sheet] = await db.select({ state: timesheets.state }).from(timesheets).where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.memberId, payload.memberId), eq(timesheets.weekStartDate, payload.weekStartDate))).limit(1);
     return !sheet || (sheet.state !== 'submitted' && sheet.state !== 'approved');
+  }
+  if (job.kind === 'week_returned' || job.kind === 'week_reopened') {
+    if (!job.companyId || !payload.timesheetId) return false;
+    const [sheet] = await db.select({ state: timesheets.state, revision: timesheets.revision, active: members.active }).from(timesheets).innerJoin(members, eq(members.id, timesheets.memberId))
+      .where(and(eq(timesheets.companyId, job.companyId), eq(timesheets.id, payload.timesheetId))).limit(1);
+    return Boolean(sheet?.active && sheet.revision === payload.revision && sheet.state === (job.kind === 'week_returned' ? 'changes_requested' : 'draft'));
   }
   if (job.kind === 'review_due') {
     if (!job.companyId || !payload.timesheetId) return false;

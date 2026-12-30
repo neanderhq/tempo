@@ -26,20 +26,20 @@ export function errorDetail(text: string) {
   return detail.length > 240 ? `${detail.slice(0, 237)}…` : detail;
 }
 
-const kept = 'Your unsent input is still here.';
+const kept = 'What you entered is still here.';
 
+// The server says what is wrong in its own words. Only when it says nothing does a general sentence stand here.
 export function describeApiError(status: number, detail = '') {
-  const reason = detail ? ` ${detail.replace(/\.?$/, '.')}` : '';
-  if (status === 400 || status === 422) return `Please check your input.${reason}`;
-  if (status === 401) return `Your session has ended. Sign in again in another tab, then retry. ${kept}`;
-  if (status === 403) return `You don't have permission to do that.${reason} ${kept}`;
-  if (status === 404) return `That item could not be found.${reason}`;
-  if (status === 409) return `This could not be saved because it conflicts with the latest data.${reason} Check the current data on screen, then try again. ${kept}`;
-  if (status === 410) return `This link is no longer valid.${reason}`;
-  if (status === 413) return 'That request is too large. Send less data at once.';
-  if (status === 429) return 'Too many requests. Wait a minute, then try again.';
-  if (status >= 500) return `Neander Time Tracking could not complete the request. Try again in a moment. ${kept}`;
-  return `The request failed (${status}).${reason}`;
+  const reason = detail.trim() ? detail.trim().replace(/[.!?…]?$/, (end) => end || '.') : '';
+  if (status === 401) return `You were signed out. Sign in again in another tab, then try once more. ${kept}`;
+  if (status === 403) return reason === 'Insufficient role.' ? 'Your role does not allow this. Ask an admin.' : reason || 'You are not allowed to do this. Ask an admin.';
+  if (status === 404) return reason || 'This is no longer there. Refresh the page.';
+  if (status === 409) return reason || `Somebody changed this at the same time. Refresh the page and try again. ${kept}`;
+  if (status === 410) return reason || 'This link no longer works. Ask for a new one.';
+  if (status === 413) return 'This is too large. Send less at once.';
+  if (status === 429) return reason || 'That was a lot at once. Wait a minute, then try again.';
+  if (status >= 500) return `Something went wrong on our side. Try again in a moment. ${kept}`;
+  return reason || `Please check what you entered. ${kept}`;
 }
 
 function headers(init?: RequestInit) {
@@ -61,7 +61,7 @@ async function failure(response: Response) {
 export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try { response = await fetch(url, { ...init, headers: headers(init) }); }
-  catch { throw new ApiError(0, `Neander Time Tracking could not reach the server. Check your connection and try again. ${kept}`, undefined); }
+  catch { throw new ApiError(0, `No connection. Check your internet and try again. ${kept}`, undefined); }
   if (!response.ok) throw await failure(response);
   return response.json() as Promise<T>;
 }
@@ -72,7 +72,7 @@ export const sendJson = <T>(url: string, method: 'POST' | 'PATCH' | 'DELETE', bo
 export async function apiDownload(url: string, init?: RequestInit) {
   let response: Response;
   try { response = await fetch(url, { ...init, headers: headers(init) }); }
-  catch { throw new ApiError(0, 'Neander Time Tracking could not reach the server. Check your connection and try again.', undefined); }
+  catch { throw new ApiError(0, 'No connection. Check your internet and try again.', undefined); }
   if (!response.ok) throw await failure(response);
   const filename = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'tempo-export.csv';
   return { blob: await response.blob(), filename };

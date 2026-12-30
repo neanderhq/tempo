@@ -8,14 +8,12 @@ const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 const respond = (status, body, headers = {}) => { globalThis.fetch = async () => new Response(body, { status, headers }); };
 
-test('400, 403 and 409 messages explain the problem and say unsent input is kept', () => {
-  assert.equal(describeApiError(400, 'Duration must be between one second and 24 hours.'), 'Please check your input. Duration must be between one second and 24 hours.');
-  assert.match(describeApiError(403, 'Insufficient role'), /^You don't have permission to do that\. Insufficient role\. Your unsent input is still here\.$/);
-  const conflict = describeApiError(409, 'The company cutoff locks this date.');
-  assert.match(conflict, /conflicts with the latest data\. The company cutoff locks this date\./);
-  assert.match(conflict, /Check the current data on screen, then try again\./);
-  assert.match(conflict, /Your unsent input is still here\.$/);
-  assert.match(describeApiError(500), /Neander Time Tracking could not complete the request/);
+test('a refusal is the server’s own sentence, and without one it says what to do', () => {
+  assert.equal(describeApiError(400, 'Duration must be between one second and 24 hours.'), 'Duration must be between one second and 24 hours.');
+  assert.equal(describeApiError(403, 'Insufficient role'), 'Your role does not allow this. Ask an admin.');
+  assert.equal(describeApiError(409, 'The company cutoff locks this date'), 'The company cutoff locks this date.');
+  assert.match(describeApiError(409), /Refresh the page and try again\. What you entered is still here\.$/);
+  assert.match(describeApiError(500), /went wrong on our side/);
   assert.doesNotMatch(describeApiError(500, 'stack trace at db.ts'), /stack trace/);
 });
 
@@ -32,7 +30,7 @@ test('apiRequest rejects a 409 with a readable ApiError that keeps the server bo
   await assert.rejects(sendJson('/api/timesheets', 'POST', { action: 'return' }), (error) => {
     assert.ok(error instanceof ApiError);
     assert.equal(error.status, 409);
-    assert.match(error.message, /Timesheet changed in another tab\..*Your unsent input is still here\./);
+    assert.match(error.message, /^Timesheet changed in another tab\.$/);
     assert.deepEqual(error.body.unsentInput, { comment: 'fix Tuesday' });
     return true;
   });
@@ -40,9 +38,9 @@ test('apiRequest rejects a 409 with a readable ApiError that keeps the server bo
 
 test('apiRequest turns plain-text 403 and network failures into messages', async () => {
   respond(403, 'Insufficient role');
-  await assert.rejects(apiRequest('/api/review'), { status: 403, message: "You don't have permission to do that. Insufficient role. Your unsent input is still here." });
+  await assert.rejects(apiRequest('/api/review'), { status: 403, message: 'Your role does not allow this. Ask an admin.' });
   globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
-  await assert.rejects(apiRequest('/api/me'), { status: 0, message: /could not reach the server/ });
+  await assert.rejects(apiRequest('/api/me'), { status: 0, message: /^No connection\./ });
 });
 
 test('apiRequest retains actionable details from a plain-text setup failure', async () => {
@@ -69,5 +67,5 @@ test('downloads keep the Tempo export filename and report refusals', async () =>
   assert.equal(file.filename, 'tempo-entries.csv');
   assert.match(await file.blob.text(), /entry_id/);
   respond(400, '{"error":"from and to are required."}');
-  await assert.rejects(apiDownload('/api/exports?kind=entries'), { status: 400, message: 'Please check your input. from and to are required.' });
+  await assert.rejects(apiDownload('/api/exports?kind=entries'), { status: 400, message: 'from and to are required.' });
 });

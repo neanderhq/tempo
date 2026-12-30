@@ -4,7 +4,7 @@ import { jsonError, jsonOk, pagination, requireActor, runRoute } from '../../lib
 import { weekStartForDate } from '../../lib/timesheet';
 import { reviewedMembersPredicate } from '../../lib/visibility';
 import { reminderDueAt } from '../../lib/jobs';
-import { ValidationError } from '../../lib/validation';
+import { ValidationError, workingTimezone } from '../../lib/validation';
 
 const buckets = ['missing', 'submitted', 'changes_requested', 'approved'] as const;
 type Bucket = typeof buckets[number];
@@ -32,6 +32,7 @@ export async function GET(request: Request) {
     const { db, actor } = await requireActor(request);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     if (!company) throw new Response('Company not found', { status: 404 });
+    const zone = workingTimezone(company.timezone);
     // A plain member only reviews anyone when the company names them as fallback approver.
     if (actor.role === 'member' && company.fallbackApproverId !== actor.memberId) throw new Response('Insufficient role', { status: 403 });
 
@@ -66,13 +67,13 @@ export async function GET(request: Request) {
       .where(and(sheetFilters, sql`${timesheets.state} <> 'draft'`)).groupBy(timesheets.state);
 
     // Missing: an active person with no current submission (no timesheet or a draft) for a week whose due time has passed.
-    const currentWeek = weekStartForDate(localToday(company.timezone), company.weekStart);
+    const currentWeek = weekStartForDate(localToday(zone), company.weekStart);
     const lastWeek = toWeek && toWeek < currentWeek ? toWeek : currentWeek;
     const firstWeek = fromWeek ?? lastWeek;
     const weeks: string[] = [];
     for (let week = firstWeek; week <= lastWeek; week = addDays(week, 7)) {
       if (weeks.length === maxMissingWeeks) return jsonError(`Choose a date range of at most ${maxMissingWeeks} weeks.`);
-      if (reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, company.timezone) <= new Date()) weeks.push(week);
+      if (reminderDueAt(week, company.weekStart, company.reminderSubmitWeekday, company.reminderSubmitHour, zone, company.reminderSubmitMinute) <= new Date()) weeks.push(week);
     }
     const onProject = (projectId || clientId) ? sql`and exists (select 1 from ${projectMembers} inner join ${projects} on ${projects.companyId} = ${projectMembers.companyId} and ${projects.id} = ${projectMembers.projectId}
       where ${projectMembers.companyId} = ${members.companyId} and ${projectMembers.memberId} = ${members.id}

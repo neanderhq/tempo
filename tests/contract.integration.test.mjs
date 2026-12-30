@@ -27,6 +27,7 @@ const invitationRoute = await import('../app/api/invitations/route.ts');
 const authHttp = await import('../app/api/auth/[...all]/route.ts');
 const { passwordResetRequestPath } = await import('../app/lib/auth-paths.ts');
 const { unseal } = await import('../app/lib/jobs.ts');
+const { mailConfigured } = await import('../app/lib/email.ts');
 
 const transition = (actor, body) => call(timesheetRoute.POST, actor, '/api/timesheets', { body });
 const submit = async (actor, weekStartDate, action = 'submit') => expectStatus(await transition(actor, { action, weekStartDate }), 200);
@@ -710,7 +711,7 @@ test('manager invitations require mailbox proof for enrollment and the invited s
   const email = `${randomUUID()}@tempo.test`;
   const create = async (actor) => {
     const acknowledgment = await expectStatus(await call(invitationRoute.POST, actor, '/api/invitations', { body: { email } }), 202);
-    assert.deepEqual(acknowledgment, { message: 'Invitation request received.' });
+    assert.deepEqual(acknowledgment, { message: 'Invitation request received.', emailReady: mailConfigured() });
     const { rows: [job] } = await pool.query(`
       SELECT j.payload FROM company_invitations i JOIN delivery_jobs j
         ON j.company_id=i.company_id AND j.event_key='invitation:' || i.id
@@ -828,7 +829,7 @@ test('a busy invitation returns promptly while its first enrollment commits one 
   assert.equal(await count("SELECT count(*)::int AS n FROM verification WHERE id=$1 AND identifier='tempo-invite:consumed'", [`tempo-invite:${invitation.id}`]), 1);
 });
 
-test('a manager can replace a legacy pending invitation once without changing its assignment', async () => {
+test('a manager can send a pending invitation again until it is used, without changing its assignment', async () => {
   const companyId = await company();
   const manager = await person(companyId, 'manager');
   const otherManager = await person(companyId, 'manager');
@@ -857,8 +858,7 @@ test('a manager can replace a legacy pending invitation once without changing it
   assert.deepEqual([invitation.email, invitation.role, invitation.managerId, invitation.teamId], [email, 'member', manager.id, teamId]);
   const invitations = await expectStatus(await list(), 200);
   assert.equal(invitations.find(item => item.id === id).status, 'revoked');
-  assert.equal(invitations.find(item => item.id === invitation.id).canReplace, false);
-  await expectStatus(await replace(manager, invitation.id), 409);
+  assert.equal(invitations.find(item => item.id === invitation.id).canReplace, true);
   const { rows: [job] } = await pool.query('SELECT company_id, payload FROM delivery_jobs WHERE event_key=$1', [`invitation:${invitation.id}`]);
   const mail = unseal(job.payload);
   const mailLink = new URL(mail.link);
@@ -879,7 +879,6 @@ test('a manager can replace a legacy pending invitation once without changing it
   const enrolled = await enroll(token, proof);
   const { user } = await expectStatus(enrolled, 200);
   trackUser(user.id);
-  await expectStatus(await replace(manager, invitation.id), 409);
   const replay = await enroll(token, proof);
   await expectStatus(replay, 403);
   assert.equal(replay.headers.get('set-cookie'), null);
@@ -888,6 +887,7 @@ test('a manager can replace a legacy pending invitation once without changing it
   await expectStatus(await accept(oldToken), 410);
   const { member } = await expectStatus(await accept(token), 201);
   assert.deepEqual([member.companyId, member.userId, member.role, member.managerId, member.teamId], [companyId, user.id, 'member', manager.id, teamId]);
+  await expectStatus(await replace(manager, invitation.id), 409);
   await expectStatus(await accept(token), 410);
 
   // A signed-in recipient can still use an unchanged legacy link to join another workspace.
@@ -961,8 +961,8 @@ test('pending invitation conflicts log only safe metadata and manager submission
   const accepted = await create(manager, fresh);
   const conflict = await create(manager, pending);
   assert.deepEqual([...accepted.headers], [...conflict.headers]);
-  assert.deepEqual(await expectStatus(accepted, 202), { message: 'Invitation request received.' });
-  assert.deepEqual(await expectStatus(conflict, 202), { message: 'Invitation request received.' });
+  assert.deepEqual(await expectStatus(accepted, 202), { message: 'Invitation request received.', emailReady: mailConfigured() });
+  assert.deepEqual(await expectStatus(conflict, 202), { message: 'Invitation request received.', emailReady: mailConfigured() });
   assert.deepEqual(await expectStatus(await list(), 200), baseline);
 
   const badTeam = { teamId: await team(await company(), 'Other company') };
@@ -1064,6 +1064,7 @@ test('every API route and method refuses another company: header switching is de
       { path: '/api/invitations', body: { email: email(), managerId: bAdmin.id }, expect: [400] },
       { path: '/api/invitations', body: { email: email(), teamId: bTeam }, expect: [400] },
       { path: '/api/invitations', body: { action: 'accept', token: bInvite.token }, expect: [403] },
+      ...['replace', 'link', 'cancel'].map((action) => ({ path: '/api/invitations', body: { action, invitationId: bInvite.invitation.id }, expect: [404] })),
     ],
     'GET /api/jobs': [{ path: '/api/jobs' }],
     'POST /api/jobs': [{ path: '/api/jobs', body: { id: bJob }, expect: [404] }],
@@ -1120,6 +1121,7 @@ test('every API route and method refuses another company: header switching is de
       { path: '/api/timer', body: { action: 'stop', stopRequestId: uuid() }, expect: [404] },
       { path: '/api/timer', body: { action: 'discard', timerId: bTimer.id, stopRequestId: uuid() }, expect: [404] },
     ],
+    'GET /api/timesheets/notices': [{ path: '/api/timesheets/notices' }],
     'GET /api/timesheets': [{ path: `/api/timesheets?memberId=${bWorker.id}&weekStartDate=${week}`, expect: [403] }],
     'POST /api/timesheets': [
       { path: '/api/timesheets', body: { action: 'approve', memberId: bWorker.id, weekStartDate: week, expectedVersion: bSheet.version }, expect: [403] },
