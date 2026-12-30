@@ -32,7 +32,7 @@ mise exec -- pnpm dev
 
 Publish through Neander for the managed identity, mail and scheduling services. The normal workspace entry offers **Set up Neander Time Tracking** when the database is empty. Verify the email address you published with in Neander. Use that email link to create your workspace, then create a client and project and invite the first manager and member.
 
-The catalog sample contains six fictional accounts at the reserved `tempo.test` domain: `admin`, `manager-001`, and `member-001` through `member-004`. Sign in using the generated `DEMO_PASSWORD` against managed or disposable test identity. The seed creates two weeks of sample time, clients, projects and review history. Running it again preserves edited records and password data. Omit it for first-company setup. The larger `pnpm db:seed` performance fixture is separate and restricted to a disposable loopback database.
+The catalog sample contains six fictional accounts at the reserved `tempo.test` domain: `admin`, `manager-001`, and `member-001` through `member-004`. Sign in using the generated `DEMO_PASSWORD` against managed or disposable test identity. The seed creates five weeks of sample time, clients, projects and review history. Running it again preserves edited records and password data. Omit it for first-company setup. The larger `pnpm db:seed` performance fixture is separate and restricted to a disposable loopback database.
 
 ## Stack and checks
 
@@ -51,7 +51,7 @@ mise exec -- pnpm test:first-use
 
 ## Email and scheduled work
 
-Neander Time Tracking sends invitations, password resets and approved reminder types through Neander-managed email. The managed email binding supplies `NEANDER_EMAIL_API_URL` when the AWS foundation enables send recovery. Check **Email & jobs** for delivery outcomes. New accounts require the link delivered to the invited address. Existing accounts can accept a shared link after signing in with the invited address. Reserved `.test` addresses are never sent.
+Neander Time Tracking sends invitations, password resets and approved reminder types through Neander-managed email. The managed email binding supplies `NEANDER_EMAIL_API_URL` when the AWS foundation enables send recovery. Check **Settings → Email delivery** for delivery outcomes. When email is unavailable, an admin can make a private invitation link; it works once and expires. New accounts require the link delivered to the invited address. Existing accounts can accept a shared link after signing in with the invited address. Reserved `.test` addresses are never sent.
 
 The managed schedule calls Neander Time Tracking through a provisioned function once a minute, including when the app is idle. Keep generated runtime secrets stable so existing encrypted mail jobs can still be read. A managed request uses the same durable job ID and email content when recovering a lost queue acknowledgement. Neander Time Tracking checks the provider receipt after Neander queues the email. See [limitations](docs/limitations.md) for delivery details.
 

@@ -45,7 +45,7 @@ Timers
 Timesheets
 - One per person per week, created on first need. Submit moves draft or changes_requested to submitted and records the submitted revision snapshot.
 - A material change (create, edit seconds/project/task/billable/date, delete, timer stop) to a submitted week returns it to draft, increments the revision and records "invalidated by edit"; the reviewer queue no longer shows it as submitted.
-- Reviewer: the person's manager; if none or inactive, the company fallback approver, else any admin. Nobody approves their own timesheet. Return for changes needs a comment. Approve stores the approved snapshot.
+- Reviewer: the person's manager; if none or inactive, the company fallback approver, else any admin. Nobody approves their own timesheet, except a sole active admin without a manager; the history records it. Return for changes needs a comment. Approve stores the approved snapshot.
 - Approved weeks are frozen for all 7 days, including empty days: no create/edit/delete/timer stop for that person and week.
 - Company cutoff lock: no changes on dates <= cutoff_lock_date for anyone.
 - Only an admin can reopen an approved week, with a reason; it becomes draft with revision+1 and must be resubmitted and reapproved. Changing the cutoff lock is admin-only and audited.
