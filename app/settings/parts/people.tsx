@@ -10,7 +10,7 @@ import { Badge, Empty, Notice, TableFrame, type Tone } from '@/components/ui/dis
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { PageTabs } from '@/components/ui/page-tabs';
+import { PageTabs, useKept } from '@/components/ui/page-tabs';
 import { RowMenu } from '@/components/ui/row-menu';
 import { SearchSelect } from '@/components/ui/search-select';
 import { Select } from '@/components/ui/select';
@@ -54,8 +54,8 @@ export function People() {
   const open = newest.filter((item) => item.status === 'pending');
   return <SettingsSection title="People" description={admin ? 'Everybody in the company, and what each of them may do.' : 'The people whose weeks you approve. An admin changes roles and managers.'}
     action={<Button type="button" onClick={() => setInviting(true)}><Plus aria-hidden="true" />Invite person</Button>}>
-    <PageTabs label="People and invitations" initial={tab ?? undefined} tabs={[
-      { value: 'people', label: admin ? 'People' : 'Your people', content: !people.data ? people.error ? <LoadFailed what="People" error={people.error} retry={people.reload} /> : <ListSkeleton tools /> : <><StaleNote error={people.error} retry={people.reload} /><PeopleList people={people.data.items} teams={teams.data ?? []} admin={admin} invite={() => setInviting(true)} /></> },
+    <PageTabs label="People and invitations" oneRow={[50, 40]} initial={tab ?? undefined} tabs={[
+      { value: 'people', label: admin ? 'People' : 'Your people', content: !people.data ? people.error ? <LoadFailed what="People" error={people.error} retry={people.reload} /> : <ListSkeleton /> : <><StaleNote error={people.error} retry={people.reload} /><PeopleList people={people.data.items} teams={teams.data ?? []} admin={admin} invite={() => setInviting(true)} /></> },
       { value: 'invitations', label: 'Invitations', count: open.length || undefined, content: !invitations.data ? invitations.error ? <LoadFailed what="Invitations" error={invitations.error} retry={invitations.reload} /> : <ListSkeleton /> : <Invitations items={newest} onLink={setLink} invite={() => setInviting(true)} /> },
     ]} />
     <Window open={inviting} onClose={() => setInviting(false)} title="Invite person" description="They get an email with a link that works once, for 7 days."><Invite people={people.data?.items ?? []} teams={teams.data ?? []} admin={admin} done={() => setInviting(false)} onLink={setLink} /></Window>
@@ -101,7 +101,7 @@ function PrivateLink({ link, close }: { link: Link | null; close: () => void }) 
 
 function PeopleList({ people, teams, admin, invite }: { people: PersonRow[]; teams: Team[]; admin: boolean; invite: () => void }) {
   const { member, company } = useViewer(), zone = workingTimezone(company.timezone);
-  const [text, setText] = useState(''), [role, setRole] = useState(''), [status, setStatus] = useState('active'), [teamId, setTeam] = useState('');
+  const [text, setText] = useKept('people-text'), [role, setRole] = useKept('people-role'), [status, setStatus] = useKept('people-status', 'active'), [teamId, setTeam] = useKept('people-team');
   const record = useAddress('person'), opened = people.find((person) => person.id === record.value), byId = new Map(people.map((person) => [person.id, person])), team = new Map(teams.map((one) => [one.id, one.name]));
   const found = people.filter((person) => matches(text, person.name, person.email) && (!role || person.role === role) && (!teamId || person.teamId === teamId) && (!status || (status === 'active') === person.active)), { shown, ...pages } = usePages(found);
   if (!people.length) return <div data-panel=""><Empty icon={Users} title="Nobody here yet" action={<Button type="button" onClick={invite}>Invite person</Button>}>People whose manager you are appear here.</Empty></div>;
@@ -153,7 +153,7 @@ function PersonRecord({ person, people, teams, admin }: { person: PersonRow; peo
 }
 
 function Invitations({ items, onLink, invite }: { items: Invitation[]; onLink: (link: Link) => void; invite: () => void }) {
-  const [text, setText] = useState(''), [asked, setAsked] = useState<Invitation | null>(null), found = items.filter((item) => matches(text, item.email)), { shown, ...pages } = usePages(found);
+  const [text, setText] = useKept('invitations-text'), [asked, setAsked] = useState<Invitation | null>(null), found = items.filter((item) => matches(text, item.email)), { shown, ...pages } = usePages(found);
   const run = (action: () => Promise<unknown>) => void action().catch((failure) => say(errorMessage(failure, 'This did not work. Try again.'), { problem: true }));
   if (!items.length) return <div data-panel=""><Empty icon={MailPlus} title="No invitations yet" action={<Button type="button" onClick={invite}>Invite person</Button>}>Invite people by email. You see here whether the email went out and who has joined.</Empty></div>;
   return <>

@@ -9,7 +9,7 @@ import { Badge, Empty, TableFrame } from '@/components/ui/display';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Field } from '@/components/ui/field';
 import { Checkbox, Input } from '@/components/ui/input';
-import { PageTabs } from '@/components/ui/page-tabs';
+import { PageTabs, useKept } from '@/components/ui/page-tabs';
 import { RowMenu } from '@/components/ui/row-menu';
 import { SearchSelect } from '@/components/ui/search-select';
 import { Select } from '@/components/ui/select';
@@ -37,11 +37,11 @@ export function Projects() {
     setAsked(null);
     try { await sendJson('/api/projects', 'PATCH', { id: project.id, archived }); await changed(); say(archived ? `${project.name} is archived` : `${project.name} is open again`); } catch (failure) { say(errorMessage(failure, 'This did not work. Try again.'), { problem: true }); }
   };
-  const wait = (content: React.ReactNode) => loading ? error ? <LoadFailed what="Projects" error={error} retry={retry} /> : <ListSkeleton tools /> : <><StaleNote error={error} retry={retry} />{content}</>;
+  const wait = (content: React.ReactNode) => loading ? error ? <LoadFailed what="Projects" error={error} retry={retry} /> : <ListSkeleton /> : <><StaleNote error={error} retry={retry} />{content}</>;
   return <>
     <PageHeading title="Projects" description="What people can track time on, for which client, and who is on it.">
       <Button type="button" variant="secondary" onClick={() => setAdding('client')}>Add client</Button><Button type="button" onClick={() => setAdding('project')}><Plus aria-hidden="true" />Add project</Button></PageHeading>
-    <PageTabs label="Projects and clients" initial={tab ?? undefined} tabs={[
+    <PageTabs label="Projects and clients" oneRow={[45, 33]} initial={tab ?? undefined} tabs={[
       { value: 'projects', label: 'Projects', content: wait(<ProjectList projects={projects.data ?? []} clients={names} open={record.open} add={() => setAdding('project')} archive={(project) => project.archivedAt ? void archive(project, false) : setAsked(project)} />) },
       { value: 'clients', label: 'Clients', content: wait(<ClientList clients={names} projects={projects.data ?? []} add={() => setAdding('client')} />) }]} />
     <Window open={adding === 'client'} onClose={() => setAdding(null)} title="Add client"><ClientForm done={() => setAdding(null)} /></Window>
@@ -52,7 +52,7 @@ export function Projects() {
 }
 
 function ProjectList({ projects, clients, open, add, archive }: { projects: ProjectRow[]; clients: Client[]; open: (id: string) => void; add: () => void; archive: (project: ProjectRow) => void }) {
-  const [text, setText] = useState(''), [status, setStatus] = useState('open'), [clientId, setClient] = useState(''), names = new Map(clients.map((client) => [client.id, client.name]));
+  const [text, setText] = useKept('project-text'), [status, setStatus] = useKept('project-status', 'open'), [clientId, setClient] = useKept('project-client'), names = new Map(clients.map((client) => [client.id, client.name]));
   const found = projects.filter((project) => right(status, project.archivedAt) && (!clientId || project.clientId === clientId) && matches(text, project.name, project.code, names.get(project.clientId))).sort(byName), { shown, ...pages } = usePages(found);
   if (!projects.length) return <div data-panel=""><Empty icon={Folder} title="Start with your first project" action={<Button type="button" onClick={add}>Add project</Button>}>Every project belongs to a client. For your own work, use your company as the client.</Empty></div>;
   return <>
@@ -67,7 +67,7 @@ function ProjectList({ projects, clients, open, add, archive }: { projects: Proj
 }
 
 function ClientList({ clients, projects, add }: { clients: Client[]; projects: ProjectRow[]; add: () => void }) {
-  const [text, setText] = useState(''), [status, setStatus] = useState('open'), [editing, setEditing] = useState<Client | null>(null), [asked, setAsked] = useState<Client | null>(null);
+  const [text, setText] = useKept('client-text'), [status, setStatus] = useKept('client-status', 'open'), [editing, setEditing] = useState<Client | null>(null), [asked, setAsked] = useState<Client | null>(null);
   const open = (id: string) => projects.filter((project) => project.clientId === id && !project.archivedAt).length, found = clients.filter((client) => right(status, client.archivedAt) && matches(text, client.name)).sort(byName), { shown, ...pages } = usePages(found);
   async function archive(client: Client, archived: boolean) { setAsked(null); try { await sendJson('/api/clients', 'PATCH', { id: client.id, archived }); await changed(); say(archived ? `${client.name} is archived` : `${client.name} is open again`); } catch (failure) { say(errorMessage(failure, 'This did not work. Try again.'), { problem: true }); } }
   if (!clients.length) return <div data-panel=""><Empty icon={Building2} title="No clients yet" action={<Button type="button" onClick={add}>Add client</Button>}>Projects are grouped by client. For your own work, use your company as the client.</Empty></div>;

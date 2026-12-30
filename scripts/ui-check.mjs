@@ -301,6 +301,12 @@ try {
   await running.waitFor();
   await m.reload();
   await running.getByText('Website rebuild').waitFor();
+  // It is in the header of every page, and it can be stopped there.
+  await visit(m, '/reports', 'Reports');
+  await running.getByText('Website rebuild').waitFor();
+  await button(running, 'Stop timer').waitFor();
+  await assertFits(m, 'reports with a running timer');
+  await visit(m, '/', 'Timesheet');
   const project = (values) => g.request.patch(`${origin}/api/projects`, { headers: { origin }, data: { id: projectId, ...values } });
   assert.equal((await project({ archived: true })).status(), 200);
   await pool.query("UPDATE timers SET started_at=now() - interval '2 seconds' WHERE company_id=$1 AND stopped_at IS NULL", [companyId]);
@@ -326,9 +332,9 @@ try {
   await running.waitFor();
   await pool.query("UPDATE timers SET started_at=now() - interval '26 hours' WHERE company_id=$1 AND stopped_at IS NULL", [companyId]);
   await m.reload();
-  await running.getByText('more than a day').waitFor();
   const before = await sum();
-  await button(running, 'Enter the end time').click();
+  await button(running, 'Stop timer').click();
+  await end.getByText('more than a day').waitFor();
   const began = new Date(Date.now() - 26 * 3600_000 + 45 * 60_000);
   await end.getByLabel('Time').fill(began.toISOString().slice(11, 16));
   if (began.toISOString().slice(0, 10) !== new Date(Date.now() - 26 * 3600_000).toISOString().slice(0, 10)) await pick(m, end.locator('#end-day'), dayText(began.toISOString().slice(0, 10)));

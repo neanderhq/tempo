@@ -24,6 +24,8 @@ import { partsIn } from '../lib/zone';
 type Row = { name: string; project?: string; seconds: number | string; billableSeconds: number | string };
 type Report = { from: string; to: string; totals: { seconds: number; billableSeconds: number }; byPerson: Row[]; byProject: Row[]; byClient: Row[]; byTask: Row[]; totalsByGroup: { people: number; projects: number; clients: number } };
 const most = 50;
+// A long list opens on request, so it never leaves the panel beside it mostly empty.
+const few = 8;
 
 export function Reports() {
   const { member, company } = useViewer(), today = partsIn(new Date(), workingTimezone(member.timezone, company.timezone)).date, week = weekStartForDate(today, company.weekStart), month = `${today.slice(0, 8)}01`, before = `${addDays(month, -1).slice(0, 8)}01`;
@@ -50,7 +52,9 @@ export function Reports() {
   </>;
 }
 function Part({ title, column, rows, all }: { title: string; column: string; rows: Row[]; all: number }) {
+  const [whole, setWhole] = useState(false), shown = whole ? rows : rows.slice(0, few);
   if (!rows.length) return null;
-  return <section data-panel="" aria-label={title} className="min-w-0 self-start"><PanelHeading title={title} /><TableFrame framed={false} label={title}><thead><tr><th>{column}</th><th className="text-end">Total</th><th className="text-end max-sm:hidden">Billable</th></tr></thead>
-    <tbody>{rows.map((row, index) => <tr key={`${row.name}-${index}`}><td className="w-full [overflow-wrap:anywhere]"><p className="mb-1.5">{row.name}{row.project && <span className="text-muted-foreground"> · {row.project}</span>}</p><ProgressBar percent={Number(row.seconds) / all * 100} /></td><td className="text-end align-top whitespace-nowrap tabular-nums">{formatHours(Number(row.seconds))}</td><td className="text-end align-top whitespace-nowrap tabular-nums max-sm:hidden">{formatHours(Number(row.billableSeconds))}</td></tr>)}</tbody></TableFrame></section>;
+  return <section data-panel="" aria-label={title} className="min-w-0"><PanelHeading title={title} /><TableFrame framed={false} label={title}><thead><tr><th>{column}</th><th className="text-end">Total</th><th className="text-end max-sm:hidden">Billable</th></tr></thead>
+    <tbody>{shown.map((row, index) => <tr key={`${row.name}-${index}`}><td className="w-full [overflow-wrap:anywhere]"><p className="mb-1.5">{row.name}{row.project && <span className="text-muted-foreground"> · {row.project}</span>}</p><ProgressBar percent={Number(row.seconds) / all * 100} /></td><td className="text-end align-top whitespace-nowrap tabular-nums">{formatHours(Number(row.seconds))}</td><td className="text-end align-top whitespace-nowrap tabular-nums max-sm:hidden">{formatHours(Number(row.billableSeconds))}</td></tr>)}</tbody></TableFrame>
+    {rows.length > few && <div className="border-t border-edge px-3 py-2"><Button type="button" variant="ghost" size="sm" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? 'Show fewer' : `Show all ${rows.length}`}</Button></div>}</section>;
 }

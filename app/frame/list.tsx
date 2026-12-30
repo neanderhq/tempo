@@ -1,16 +1,19 @@
 'use client';
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, SearchX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Empty } from '@/components/ui/display';
 import { Input } from '@/components/ui/input';
+import { BesideTabs } from '@/components/ui/page-tabs';
 
-/** The one row above a list: its filters first, the search at the right end. */
+/** The one row above a list: its filters first, the search at the right end. On a page with tabs it stands beside them. */
 export function ListTools({ children, search }: { children?: ReactNode; search?: { label: string; value: string; onChange: (text: string) => void } }) {
-  return <div role="search" data-list-tools="" className="mb-4">{children}
+  const tabs = useContext(BesideTabs), tools = <div role="search" data-list-tools="" className={tabs === undefined ? 'mb-4' : undefined}>{children && <div data-list-filters="">{children}</div>}
     {search && <label data-list-search="" className="relative"><span className="sr-only">{search.label}</span><Search aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 my-auto size-4 text-muted-foreground" />
       <Input type="search" value={search.value} onChange={(event) => search.onChange(event.target.value)} placeholder={search.label} className="ps-9" /></label>}
   </div>;
+  return tabs === undefined ? tools : tabs.place && createPortal(tools, tabs.place);
 }
 /** The first column's name with how many rows the list has. */
 export function Counted({ children, count }: { children: ReactNode; count: number }) {

@@ -49,16 +49,16 @@ export function AddTime({ days, day, setDay, closed, running }: { days: DayChoic
     await sendJson('/api/timer', 'POST', { projectId, taskId: taskId || null, notes: draft.notes.trim(), clientRequestId: crypto.randomUUID(), ...(confirmed ? { confirmWithdrawSubmitted: true } : {}) });
     return 'The timer is running';
   });
-  return <form data-panel="" aria-label="Add time" aria-busy={Boolean(busy)} noValidate onSubmit={add} className="mb-6 grid gap-4 px-6 py-5 max-sm:px-4 lg:grid-cols-6">
-    <div className="grid gap-4 sm:grid-cols-2 lg:col-span-4"><ProjectFields id="add" projectId={projectId} taskId={taskId} invalid={said?.bad && !projectId} onChange={(nextProject, nextTask) => change({ projectId: nextProject, taskId: nextTask })} /></div>
+  return <form data-panel="" aria-label="Add time" aria-busy={Boolean(busy)} noValidate onSubmit={add} className="mb-6 grid gap-4 px-6 py-5 max-sm:px-4 sm:grid-cols-2 lg:grid-cols-6">
+    <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2 lg:col-span-4"><ProjectFields id="add" projectId={projectId} taskId={taskId} invalid={said?.bad && !projectId} onChange={(nextProject, nextTask) => change({ projectId: nextProject, taskId: nextTask })} /></div>
     <Field label="Day" htmlFor="add-day"><Select id="add-day" aria-label="Day" value={day} onValueChange={(next) => { setDay(next); setSaid(null); }} options={day ? days : [{ value: '', label: 'No open day' }, ...days]} disabled={Boolean(closed)} /></Field>
     <Field label="Time"><Input value={draft.time} placeholder="1:30" autoComplete="off" aria-invalid={said?.bad && Boolean(projectId) || undefined} onChange={(event) => change({ time: event.target.value })} /></Field>
-    <Field label="Notes" className="lg:col-span-4"><Input value={draft.notes} maxLength={2000} placeholder="What did you do?" autoComplete="off" onChange={(event) => change({ notes: event.target.value })} /></Field>
-    <div className="flex items-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch lg:col-span-2 lg:justify-end">
+    <div className="flex flex-wrap items-end gap-4 sm:col-span-2 lg:col-span-6"><Field label="Notes" className="flex-1 basis-60 max-sm:basis-full"><Input value={draft.notes} maxLength={2000} placeholder="What did you do?" autoComplete="off" onChange={(event) => change({ notes: event.target.value })} /></Field>
+    <div className="ms-auto flex flex-none gap-2 max-sm:w-full max-sm:flex-col-reverse">
       {!running && <Button type="button" variant="secondary" aria-disabled={Boolean(busy)} onClick={() => start()}><Play aria-hidden="true" /><PendingLabel busy={busy === 'start'} label="Start timer" pending="Starting…" /></Button>}
       <Button type="submit" disabled={Boolean(closed)} aria-disabled={Boolean(busy)}><Plus aria-hidden="true" /><PendingLabel busy={busy === 'add'} label="Add time" pending="Adding…" /></Button>
-    </div>
-    <p role={said?.bad ? 'alert' : 'status'} className={`text-sm lg:col-span-6 lg:text-end ${said?.bad ? 'text-destructive' : 'text-muted-foreground'} ${said || closed ? '' : 'hidden'}`}>{said?.text || closed}</p>
+    </div></div>
+    <p role={said?.bad ? 'alert' : 'status'} className={`text-sm sm:col-span-2 lg:col-span-6 lg:text-end ${said?.bad ? 'text-destructive' : 'text-muted-foreground'} ${said || closed ? '' : 'hidden'}`}>{said?.text || closed}</p>
     <TakeBack open={asked} close={() => setAsked(false)} go={() => { setAsked(false); start(true); }} />
   </form>;
 }

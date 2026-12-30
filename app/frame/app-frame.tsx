@@ -13,6 +13,7 @@ import { menuPanel, menuRow } from '@/components/ui/row-menu';
 import { companyStorageKey, forgetCompany, openCompany, workIn } from '../lib/client-api';
 import { changed, useData } from '../lib/data';
 import { reviews, roleLabel, type Viewer, type Visit } from '../lib/viewer-types';
+import { HeaderTimer } from '../timesheet/timer';
 import { PageLink } from './page-link';
 import { PageNotice } from './page-notice';
 import { settingsMenu } from './settings-menu';
@@ -114,7 +115,7 @@ function Shell({ viewer, children }: { viewer: Viewer; children: ReactNode }) {
 
   return <AppShell link={PageLink} brand={{ name: productName, href: '/', mark: <ProductIcon /> }} workspace={{ name: viewer.company.name, logo: viewer.logo, menu }} groups={[{ caption: 'Workspace', items }]} manage={manage}
     account={{ page: { href: '/settings/profile', label: 'Profile' }, id: viewer.member.id, name: viewer.user.name, role: roleLabel[viewer.member.role], email: viewer.user.email, signOut: () => void signOut(), signingOut }}
-    current={page?.href ?? ''} crumbs={crumbs} onNavigate={go}>
+    current={page?.href ?? ''} crumbs={crumbs} headerEnd={<HeaderTimer />} onNavigate={go}>
     <PageEnter page={path.startsWith('/settings') ? '/settings' : path}>{children}</PageEnter>
     <Toast />
   </AppShell>;

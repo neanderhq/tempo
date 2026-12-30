@@ -30,8 +30,13 @@ async function load(url: string) {
   tell();
 }
 
+// Other windows of the app on this computer hear that something was saved here.
+const windows = typeof window === 'undefined' || typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('tempo.changed');
+export function onOtherWindow(listener: () => void) { windows?.addEventListener('message', listener); return () => windows?.removeEventListener('message', listener); }
 /** Something was saved: everything on the page is read again, and what other pages kept is forgotten. */
-export async function changed() {
+export function changed() { windows?.postMessage(null); return readAgain(); }
+/** The same without telling other windows, for what happened somewhere else. */
+export async function readAgain() {
   for (const url of [...store.keys()]) if (!users.get(url)) store.delete(url);
   await Promise.all([...users].filter(([, count]) => count > 0).map(([url]) => load(url)));
 }

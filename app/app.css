@@ -66,11 +66,22 @@ details[data-fold] > summary:focus-visible { outline: 2px solid var(--focus-soft
   nav[data-settings-menu]::-webkit-scrollbar { display: none; }
 }
 @media (max-width: 900px) { nav[data-settings-menu] { margin-inline: -16px; } }
-/* Six filters need two lines beside the side panel, or their names are cut. */
-@media (min-width: 768px) and (max-width: 1100px) {
-  [data-list-tools]:not(:has([data-list-search])) { flex-wrap: wrap; }
-  [data-list-tools]:not(:has([data-list-search])) > * { flex: 1 1 30%; max-width: 240px; }
+/* The filters are one group: beside the search, or on a page with tabs between the tabs and the search. */
+[data-list-filters] { display: contents; }
+[data-list-filters] > * { flex: none; }
+@media (min-width: 768px) {
+  /* Too narrow for one row (--one-row), the search takes a line of its own. Too narrow for the filters beside the tabs (--beside), the tabs
+     stand alone and the filters share the next line with the search. Each huge product below is an "if": it is either negative or fills the line. */
+  [data-tabs-bar] { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 8px; }
+  [data-tabs-tools], [data-tabs-tools] > [data-list-tools] { display: contents; }
+  [data-tabs-bar] [data-date] > svg { display: none; }
+  [data-tabs] { flex: none; min-width: min(100%, max(0px, (var(--beside, 0px) - 100%) * 999)); }
+  [data-tabs-bar] [data-list-filters] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+  [data-tabs-bar] [data-list-tools] > [data-list-search] { --alone: min((var(--one-row, 0px) - 100%) * 999, (100% - var(--beside, 0px)) * 999); flex: 1 1 max(120px, var(--alone)); min-width: 120px; max-width: min(100%, max(256px, var(--alone))); margin-inline-start: auto; }
 }
+@media (max-width: 767px) { [data-tabs-tools]:not(:empty) { margin-top: 16px; } }
+/* Beside a running timer a phone shows only the name of the page. */
+@media (max-width: 600px) { [data-ui="shell-header"]:has([data-header-timer]) [data-ui="breadcrumbs"] li:not(:last-child), [data-ui="shell-header"]:has([data-header-timer]) [data-ui="breadcrumbs"] li:last-child::before { display: none; } }
 /* On a phone every button is as tall as a finger needs. */
 @media (max-width: 767px) {
   [data-app-content] [data-slot="button"], [role="dialog"] [data-slot="button"] { min-height: 44px; min-width: 44px; }
