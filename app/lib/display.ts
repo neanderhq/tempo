@@ -24,6 +24,10 @@ export function formatHours(seconds: number) {
   if (seconds > 0 && seconds < 60) return '< 1m';
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60).toString().padStart(2, '0')}m`;
 }
+/** "12m" or "1h 05m", for a short message. */
+export const shortLength = (seconds: number) => seconds < 60 ? 'Less than a minute' : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : formatHours(seconds);
+/** What stands where the project's name will be. */
+export const noProject = 'No project yet';
 /** Calendar days are plain YYYY-MM-DD words. Counting happens in world time, so no clock can shift them. */
 export function addDays(date: string, days: number) {
   const value = new Date(`${date}T00:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10);

@@ -21,6 +21,8 @@ export type ShellProps = {
   workspace?: { name: string; logo?: string | null; menu?: ReactNode }
   /** Opens the app's own search, for apps that have one over all pages. It answers to Ctrl or Command K as well. */
   search?: () => void
+  /** The one thing people do from every page, above the groups. It gets whether the panel is closed. A phone needs it in the header instead. */
+  lead?: (rail: boolean) => ReactNode
   groups: { caption: string; items: Destination[] }[]
   /** Settings and other set-up pages. They stay at the bottom under "Manage". */
   manage?: Destination[]
@@ -155,6 +157,7 @@ function Sidebar({ rail = false, drawer = false, toggle, close, ...shell }: Shel
           </button>
         </Hint>
       )}
+      {!drawer && shell.lead?.(rail)}
       <nav aria-label="Main navigation">
         {groups.map(group => (
           <div key={group.caption} data-side-group="">

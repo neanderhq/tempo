@@ -25,13 +25,13 @@ export async function snapshotForWeek(db: Database | Tx, companyId: string, memb
   const dates = weekDates(start);
   const rows = await db.select({ entry: timeEntries, project: projects, client: clients, task: tasks })
     .from(timeEntries)
-    .innerJoin(projects, and(eq(projects.companyId, companyId), eq(projects.id, timeEntries.projectId)))
-    .innerJoin(clients, and(eq(clients.companyId, companyId), eq(clients.id, projects.clientId)))
+    .leftJoin(projects, and(eq(projects.companyId, companyId), eq(projects.id, timeEntries.projectId)))
+    .leftJoin(clients, and(eq(clients.companyId, companyId), eq(clients.id, projects.clientId)))
     .leftJoin(tasks, and(eq(tasks.companyId, companyId), eq(tasks.id, timeEntries.taskId)))
     .where(and(eq(timeEntries.companyId, companyId), eq(timeEntries.memberId, memberId), isNull(timeEntries.deletedAt), gte(timeEntries.workDate, dates[0]), lte(timeEntries.workDate, dates[6])))
     .orderBy(asc(timeEntries.workDate), asc(timeEntries.id));
   const entries = rows.map(({ entry, project, client, task }) => ({
-    id: entry.id, workDate: entry.workDate, projectId: entry.projectId, project: project.name, client: client.name,
+    id: entry.id, workDate: entry.workDate, projectId: entry.projectId, project: project?.name ?? null, client: client?.name ?? null,
     taskId: entry.taskId, task: task?.name ?? null, billable: entry.billable, seconds: entry.seconds, notes: entry.notes,
   }));
   const totals = { totalSeconds: entries.reduce((sum, entry) => sum + entry.seconds, 0), billableSeconds: entries.reduce((sum, entry) => sum + (entry.billable ? entry.seconds : 0), 0) };

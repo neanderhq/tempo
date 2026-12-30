@@ -12,7 +12,7 @@ import { say } from '../frame/toast';
 import { useViewer } from '../frame/viewer';
 import { ApiError, errorMessage, sendJson } from '../lib/client-api';
 import { changed, useData } from '../lib/data';
-import { formatHours, shortDay } from '../lib/display';
+import { formatHours, noProject, shortDay } from '../lib/display';
 import { workingTimezone } from '../lib/validation';
 import { personName } from '../settings/parts/person';
 import { WeekHistory } from '../week/history';
@@ -48,7 +48,7 @@ export function WeekReview({ memberId, week, done }: { memberId: string; week: s
       {!days.length && <p className="text-muted-foreground">{name === 'You' ? 'You have' : `${name} has`} no time in this week.</p>}
       {days.map((day) => { const entries = data.entries.filter((entry) => entry.workDate === day); return <section key={day} aria-label={shortDay(day)}>
         <h3 className="flex items-baseline justify-between gap-3 border-b border-edge pb-2 font-semibold"><span>{shortDay(day)}</span><span className="tabular-nums">{formatHours(entries.reduce((sum, entry) => sum + entry.seconds, 0))}</span></h3>
-        <ul className="divide-y divide-edge">{entries.map((entry) => <li key={entry.id} className="flex items-start justify-between gap-4 py-2.5"><div className="min-w-0"><p className="[overflow-wrap:anywhere]">{entry.project}</p><p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{[entry.client, entry.task, !entry.billable && 'Not billable'].filter(Boolean).join(' · ')}</p>{entry.notes && <p data-written="" className="mt-1 text-sm">{entry.notes}</p>}</div><span className="shrink-0 tabular-nums">{formatHours(entry.seconds)}</span></li>)}</ul></section>; })}
+        <ul className="divide-y divide-edge">{entries.map((entry) => <li key={entry.id} className="flex items-start justify-between gap-4 py-2.5"><div className="min-w-0"><p className="[overflow-wrap:anywhere]">{entry.project ?? noProject}</p><p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{[entry.client, entry.task, !entry.billable && entry.project && 'Not billable'].filter(Boolean).join(' · ')}</p>{entry.notes && <p data-written="" className="mt-1 text-sm">{entry.notes}</p>}</div><span className="shrink-0 tabular-nums">{formatHours(entry.seconds)}</span></li>)}</ul></section>; })}
       {data.history.length > 0 && <section aria-label="History"><h3 className="mb-3 font-semibold">History</h3><WeekHistory steps={data.history} zone={zone} /></section>}
     </WindowBody>
     {(decides || reopens || (own && state === 'submitted') || writing) && <form aria-busy={Boolean(busy)} onSubmit={(event) => { event.preventDefault(); if (writing) void act(writing); }} className="grid shrink-0 gap-3 border-t border-edge px-6 py-4">

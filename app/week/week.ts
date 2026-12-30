@@ -3,7 +3,7 @@ import type { Tone } from '@/components/ui/display';
 export type WeekState = 'draft' | 'submitted' | 'changes_requested' | 'approved';
 export type Entry = {
   id: string; version: number; workDate: string; seconds: number; notes: string; billable: boolean; source: string; startedAt: string | null; endedAt: string | null;
-  projectId: string; taskId: string | null; project: string; client: string; task: string | null; projectArchivedAt: string | null; taskArchivedAt: string | null;
+  projectId: string | null; taskId: string | null; project: string | null; client: string | null; /** Other days of the same recording that have no project either. */ rest: { id: string; workDate: string; seconds: number }[]; task: string | null; projectArchivedAt: string | null; taskArchivedAt: string | null;
 };
 export type Step = { id: string; state: string; comment: string | null; createdAt: string; actorId: string | null; actorName: string | null };
 export type Week = {

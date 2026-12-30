@@ -30,6 +30,9 @@ async function load(url: string) {
   tell();
 }
 
+/** What a save already answered, so the page shows it at once. A question that is still on its way no longer counts. */
+export function put(url: string, data: unknown) { running.delete(url); store.set(url, { data, at: Date.now() }); tell(); }
+
 // Other windows of the app on this computer hear that something was saved here.
 const windows = typeof window === 'undefined' || typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('tempo.changed');
 export function onOtherWindow(listener: () => void) { windows?.addEventListener('message', listener); return () => windows?.removeEventListener('message', listener); }

@@ -13,7 +13,7 @@ import { menuPanel, menuRow } from '@/components/ui/row-menu';
 import { companyStorageKey, forgetCompany, openCompany, workIn } from '../lib/client-api';
 import { changed, useData } from '../lib/data';
 import { reviews, roleLabel, type Viewer, type Visit } from '../lib/viewer-types';
-import { HeaderTimer } from '../timesheet/timer';
+import { HeaderTimer, RecordTime, TimerControl } from '../timesheet/timer';
 import { Coming, PageLoader } from './load-state';
 import { PageLink } from './page-link';
 import { PageNotice } from './page-notice';
@@ -117,12 +117,12 @@ function Shell({ viewer, children }: { viewer: Viewer; children: ReactNode }) {
       <span className="min-w-0 flex-1 truncate">{company.name}</span>{company.id === viewer.company.id && <Check aria-label="Open now" />}</DropdownMenu.Item>)}
   </DropdownMenu.Content></DropdownMenu.Portal> : undefined;
 
-  return <Coming value={{ target, slow, go }}><AppShell link={PageLink} brand={{ name: productName, href: '/', mark: <ProductIcon /> }} workspace={{ name: viewer.company.name, logo: viewer.logo, menu }} groups={[{ caption: 'Workspace', items }]} manage={manage}
+  return <Coming value={{ target, slow, go }}><TimerControl><AppShell link={PageLink} brand={{ name: productName, href: '/', mark: <ProductIcon /> }} workspace={{ name: viewer.company.name, logo: viewer.logo, menu }} lead={(rail) => <RecordTime rail={rail} />} groups={[{ caption: 'Workspace', items }]} manage={manage}
     account={{ page: { href: '/settings/profile', label: 'Profile' }, id: viewer.member.id, name: viewer.user.name, role: roleLabel[viewer.member.role], email: viewer.user.email, signOut: () => void signOut(), signingOut }}
     current={page?.href ?? ''} crumbs={crumbs} headerEnd={<HeaderTimer />} onNavigate={(_, href) => go(href)}>
     <PageEnter page={path.startsWith('/settings') ? '/settings' : path}><div className={slow && !within ? 'hidden' : 'contents'}>{children}</div></PageEnter>{slow && !within && <PageLoader />}
     <Toast />
-  </AppShell></Coming>;
+  </AppShell></TimerControl></Coming>;
 }
 
 export function NotFoundPage() {

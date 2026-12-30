@@ -1,4 +1,4 @@
-import { and, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, eq, gt, gte, isNull, lte, ne, sql } from 'drizzle-orm';
 import { companies, members, projectMembers, tasks, timeEntries } from '../../db/schema';
 import { parseDuration, splitByLocalDate, validateCapturedInterval } from '../../lib/time';
 import { assertDailyTotals, assertNoOverlap, invalidateSubmitted, lockMutationWeeks, type Tx } from '../../lib/timesheet';
@@ -7,7 +7,7 @@ import { validateEntryTarget, validateWorkDates } from '../../lib/time-entry-val
 import { workingTimezone } from '../../lib/validation';
 import type { Database } from '../../db';
 
-type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown };
+type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: string | null; workDate?: string; duration?: string; seconds?: number; startedAt?: string; endedAt?: string; notes?: string; billable?: boolean; deleted?: boolean; expectedVersion?: number; clientInput?: unknown; /** The other day of a recording past midnight gets the project too. */ wholeRecording?: boolean };
 
 async function targetMember(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true))).limit(1);
@@ -108,7 +108,7 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     const entryMember = await targetMember(db, actor, entry.memberId);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     // For somebody else, only while that person is on the project. Your own time you can always put right.
-    if (entry.memberId !== actor.memberId) await requireTargetProject(db, actor, entry.memberId, entry.projectId);
+    if (entry.memberId !== actor.memberId && entry.projectId) await requireTargetProject(db, actor, entry.memberId, entry.projectId);
     const expectedVersion = body.expectedVersion;
     // Timestamp edits derive their own date; only an independent date change is a reassignment.
     const correctingDate = body.workDate !== undefined && body.workDate !== entry.workDate
@@ -140,8 +140,11 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     const workDate = body.deleted || lengthened ? entry.workDate : segment?.workDate ?? (captured ? entry.workDate : body.workDate ?? entry.workDate);
     const seconds = segment?.seconds ?? (captured ? undefined : typed);
     if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400)) return jsonError('Enter more than nothing and at most 24 hours.');
+    // The rest of the same recording, as long as it has no project either and its day is open.
+    const rest = body.wholeRecording && body.projectId && !entry.projectId && entry.timerId ? and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.memberId, entry.memberId), eq(timeEntries.timerId, entry.timerId), ne(timeEntries.id, entry.id), isNull(timeEntries.projectId), isNull(timeEntries.deletedAt), company?.cutoffLockDate ? gt(timeEntries.workDate, company.cutoffLockDate) : undefined) : undefined;
+    const restDates = rest ? (await db.select({ date: timeEntries.workDate }).from(timeEntries).where(rest)).map((row) => row.date) : [];
     const result = await db.transaction(async (tx) => {
-      const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, workDate], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
+      const locked = await lockMutationWeeks(tx, actor.companyId, entry.memberId, [entry.workDate, workDate, ...restDates], company?.weekStart ?? 0, company?.cutoffLockDate ?? null);
       const [current] = await tx.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), isNull(timeEntries.deletedAt))).for('update');
       if (!current || current.version !== expectedVersion || current.version !== entry.version) return { conflict: true, current: current ?? entry };
       if (body.deleted) { const [deleted] = await tx.update(timeEntries).set({ deletedAt: new Date(), version: current.version + 1 }).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning(); await invalidateSubmitted(tx, actor.memberId, locked); return { row: deleted }; }
@@ -151,7 +154,8 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
         const projectId = body.projectId ?? current.projectId;
         const projectChanged = projectId !== current.projectId;
         const taskId = body.taskId === undefined ? (projectChanged ? null : current.taskId) : body.taskId;
-        if (projectChanged || taskId !== current.taskId) {
+        if (!projectId) { if (taskId) throw jsonError('Choose a project before the task.'); }
+        else if (projectChanged || taskId !== current.taskId) {
           const project = await requireTargetProject(tx, actor, current.memberId, projectId, 'share');
           if (project.archivedAt) throw jsonError('This project is archived. Choose another one.', 409);
           const task = taskId ? await requireEntryTask(tx, actor.companyId, projectId, taskId, 'share') : null;
@@ -160,6 +164,8 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
           values.billable = body.billable ?? task?.billable ?? project.billableDefault;
         }
       }
+      // Nobody can bill time that belongs to no project yet.
+      if (!(values.projectId ?? current.projectId)) values.billable = false;
       values.workDate = workDate;
       if (seconds !== undefined) values.seconds = seconds;
       if (segment) {
@@ -174,6 +180,7 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
       await assertDailyTotals(tx, actor.companyId, entry.memberId, [{ date: workDate, seconds: Number(values.seconds ?? current.seconds) }], { id: current.id, date: current.workDate, seconds: current.seconds });
       const [updated] = await tx.update(timeEntries).set(values).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, entry.id), eq(timeEntries.version, current.version))).returning();
       if (!updated) return { conflict: true, current };
+      if (rest && restDates.length && updated.projectId) await tx.update(timeEntries).set({ projectId: updated.projectId, taskId: updated.taskId, billable: updated.billable, version: sql`${timeEntries.version} + 1`, updatedAt: new Date() }).where(rest);
       await invalidateSubmitted(tx, actor.memberId, locked);
       return { row: updated };
     });

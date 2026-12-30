@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
 import { authUser, clients, members, projects, tasks, timeEntries, timesheetRevisions, timesheets } from '../../db/schema';
 import type { Database } from '../../db';
 import { canManageMember, jsonError, jsonOk, readJson, requireActor, requireRole, runRoute } from '../../lib/api';
@@ -50,15 +50,20 @@ export async function GET(request: Request) {
     // Everything the person sees about one entry. Old, archived and left projects keep their names.
     const days = [week, new Date(Date.parse(`${week}T00:00:00Z`) + 6 * 86_400_000).toISOString().slice(0, 10)];
     const entries = await db.select({
-      id: timeEntries.id, version: timeEntries.version, workDate: timeEntries.workDate, seconds: timeEntries.seconds, notes: timeEntries.notes, billable: timeEntries.billable, source: timeEntries.source,
+      id: timeEntries.id, version: timeEntries.version, workDate: timeEntries.workDate, seconds: timeEntries.seconds, notes: timeEntries.notes, billable: timeEntries.billable, source: timeEntries.source, timerId: timeEntries.timerId,
       startedAt: timeEntries.startedAt, endedAt: timeEntries.endedAt, projectId: timeEntries.projectId, taskId: timeEntries.taskId, project: projects.name, client: clients.name, task: tasks.name,
       projectArchivedAt: projects.archivedAt, taskArchivedAt: tasks.archivedAt,
-    }).from(timeEntries).innerJoin(projects, and(eq(projects.companyId, actor.companyId), eq(projects.id, timeEntries.projectId)))
-      .innerJoin(clients, and(eq(clients.companyId, actor.companyId), eq(clients.id, projects.clientId))).leftJoin(tasks, and(eq(tasks.companyId, actor.companyId), eq(tasks.id, timeEntries.taskId)))
+    }).from(timeEntries).leftJoin(projects, and(eq(projects.companyId, actor.companyId), eq(projects.id, timeEntries.projectId)))
+      .leftJoin(clients, and(eq(clients.companyId, actor.companyId), eq(clients.id, projects.clientId))).leftJoin(tasks, and(eq(tasks.companyId, actor.companyId), eq(tasks.id, timeEntries.taskId)))
       .where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.memberId, member.id), isNull(timeEntries.deletedAt), gte(timeEntries.workDate, days[0]), lte(timeEntries.workDate, days[1])))
       .orderBy(asc(timeEntries.workDate), asc(timeEntries.startedAt), asc(timeEntries.id));
+    // A recording past midnight is two entries, sometimes in two weeks. Somebody who adds its project sees the other part too.
+    const recorded = entries.filter((entry) => !entry.projectId && entry.timerId).map((entry) => entry.timerId!);
+    const parts = recorded.length ? await db.select({ id: timeEntries.id, timerId: timeEntries.timerId, workDate: timeEntries.workDate, seconds: timeEntries.seconds }).from(timeEntries)
+      .where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.memberId, member.id), isNull(timeEntries.deletedAt), isNull(timeEntries.projectId), inArray(timeEntries.timerId, recorded))) : [];
+    const rows = entries.map(({ timerId, ...entry }) => ({ ...entry, rest: entry.projectId ? [] : parts.filter((part) => part.timerId === timerId && part.id !== entry.id && !(company.cutoffLockDate && part.workDate <= company.cutoffLockDate)).map(({ id, workDate, seconds }) => ({ id, workDate, seconds })) }));
     const [person] = await db.select({ name: authUser.name, email: authUser.email }).from(authUser).where(eq(authUser.id, member.userId)).limit(1);
-    return jsonOk({ timesheet, ...snapshot, entries, person: person ?? null, returnComment: returned?.comment ?? null, history, ownApproval });
+    return jsonOk({ timesheet, ...snapshot, entries: rows, person: person ?? null, returnComment: returned?.comment ?? null, history, ownApproval });
   });
 }
 
@@ -87,6 +92,9 @@ export async function POST(request: Request) {
       if (body.expectedVersion !== undefined && body.expectedVersion !== current.version) throw new TimesheetConflict('This week changed in the meantime. Look at it again, then decide.');
       if (body.action === 'submit' || body.action === 'resubmit') {
         if (current.state !== 'draft' && current.state !== 'changes_requested') throw new TimesheetConflict('This week is already submitted or approved.');
+        const last = new Date(Date.parse(`${week}T00:00:00Z`) + 6 * 86_400_000).toISOString().slice(0, 10);
+        const [{ open }] = await tx.select({ open: count() }).from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.memberId, member.id), isNull(timeEntries.deletedAt), isNull(timeEntries.projectId), gte(timeEntries.workDate, week), lte(timeEntries.workDate, last)));
+        if (open) throw Response.json({ error: `${open === 1 ? 'One entry has' : `${open} entries have`} no project yet. Add the project, then submit the week.`, code: 'PROJECT_NEEDED', entries: open }, { status: 409 });
         const revision = current.state === 'changes_requested' ? current.revision + 1 : current.revision;
         const [updated] = await tx.update(timesheets).set({ state: 'submitted', revision, submittedAt: new Date(), submittedRevision: revision, version: current.version + 1 }).where(eq(timesheets.id, current.id)).returning();
         if (!updated) throw new TimesheetConflict('This week changed in the meantime. Look at it again, then decide.');

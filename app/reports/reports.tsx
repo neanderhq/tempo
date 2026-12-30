@@ -22,7 +22,7 @@ import { workingTimezone } from '../lib/validation';
 import { partsIn } from '../lib/zone';
 
 type Row = { name: string; project?: string; seconds: number | string; billableSeconds: number | string };
-type Report = { from: string; to: string; totals: { seconds: number; billableSeconds: number }; byPerson: Row[]; byProject: Row[]; byClient: Row[]; byTask: Row[]; totalsByGroup: { people: number; projects: number; clients: number } };
+type Report = { from: string; to: string; totals: { seconds: number; billableSeconds: number }; byPerson: Row[]; byProject: Row[]; byClient: Row[]; byTask: Row[]; totalsByGroup: { people: number; projects: number; clients: number }; withoutProject: number };
 const most = 50;
 // A long list opens on request, so it never leaves the panel beside it mostly empty.
 const few = 8;
@@ -48,7 +48,7 @@ export function Reports() {
       {!data.totals.seconds ? <div data-panel=""><Empty icon={ChartColumn} title="No time in this period">Nothing was tracked from {dayName(data.from)} to {dayName(data.to)}. Choose another period.</Empty></div> : <>
         <div data-panel="" className="mb-6 overflow-clip"><Numbers items={[{ name: 'Total', value: formatHours(data.totals.seconds), note: `${dayName(data.from)} to ${dayName(data.to)}` }, { name: 'Billable', value: formatHours(data.totals.billableSeconds), note: `${Math.round(data.totals.billableSeconds / data.totals.seconds * 100)}% of the total` }, member.role === 'member' ? { name: 'Clients', value: data.totalsByGroup.clients, note: 'with time' } : { name: 'People', value: data.totalsByGroup.people, note: 'with time' }, { name: 'Projects', value: data.totalsByGroup.projects, note: `for ${pluralCount(data.totalsByGroup.clients, 'client')}` }]} /></div>
         <div className="grid gap-6 xl:grid-cols-2">{member.role !== 'member' && <Part title="People" column="Person" rows={data.byPerson} all={data.totals.seconds} />}<Part title="Projects" column="Project" rows={data.byProject} all={data.totals.seconds} /><Part title="Clients" column="Client" rows={data.byClient} all={data.totals.seconds} /><Part title="Tasks" column="Task" rows={data.byTask} all={data.totals.seconds} /></div>
-        <Pager label="Pages of the report" page={page} pages={Math.ceil(Math.max(data.totalsByGroup.people, data.totalsByGroup.projects, data.totalsByGroup.clients, page * most + (data.byTask.length === most ? 1 : 0) - (data.byTask.length || page === 1 ? 0 : most)) / most)} go={setPage} /></>}</div>}
+        <Pager label="Pages of the report" page={page} pages={Math.ceil(Math.max(data.totalsByGroup.people, data.totalsByGroup.projects + (data.withoutProject ? 1 : 0), data.totalsByGroup.clients + (data.withoutProject ? 1 : 0), page * most + (data.byTask.length === most ? 1 : 0) - (data.byTask.length || page === 1 ? 0 : most)) / most)} go={setPage} /></>}</div>}
   </>;
 }
 function Part({ title, column, rows, all }: { title: string; column: string; rows: Row[]; all: number }) {
