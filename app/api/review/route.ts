@@ -34,7 +34,7 @@ export async function GET(request: Request) {
     if (!company) throw new Response('Company not found', { status: 404 });
     const zone = workingTimezone(company.timezone);
     // A plain member only reviews anyone when the company names them as fallback approver.
-    if (actor.role === 'member' && company.fallbackApproverId !== actor.memberId) throw new Response('Insufficient role', { status: 403 });
+    if (actor.role === 'member' && company.fallbackApproverId !== actor.memberId) throw new Response('You are not allowed to do this.', { status: 403 });
 
     const url = new URL(request.url);
     const requested = url.searchParams.get('state') ?? 'submitted';

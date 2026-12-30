@@ -83,7 +83,7 @@ export async function POST(request: Request) {
     const body = await readJson<Body>(request);
     if (!body.kind || typeof body.csv !== 'string' || !body.csv || !body.idempotencyKey) return jsonError('kind, csv and idempotencyKey are required.');
     if (typeof body.kind !== 'string' || !Object.hasOwn(importColumns, body.kind)) return jsonError('Invalid import kind.');
-    if (body.csv.length > 2_000_000) return jsonError('CSV is too large.', 413);
+    if (body.csv.length > 2_000_000) return jsonError('This file is too large.', 413);
     const fileSha256 = hash(body.csv);
     const [existing] = await db.select().from(importBatches).where(and(eq(importBatches.companyId, actor.companyId), eq(importBatches.idempotencyKey, body.idempotencyKey))).limit(1);
     if (existing) {

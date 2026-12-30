@@ -3,10 +3,10 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const galleryScreens = [
-  ['/', 'Weekly timesheet', 'cover'],
-  ['/review', 'Review queues', 'review'],
+  ['/', 'Timesheet', 'cover'],
+  ['/approvals', 'Approvals', 'review'],
   ['/reports', 'Reports', 'reports'],
-  ['/settings', 'Settings', 'settings'],
+  ['/settings/general', 'General', 'settings'],
 ];
 
 export async function reviewTemplateScreens(page, origin, capture, { gallery = false } = {}) {
@@ -14,14 +14,9 @@ export async function reviewTemplateScreens(page, origin, capture, { gallery = f
   for (const [route, heading, filename] of galleryScreens) {
     await page.goto(new URL(route, origin).href);
     await page.getByRole('heading', { name: heading, exact: true }).waitFor();
-    if (filename === 'cover') {
-      await page.getByLabel('Timer project').locator('option').nth(1).waitFor({ state: 'attached' });
-      await page.locator('.entry-row').first().waitFor();
-      assert.equal(await page.title(), 'Timesheet · Neander Time Tracking');
-    } else {
-      await page.waitForFunction(() => !document.body.textContent.includes('Loading your workspace…'));
-      await page.locator('table, .review-row, .settings-grid').first().waitFor();
-    }
+    if (filename === 'cover') assert.equal(await page.title(), 'Timesheet · Neander Time Tracking');
+    await page.locator('main :is(tbody tr, [data-setting-rows])').first().waitFor();
+    await page.waitForLoadState('networkidle');
     if (gallery) {
       await verifyGalleryContent(page, filename);
       await page.screenshot({ path: join(capture, filename + '.png'), animations: 'disabled', caret: 'hide' });
@@ -35,21 +30,18 @@ export async function reviewTemplateScreens(page, origin, capture, { gallery = f
 async function verifyGalleryContent(page, filename) {
   switch (filename) {
     case 'cover':
-      await page.getByText('Discovery workshop', { exact: false }).first().waitFor();
+      await page.getByRole('form', { name: 'Add time' }).waitFor();
       break;
     case 'review':
-      await page.getByRole('button', { name: 'Approve', exact: true }).first().waitFor();
-      await page.getByRole('combobox', { name: 'Client', exact: true }).locator('option', { hasText: 'Harbor Market' }).waitFor({ state: 'attached' });
+      await page.locator('main tbody').getByText('Maya Singh').first().waitFor();
       break;
     case 'reports':
-      for (const title of ['By person', 'By project', 'By client', 'By task']) {
+      for (const title of ['People', 'Projects', 'Clients', 'Tasks']) {
         await page.getByRole('region', { name: title }).locator('tbody tr').first().waitFor();
       }
       break;
     case 'settings':
-      await page.getByRole('heading', { name: 'Company settings' }).waitFor();
-      await page.getByLabel('Fallback approver').locator('option', { hasText: 'Avery Chen' }).waitFor({ state: 'attached' });
-      await page.getByText('Chromium on Linux · This device', { exact: true }).waitFor();
+      await page.getByRole('main').getByText('Northstar Studio').first().waitFor();
       break;
   }
   await page.evaluate(async () => {
@@ -59,9 +51,9 @@ async function verifyGalleryContent(page, filename) {
       if (!faces.length) throw new Error('Gallery requires the bundled Inter font');
     }
   });
-  assert.equal(await page.locator('.error-message:visible').count(), 0, `${filename} shows an error`);
+  assert.equal(await page.locator('main [role=alert]:visible').count(), 0, `${filename} shows an error`);
   const text = await page.locator('body').innerText();
-  assert.doesNotMatch(text, /Loading your workspace|Could not load|No active sessions|No time in this period/i);
+  assert.doesNotMatch(text, /could not be loaded|No time in this period|Nothing waits for you/i);
   assert.match(text, /Northstar Studio/);
   const addresses = text.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [];
   assert.ok(addresses.every(address => address.endsWith('@tempo.test')), `${filename} shows a non-fixture address`);

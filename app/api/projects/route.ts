@@ -66,7 +66,7 @@ export async function POST(request: Request) {
     const name = cleanName(body.name ?? '', 'project')!, wantedCode = cleanCode(body.code);
     if (!body.clientId) return jsonError('Choose a client for the project.');
     const [client] = await db.select({ id: clients.id }).from(clients).where(and(eq(clients.companyId, actor.companyId), eq(clients.id, body.clientId), isNull(clients.archivedAt))).limit(1);
-    if (!client) return jsonError('Client not found.', 404);
+    if (!client) return jsonError('This client no longer exists.', 404);
     const project = await db.transaction(async (tx) => {
       await lockProjectCompany(tx, actor.companyId);
       const memberIds = await resolveMemberIds(tx, actor, body.memberIds ?? []);
@@ -87,7 +87,7 @@ export async function PATCH(request: Request) {
     const body = await readJson<{ id?: string; name?: string; code?: string; clientId?: string; billableDefault?: boolean; archived?: boolean; restore?: boolean; memberIds?: string[] }>(request);
     if (!body.id) return jsonError('Project id is required.');
     await requireProjectAccess(db, actor, body.id, true);
-    if (actor.role === 'member') return jsonError('Only managers and admins may edit projects.', 403);
+    if (actor.role === 'member') return jsonError('Only managers and admins can change projects.', 403);
     const changes = Object.fromEntries(Object.entries({ name: cleanName(body.name, 'project'), code: cleanCode(body.code), clientId: body.clientId, billableDefault: body.billableDefault, archivedAt: body.archived !== undefined ? (body.archived ? new Date() : null) : body.restore ? null : undefined }).filter(([, value]) => value !== undefined));
     const scope = and(eq(projects.companyId, actor.companyId), eq(projects.id, body.id));
     const project = await db.transaction(async (tx) => {
@@ -98,7 +98,7 @@ export async function PATCH(request: Request) {
       const { name, code } = changes as { name?: string; code?: string };
       if (body.clientId !== undefined && body.clientId !== current.clientId) {
         const [client] = await tx.select({ id: clients.id }).from(clients).where(and(eq(clients.companyId, actor.companyId), eq(clients.id, body.clientId), isNull(clients.archivedAt))).limit(1);
-        if (!client) throw jsonError('Client not found.', 404);
+        if (!client) throw jsonError('This client no longer exists.', 404);
       }
       const moved = body.clientId !== undefined && body.clientId !== current.clientId;
       if (moved || (name !== undefined && !sameName(name, current.name)) || (code !== undefined && !sameName(code, current.code))) {
@@ -128,7 +128,7 @@ export async function PATCH(request: Request) {
       if (Boolean(row.archivedAt) !== Boolean(current.archivedAt)) await audit(tx, actor.companyId, actor.memberId, row.archivedAt ? 'project_archived' : 'project_restored', row.id, { name: row.name });
       return row;
     });
-    if (!project) return jsonError('Project not found.', 404);
+    if (!project) return jsonError('This project no longer exists.', 404);
     return jsonOk(project);
   });
 }

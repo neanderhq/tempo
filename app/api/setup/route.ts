@@ -27,25 +27,25 @@ export async function POST(request: Request) {
     const accountName = typeof body.account?.name === 'string' ? body.account.name.trim() : '';
     if (!email || !accountName || accountName.length > 120) return jsonError('Enter a valid email and a name of at most 120 characters.');
     const code = body.code;
-    if (typeof code !== 'string' || !code || code.length > 2048) return jsonError('Open the sign-in link sent to your email.');
+    if (typeof code !== 'string' || !code || code.length > 2048) return jsonError('Open the link we sent to your email.');
     const password = requirePassword(body.account?.password);
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const timezone = typeof body.timezone === 'string' ? body.timezone.trim() : '';
     const weekStart = body.weekStart ?? 1;
-    if (!name || name.length > 120 || !timezone || !Number.isInteger(weekStart) || weekStart < 0 || weekStart > 6) return jsonError('Company name, IANA timezone, and week start are required.');
-    try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(); } catch { return jsonError('Timezone must be a valid IANA timezone.'); }
+    if (!name || name.length > 120 || !timezone || !Number.isInteger(weekStart) || weekStart < 0 || weekStart > 6) return jsonError('Enter the company name and choose a time zone.');
+    try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(); } catch { return jsonError('Choose a time zone from the list.'); }
 
     if (!(await setupIsOpen(db))) return setupComplete();
     const verified = await verifyPublisherClaim(email, code);
     return db.transaction(async (tx) => {
       const { rows: [lock] } = await tx.execute<{ locked: boolean }>(sql`select pg_try_advisory_xact_lock(684921037) as locked`);
-      if (!lock.locked) return jsonError('Neander Time Tracking setup is in progress. If it does not finish, request a new sign-in link.', 409);
+      if (!lock.locked) return jsonError('The setup is already running. If it does not finish, ask for a new link.', 409);
       if (!(await setupIsOpen(tx))) return setupComplete();
       const proof = await completePublisherClaim(verified, accountName, password);
       const [user] = await tx.insert(authUser).values(proof.user).onConflictDoUpdate({
         target: authUser.id, set: { emailVerified: true }, setWhere: sql`lower(${authUser.email}) = ${email}`,
       }).returning();
-      if (!user) return jsonError('This sign-in could not be linked safely. Contact your administrator.', 409);
+      if (!user) return jsonError('This account could not be connected. Ask an admin for help.', 409);
       const [company] = await tx.insert(companies).values({ name, timezone, weekStart }).returning();
       const [member] = await tx.insert(members).values({ companyId: company.id, userId: user.id, role: 'admin', timezone }).returning({ id: members.id, companyId: members.companyId, role: members.role });
       const signedIn = await issueSession(localUser(user), proof.authenticatedAt, request.headers, tx);

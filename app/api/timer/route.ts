@@ -69,7 +69,7 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
   const previousStop = async () => {
     const [stopped] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), eq(timers.stopRequestId, stopRequestId))).limit(1);
     if (!stopped) return null;
-    if (expectedTimer && stopped.id !== expectedTimer) return jsonError('This timer request has already been used.', 409);
+    if (expectedTimer && stopped.id !== expectedTimer) return jsonError('This timer was already started. Load the page again.', 409);
     if (stopped.discardedAt) return jsonError('This timer was discarded without saving time.', 409);
     const entries = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.timerId, stopped.id), isNull(timeEntries.deletedAt)));
     return jsonOk({ timer: stopped, entries });
@@ -77,13 +77,13 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
   const retried = await previousStop();
   if (retried) return retried;
   if (body.confirmWithdrawSubmitted && !expectedTimer) {
-    return jsonError('Refresh your timesheet and confirm the current timer before saving.', 409);
+    return jsonError('Your timer changed in the meantime. Load the page again and look at it first.', 409);
   }
   const [timer] = await db.select().from(timers).where(and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId), isNull(timers.stoppedAt))).limit(1);
-  if (expectedTimer && timer?.id !== expectedTimer) return jsonError('This timer is no longer running. Review the current timer before saving.', 409);
-  if (!timer) return jsonError('No running timer.', 404);
+  if (expectedTimer && timer?.id !== expectedTimer) return jsonError('This timer no longer runs. Load the page again and look at it first.', 409);
+  if (!timer) return jsonError('No timer is running.', 404);
   const endedAt = body.endedAt ? new Date(body.endedAt) : new Date();
-  if (!Number.isFinite(endedAt.getTime()) || endedAt.getTime() > Date.now() + 60_000 || endedAt <= timer.startedAt) return jsonError('End time must be after start time and no more than 60 seconds in the future.');
+  if (!Number.isFinite(endedAt.getTime()) || endedAt.getTime() > Date.now() + 60_000 || endedAt <= timer.startedAt) return jsonError('The end has to be after the start and not in the future.');
   // A forgotten timer is never silently capped: the client chooses an end time within 24 hours or discards it.
   if (!body.endedAt && endedAt.getTime() - timer.startedAt.getTime() > 86_400_000) return Response.json({ error: 'This timer has run for more than 24 hours. Choose an end time within 24 hours of the start, or discard the timer.', startedAt: timer.startedAt }, { status: 409 });
   validateCapturedInterval(timer.startedAt, endedAt);
@@ -100,7 +100,7 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
       eq(members.userId, actor.userId),
       eq(members.active, true),
     )).limit(1).for('share');
-    if (!currentMembership) throw new Response('Active company membership required', { status: 403 });
+    if (!currentMembership) throw new Response('You are not in a company of this app.', { status: 403 });
     const project = await requireProjectAccess(tx, { ...actor, role: currentMembership.role }, running.projectId, true, 'share');
     // Archived after the timer started: the work was done, so its time is saved all the same.
     const [task] = running.taskId ? await tx.select().from(tasks).where(and(eq(tasks.companyId, actor.companyId), eq(tasks.id, running.taskId), eq(tasks.projectId, running.projectId))).limit(1).for('share') : [];
@@ -116,7 +116,7 @@ async function stopTimer(db: Database, actor: Awaited<ReturnType<typeof requireA
   });
   if (result) return jsonOk(result);
   // Another request stopped the timer first; a retry of that request returns its result.
-  return (await previousStop()) ?? jsonError('The timer was already stopped by another request.', 409);
+  return (await previousStop()) ?? jsonError('This timer was already stopped.', 409);
 }
 
 async function discardTimer(db: Database, actor: Awaited<ReturnType<typeof requireActor>>['actor'], body: TimerBody) {
@@ -126,11 +126,11 @@ async function discardTimer(db: Database, actor: Awaited<ReturnType<typeof requi
   return db.transaction(async (tx) => {
     const owner = and(eq(timers.companyId, actor.companyId), eq(timers.memberId, actor.memberId));
     const [timer] = await tx.select().from(timers).where(and(owner, eq(timers.id, timerId))).for('update');
-    if (!timer) return jsonError('Timer not found.', 404);
+    if (!timer) return jsonError('This timer no longer exists.', 404);
     if (timer.discardedAt && timer.stopRequestId === stopRequestId) return jsonOk({ timer, entries: [] });
-    if (timer.stoppedAt) return jsonError('This timer has already stopped. Review the current timer before discarding.', 409);
+    if (timer.stoppedAt) return jsonError('This timer was already stopped. Load the page again and look at it first.', 409);
     const [previous] = await tx.select({ id: timers.id }).from(timers).where(and(owner, eq(timers.stopRequestId, stopRequestId))).limit(1);
-    if (previous) return jsonError('This timer request has already been used.', 409);
+    if (previous) return jsonError('This timer was already started. Load the page again.', 409);
     const now = new Date();
     const [discarded] = await tx.update(timers).set({ stoppedAt: now, discardedAt: now, stopRequestId }).where(eq(timers.id, timer.id)).returning();
     await audit(tx, actor.companyId, actor.memberId, 'timer_discarded', timer.id, { startedAt: timer.startedAt });

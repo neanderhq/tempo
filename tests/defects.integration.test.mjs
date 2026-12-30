@@ -521,7 +521,7 @@ for (const action of ['approve', 'reopen']) {
       response = await pending;
     }
 
-    assert.equal(await expectStatus(response, 403), deactivate ? 'Active company membership required' : 'Insufficient role');
+    assert.equal(await expectStatus(response, 403), deactivate ? 'You are not in a company of this app.' : 'You are not allowed to do this.');
     const { rows } = await pool.query("SELECT id FROM members WHERE company_id=$1 AND active AND role='admin'", [companyId]);
     assert.deepEqual(rows, [{ id: remainingAdmin.id }]);
     assert.deepEqual(await readRecords(), before);
@@ -536,7 +536,7 @@ test('the locked member update denies an inactive requester', async (t) => {
   changeFixtureAfterCompanyLock(t, sql`UPDATE members SET active=false, deactivated_at=now() WHERE company_id=${companyId} AND id=${admin.id}`);
 
   const response = await call(memberRoute.PATCH, admin, '/api/members', { method: 'PATCH', body: { id: target.id, role: 'manager' } });
-  assert.equal(await expectStatus(response, 403), 'Active company membership required');
+  assert.equal(await expectStatus(response, 403), 'You are not in a company of this app.');
   assert.equal((await pool.query('SELECT role FROM members WHERE company_id=$1 AND id=$2', [companyId, target.id])).rows[0].role, 'member');
   assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE company_id=$1 AND action='member_updated'", [companyId])).rowCount, 0);
 });
@@ -549,7 +549,7 @@ test('the locked member update denies a timezone change after reassignment', asy
   changeFixtureAfterCompanyLock(t, sql`UPDATE members SET manager_id=${newManager.id} WHERE company_id=${companyId} AND id=${target.id}`);
 
   const response = await call(memberRoute.PATCH, manager, '/api/members', { method: 'PATCH', body: { id: target.id, timezone: 'Europe/Paris' } });
-  assert.deepEqual(await expectStatus(response, 403), { error: 'You cannot manage this member.' });
+  assert.deepEqual(await expectStatus(response, 403), { error: 'You cannot change this person.' });
   assert.deepEqual((await pool.query('SELECT timezone, manager_id FROM members WHERE company_id=$1 AND id=$2', [companyId, target.id])).rows[0], {
     timezone: 'UTC', manager_id: newManager.id,
   });
@@ -782,7 +782,7 @@ test('D13 validation failures and database check violations return 400', async (
   assert.ok(violation, 'the insert violates time_entries_seconds_check');
   const response = handleRouteError(violation);
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).error, 'The supplied values do not meet the record constraints.');
+  assert.equal((await response.json()).error, 'Something in this entry is not allowed. Check it and try again.');
 });
 
 test('D14 logging time for someone else requires that person to be on the project', async () => {

@@ -43,7 +43,7 @@ export async function PATCH(request: Request) {
     return db.transaction(async (tx) => {
       const scope = and(eq(clients.companyId, actor.companyId), eq(clients.id, body.id!));
       const [current] = await tx.select().from(clients).where(scope).for('update');
-      if (!current) return jsonError('Client not found.', 404);
+      if (!current) return jsonError('This client no longer exists.', 404);
       if (name !== undefined && !sameName(name, current.name)) await requireFreeName(tx, actor.companyId, name, current.id);
       if (body.archived && !current.archivedAt) {
         const active = await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.companyId, actor.companyId), eq(projects.clientId, current.id), isNull(projects.archivedAt)));

@@ -31,7 +31,7 @@ export function POST(request: Request) {
           return Response.json(result.response, { headers: result.headers });
         } catch (error) {
           if (routeDatabaseError(error)?.sqlState !== '55P03') throw error;
-          return new Response('Invitation enrollment is in progress. Try again shortly.', {
+          return new Response('Your account is being made. Try again in a moment.', {
             status: 503, headers: { 'Retry-After': '1' },
           });
         }

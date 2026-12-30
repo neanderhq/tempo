@@ -24,7 +24,7 @@ function virtualDraft(companyId: string, memberId: string, weekStartDate: string
 
 async function accessibleMember(db: Database | Tx, actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true)));
-  if (!member || (member.id !== actor.memberId && !canManageMember(actor, member) && (await reviewerFor(db, actor.companyId, member.id))?.id !== actor.memberId)) throw new Response('Member record is not accessible', { status: 403 });
+  if (!member || (member.id !== actor.memberId && !canManageMember(actor, member) && (await reviewerFor(db, actor.companyId, member.id))?.id !== actor.memberId)) throw new Response('You cannot open this person.', { status: 403 });
   return member;
 }
 
@@ -80,7 +80,7 @@ export async function POST(request: Request) {
         eq(members.userId, sessionActor.userId),
         eq(members.active, true),
       ));
-      if (!membership) throw new Response('Active company membership required', { status: 403 });
+      if (!membership) throw new Response('You are not in a company of this app.', { status: 403 });
       const actor = { ...sessionActor, role: membership.role };
       await accessibleMember(tx, actor, member.id);
       // Throw on refusal so the transaction rolls back any draft inserted by the lock.

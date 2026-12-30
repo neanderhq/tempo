@@ -11,7 +11,7 @@ type EntryBody = { id?: string; memberId?: string; projectId?: string; taskId?: 
 
 async function targetMember(db: Parameters<typeof requireProjectAccess>[0], actor: Awaited<ReturnType<typeof requireActor>>['actor'], memberId: string) {
   const [member] = await db.select().from(members).where(and(eq(members.companyId, actor.companyId), eq(members.id, memberId), eq(members.active, true))).limit(1);
-  if (!member || !canManageMember(actor, member) && member.id !== actor.memberId) throw new Response('Member record is not accessible', { status: 403 });
+  if (!member || !canManageMember(actor, member) && member.id !== actor.memberId) throw new Response('You cannot open this person.', { status: 403 });
   return member;
 }
 
@@ -104,7 +104,7 @@ async function updateEntry(request: Request, parsedBody?: EntryBody) {
     if (!body.id) return jsonError('Entry id is required.');
     if (!Number.isInteger(body.expectedVersion) || Number(body.expectedVersion) < 1) return jsonError('expectedVersion is required.');
     const [entry] = await db.select().from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.id, body.id), isNull(timeEntries.deletedAt))).limit(1);
-    if (!entry) return jsonError('Entry not found.', 404);
+    if (!entry) return jsonError('This entry no longer exists.', 404);
     const entryMember = await targetMember(db, actor, entry.memberId);
     const [company] = await db.select().from(companies).where(eq(companies.id, actor.companyId)).limit(1);
     // For somebody else, only while that person is on the project. Your own time you can always put right.

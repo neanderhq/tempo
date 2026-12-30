@@ -47,7 +47,7 @@ export async function PATCH(request: Request) {
     return db.transaction(async (tx) => {
       const scope = and(eq(teams.companyId, actor.companyId), eq(teams.id, body.id!));
       const [current] = await tx.select().from(teams).where(scope).for('update');
-      if (!current) return jsonError('Team not found.', 404);
+      if (!current) return jsonError('This team no longer exists.', 404);
       if (body.managerId) await requireLead(tx, actor.companyId, body.managerId);
       if (name !== undefined && !sameName(name, current.name)) await requireFreeName(tx, actor.companyId, name, current.id);
       if (name === undefined && body.managerId === undefined) return jsonOk(current);
@@ -68,7 +68,7 @@ export async function DELETE(request: Request) {
     return db.transaction(async (tx) => {
       const scope = and(eq(teams.companyId, actor.companyId), eq(teams.id, body.id!));
       const [team] = await tx.select().from(teams).where(scope).for('update');
-      if (!team) return jsonError('Team not found.', 404);
+      if (!team) return jsonError('This team no longer exists.', 404);
       await tx.update(members).set({ teamId: null }).where(and(eq(members.companyId, actor.companyId), eq(members.teamId, team.id)));
       await tx.update(companyInvitations).set({ teamId: null }).where(and(eq(companyInvitations.companyId, actor.companyId), eq(companyInvitations.teamId, team.id)));
       await tx.delete(teams).where(scope);

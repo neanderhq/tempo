@@ -55,7 +55,7 @@ export function Empty({ icon: Icon, title, children, action }: { icon: LucideIco
 export function Fold({ id, title, inline = false, className, children }: { id?: string; title: ReactNode; inline?: boolean; className?: string; children: ReactNode }) {
   return (
     <details id={id} data-fold={inline ? "inline" : ""} className={className}>
-      <summary className={inline ? "min-h-8" : "min-h-12 px-6 py-3"}>{title}<ChevronDown data-chevron="" aria-hidden="true" /></summary>
+      <summary className={inline ? "min-h-8 max-md:min-h-11" : "min-h-12 px-6 py-3"}>{title}<ChevronDown data-chevron="" aria-hidden="true" /></summary>
       <div className={inline ? "pt-2" : "grid gap-4 px-6 pb-5"}>{children}</div>
     </details>
   )

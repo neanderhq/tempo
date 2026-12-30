@@ -16,7 +16,8 @@ export function Window({ open, onClose, title, description, status, drawer = fal
 }) {
   const [asking, setAsking] = useState(false), typed = useRef(false), content = useRef<HTMLDivElement>(null);
   useEffect(() => { typed.current = false; }, [open]);
-  const leave = () => { if (content.current?.querySelector('form[aria-busy=true]')) return; if (typed.current) setAsking(true); else onClose(); };
+  // A small form in a record that otherwise saves by itself is marked data-asks: what stands in it is not saved yet.
+  const leave = () => { if (content.current?.querySelector('form[aria-busy=true]')) return; if (typed.current || [...content.current?.querySelectorAll<HTMLInputElement>('[data-asks] input') ?? []].some((input) => input.value.trim())) setAsking(true); else onClose(); };
   return <Dialog.Root open={open} onOpenChange={(next) => { if (!next) leave(); }}><Dialog.Portal>
     <Dialog.Overlay data-motion="overlay" className="fixed inset-0 z-50 bg-black/50" />
     <Dialog.Content ref={content} data-slot="dialog-content" data-drawer={drawer ? '' : undefined} data-motion={drawer ? 'drawer' : 'dialog'} {...(description ? {} : { 'aria-describedby': undefined })}

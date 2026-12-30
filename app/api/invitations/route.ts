@@ -114,8 +114,8 @@ export async function POST(request: Request) {
     const replacing = body.action === 'replace';
     const replacementId = replacing && typeof body.invitationId === 'string' ? body.invitationId : '';
     if (replacing && !replacementId) return jsonError('Invitation id is required.');
-    if (!replacing && !body.email?.includes('@')) return jsonError('A valid invitation email is required.');
-    if (!replacing && actor.role === 'manager' && body.role && body.role !== 'member') return jsonError('Managers may only invite members.', 403);
+    if (!replacing && !body.email?.includes('@')) return jsonError('Enter a valid email address.');
+    if (!replacing && actor.role === 'manager' && body.role && body.role !== 'member') return jsonError('As a manager you can only invite members.', 403);
     const managerSubmission = !replacing && actor.role === 'manager';
     const acknowledged = () => jsonOk({ message: 'Invitation request received.', emailReady: mailConfigured() }, 202);
     return db.transaction(async (tx) => {
@@ -126,7 +126,7 @@ export async function POST(request: Request) {
       if (replacementId) {
         [previous] = await tx.select().from(companyInvitations)
           .where(and(eq(companyInvitations.id, replacementId), invitationScope(actor))).for('update');
-        if (!previous) return jsonError('Invitation not found.', 404);
+        if (!previous) return jsonError('This invitation no longer exists.', 404);
         const [revoked] = await tx.update(companyInvitations).set({ status: 'revoked' })
           .where(and(eq(companyInvitations.id, previous.id), canReplace(actor))).returning({ id: companyInvitations.id });
         if (!revoked) return jsonError('This invitation was already used or cancelled.', 409);
@@ -145,11 +145,11 @@ export async function POST(request: Request) {
       if (managerSubmission) {
         const [manager] = await tx.select({ id: members.id }).from(members)
           .where(and(eq(members.companyId, actor.companyId), eq(members.id, managerId ?? actor.memberId))).for('key share');
-        if (!manager) return jsonError('A referenced record does not exist in this company.');
+        if (!manager) return jsonError('Something chosen here no longer exists. Load the page again.');
         if (teamId !== null) {
           const [team] = await tx.select({ id: teams.id }).from(teams)
             .where(and(eq(teams.companyId, actor.companyId), eq(teams.id, teamId))).for('key share');
-          if (!team) return jsonError('A referenced record does not exist in this company.');
+          if (!team) return jsonError('Something chosen here no longer exists. Load the page again.');
         }
       }
       // One that ran out never stands in the way of a new one.
@@ -181,7 +181,7 @@ export async function POST(request: Request) {
       if (databaseError?.sqlState !== '23505' || databaseError.constraint !== 'company_invitations_company_email_pending') throw error;
       const errorId = logRouteFailure(databaseError.sqlState);
       if (managerSubmission) return acknowledged();
-      const response = jsonError('An invitation is already pending.', 409);
+      const response = jsonError('This person already has an open invitation.', 409);
       response.headers.set('x-error-id', errorId);
       return response;
     });
@@ -193,7 +193,7 @@ async function changeInvitation(db: ReturnType<typeof getDatabase>['db'], actor:
   return db.transaction(async (tx) => {
     const [invitation] = await tx.select({ id: companyInvitations.id, email: companyInvitations.email }).from(companyInvitations)
       .where(and(eq(companyInvitations.id, invitationId), invitationScope(actor))).for('update');
-    if (!invitation) return jsonError('Invitation not found.', 404);
+    if (!invitation) return jsonError('This invitation no longer exists.', 404);
     const token = randomBytes(32).toString('base64url'), proof = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + 7 * 86_400_000);
     const [changed] = await tx.update(companyInvitations)

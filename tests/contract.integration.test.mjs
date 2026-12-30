@@ -971,12 +971,12 @@ test('pending invitation conflicts log only safe metadata and manager submission
   assert.deepEqual(await expectStatus(await list(), 200), baseline);
 
   const badTeam = { teamId: await team(await company(), 'Other company') };
-  const invalid = { error: 'A referenced record does not exist in this company.' };
+  const invalid = { error: 'Something chosen here no longer exists. Load the page again.' };
   assert.deepEqual(await expectStatus(await create(manager, `${randomUUID()}@tempo.test`, badTeam), 400), invalid);
   assert.deepEqual(await expectStatus(await create(manager, pending, badTeam), 400), invalid);
 
   const duplicate = await create(admin, pending);
-  assert.deepEqual(await expectStatus(duplicate, 409), { error: 'An invitation is already pending.' });
+  assert.deepEqual(await expectStatus(duplicate, 409), { error: 'This person already has an open invitation.' });
   assert.equal(log.mock.callCount(), 2);
   for (const { arguments: args } of log.mock.calls) {
     const [event, metadata] = args;
@@ -993,7 +993,7 @@ test('unexpected route errors keep exception messages out of response and logs',
   const { runRoute } = await import('../app/lib/api.ts');
   const log = t.mock.method(console, 'error', () => {});
   const response = await runRoute(async () => { throw new Error('Private fixture', { cause: { code: 'PRIVATE' } }); });
-  assert.deepEqual(await expectStatus(response, 500), { error: 'Unexpected server error' });
+  assert.deepEqual(await expectStatus(response, 500), { error: 'Something went wrong on our side. Try again.' });
   const errorId = response.headers.get('x-error-id');
   assert.match(errorId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(log.mock.calls.map(call => call.arguments), [['route_error', { category: 'unexpected', sqlState: null, errorId }]]);

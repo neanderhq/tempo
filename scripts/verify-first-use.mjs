@@ -77,21 +77,28 @@ async function checkpoint(page, name) {
   }
 }
 
+// Our own lists open below their field.
+async function pick(page, field, name) {
+  await press(field);
+  await page.getByRole('option', { name }).first().click();
+}
+
 async function invite(admin, email, role, managerName) {
-  await admin.goto(origin + '/invitations');
-  if (capture) {
-    // Hide only the local copyable invitation capability in the recording.
-    await admin.addStyleTag({ content: '.copy-field { -webkit-text-security: disc; }' });
-  }
-  await admin.getByLabel('Email', { exact: true }).fill(email);
-  await admin.getByLabel('Role', { exact: true }).selectOption(role);
-  if (managerName) await admin.getByLabel('Manager', { exact: true }).selectOption({ label: managerName });
-  await press(admin.getByRole('button', { name: 'Send invitation' }));
-  await admin.getByRole('status').filter({ hasText: 'Invitation created' }).waitFor();
+  await admin.goto(origin + '/settings/people');
+  await press(admin.getByRole('main').getByRole('button', { name: 'Invite person' }));
+  const form = admin.getByRole('dialog', { name: 'Invite person' });
+  await form.locator('#invite-email').fill(email);
+  await pick(admin, form.locator('#invite-role'), role === 'manager' ? 'Manager' : 'Member');
+  if (managerName) await pick(admin, form.locator('#invite-manager'), managerName);
+  await press(form.getByRole('button', { name: 'Send invitation' }));
+  await form.waitFor({ state: 'detached' });
+  await admin.goto(origin + '/settings/people?tab=invitations');
+  const row = admin.locator('main tbody tr').filter({ hasText: email });
+  await row.getByText('Email on its way').first().waitFor();
   await checkpoint(admin, role + '-invite');
   const tick = () => scheduleHandler(JSON.parse(scheduled.at(-1).body.Target.Input));
   const messages = () => mail.calls.filter(call => call.method === 'POST' && call.body.to === email
-    && call.body.subject.includes('invited'));
+    && /invit/i.test(call.body.subject));
   await tick();
   const first = messages()[0];
   assert.ok(first, 'The scheduled callback dispatched a signed managed email invitation request');
@@ -99,15 +106,12 @@ async function invite(admin, email, role, managerName) {
     mail.finish(first.key, 'rejected');
     await db.query("UPDATE delivery_jobs SET next_at = now() WHERE id=$1", [first.key]);
     await tick();
-    await admin.goto(origin + '/jobs');
-    const rejected = admin.locator('.job-row', { hasText: email }).filter({ hasText: 'rejected' });
-    await rejected.waitFor();
+    await admin.reload();
+    await row.getByText('Email not sent').first().waitFor();
     await checkpoint(admin, 'invitation-rejected');
-    await press(rejected.getByRole('button', { name: 'Send again' }));
-    const replacement = admin.locator('.job-row', { hasText: email }).filter({
-      has: admin.locator('.job-status', { hasText: /^pending$/ }),
-    });
-    await replacement.waitFor();
+    await press(row.getByRole('button', { name: /^Actions for/ }));
+    await admin.getByRole('menuitem', { name: 'Send again' }).click();
+    await row.getByText('Email on its way').first().waitFor();
     await tick();
     assert.equal(messages().length, 2);
     assert.notEqual(messages()[1].key, first.key);
@@ -123,11 +127,11 @@ async function invite(admin, email, role, managerName) {
 
 async function joinFromMail(page, link, name, email) {
   await page.goto(link);
+  await expect(page.getByLabel('Email address')).toHaveValue(email);
   await page.getByLabel('Your name').fill(name);
-  await page.getByLabel('Email', { exact: true }).fill(email);
-  await page.getByLabel('Password').fill(password);
+  await page.locator('input[autocomplete=new-password]').first().fill(password);
   await press(page.getByRole('button', { name: 'Create account and join' }));
-  await page.getByRole('heading', { name: 'Weekly timesheet' }).waitFor();
+  await page.getByRole('heading', { name: 'Timesheet', exact: true }).waitFor();
   await checkpoint(page, name.toLowerCase().replace(' ', '-') + '-joined');
 }
 
@@ -179,20 +183,16 @@ try {
   browser = await chromium.launch();
   const admin = await pageFor('admin');
   await admin.goto(origin);
-  await admin.getByRole('link', { name: 'Set up Neander Time Tracking', exact: true }).waitFor();
+  await admin.getByRole('heading', { name: 'Set up the app' }).waitFor();
   await checkpoint(admin, 'normal-entry');
-  await press(admin.getByRole('link', { name: 'Set up Neander Time Tracking', exact: true }));
-  await admin.getByRole('heading', { name: 'Set up Neander Time Tracking' }).waitFor();
-  await admin.locator('[data-slot=input]').first().waitFor();
-  assert.ok(await admin.locator('[data-slot=button]').count() > 0);
-  await admin.getByLabel('Email',{exact:true}).fill(publisherEmail);
-  await press(admin.getByRole('button',{name:'Send sign-in link'}));
-  await admin.getByRole('status').filter({hasText:'check your email'}).waitFor();
+  await admin.getByLabel('Email address').fill(publisherEmail);
+  await press(admin.getByRole('button', { name: 'Send link' }));
+  await admin.getByRole('status').filter({hasText:'on its way'}).waitFor();
   const { oobCode } = await findPublisherLink(publisherEmail,identity.environment);
   await admin.goto(origin+'/setup?oobCode='+encodeURIComponent(oobCode));
-  await admin.getByLabel('Full name',{exact:true}).fill('Avery Finch');
+  await admin.getByLabel('Your name').fill('Avery Finch');
   await admin.getByLabel('Company name',{exact:true}).fill('Willow Signal Studio');
-  await admin.getByLabel('Email',{exact:true}).fill('wrong@tempo.test');
+  await admin.getByLabel('Email address').fill('wrong@tempo.test');
   const passwords = async () => {
     for (const input of await admin.locator('input[autocomplete=new-password]').all()) await input.fill(password);
   };
@@ -201,23 +201,21 @@ try {
   await admin.getByRole('alert').filter({hasText:'published with in Neander'}).waitFor();
   assert.equal((await db.query('SELECT count(*)::int AS count FROM "user"')).rows[0].count,0);
   await checkpoint(admin,'setup-recovery');
-  await admin.getByLabel('Email',{exact:true}).fill(publisherEmail);
+  await admin.getByLabel('Email address').fill(publisherEmail);
   await passwords();
   await press(admin.getByRole('button',{name:'Create company'}));
-  await admin.getByRole('heading', { name: 'Set up your first project' }).waitFor();
+  await admin.getByText('Start with your first project').waitFor();
   await checkpoint(admin, 'workspace-empty');
-  await press(admin.getByRole('link', { name: 'Add a client and project' }));
-  await admin.getByRole('heading', { name: 'Clients and projects' }).waitFor();
-  await admin.getByLabel('New client').fill('Cedar Harbor');
-  await press(admin.getByRole('button', { name: 'Add client' }));
-  await admin.getByText('Client added.').waitFor();
-  await admin.getByLabel('Project name').fill('Portal rollout');
-  await admin.getByLabel('Code', { exact: true }).fill('PRT');
-  await press(admin.getByRole('button', { name: 'Add project' }));
-  await admin.getByText('Project added.').waitFor();
-  await admin.getByLabel('New task for Portal rollout').fill('Design review');
-  await press(admin.getByRole('button', { name: 'Add task' }));
-  await admin.getByText('Design review', { exact: true }).waitFor();
+  await press(admin.getByRole('link', { name: 'Open Projects' }));
+  await press(admin.getByRole('main').getByRole('button', { name: 'Add project' }).first());
+  const newProject = admin.getByRole('dialog', { name: 'Add project' });
+  await newProject.getByLabel('Project name').fill('Portal rollout');
+  await newProject.getByLabel('Client name').fill('Cedar Harbor');
+  await press(newProject.getByRole('button', { name: 'Add project' }));
+  const project = admin.getByRole('dialog', { name: 'Portal rollout' });
+  await project.getByLabel('New task').fill('Design review');
+  await press(project.getByRole('button', { name: 'Add task' }));
+  await project.getByRole('listitem').filter({ hasText: 'Design review' }).waitFor();
   await checkpoint(admin, 'project-created');
 
   const noInvitation = await admin.request.post(origin + '/api/auth/sign-up/email', {
@@ -237,37 +235,38 @@ try {
   await joinFromMail(member, await invite(admin, memberEmail, 'member', 'Morgan Reed'), 'Robin Vale', memberEmail);
 
   await admin.goto(origin + '/settings#clients-projects');
-  const project = admin.locator('div.entry-row.wrap').filter({ hasText: 'Portal rollout' });
-  await press(project.getByRole('button', { name: 'People', exact: true }));
-  const access = project.getByRole('checkbox', { name: 'Robin Vale' });
-  await access.focus();
-  await access.press('Space');
-  await press(project.getByRole('button', { name: 'Save people' }));
-  await admin.getByText('People on Portal rollout saved.').waitFor();
+  await admin.waitForURL(origin + '/projects');
+  await press(admin.getByRole('main').getByRole('button', { name: 'Portal rollout', exact: true }));
+  await pick(admin, project.getByRole('combobox', { name: 'Add a person' }).or(project.getByRole('button', { name: 'Add a person' })).first(), 'Robin Vale');
+  await project.getByRole('button', { name: 'Take Robin Vale off this project' }).waitFor();
   await checkpoint(admin, 'member-assigned');
 
   await member.reload();
-  await member.getByLabel('Entry project').selectOption({ label: 'Portal rollout' });
-  await member.getByLabel('Entry task').selectOption({ label: 'Design review' });
-  await member.getByLabel('Duration').fill('bad');
-  await member.getByLabel('Notes').fill('Reviewed the launch checklist');
-  await press(member.getByRole('button', { name: 'Add entry' }));
-  await member.getByRole('alert').filter({ hasText: 'Please check your input' }).waitFor();
-  assert.equal(await member.getByLabel('Notes').inputValue(), 'Reviewed the launch checklist');
+  const add = member.getByRole('form', { name: 'Add time' });
+  await expect(add.locator('#add-project')).toContainText('Portal rollout');
+  await pick(member, add.locator('#add-task'), 'Design review');
+  await add.getByLabel('Time', { exact: true }).fill('bad');
+  await add.getByLabel('Notes').fill('Reviewed the launch checklist');
+  await press(add.getByRole('button', { name: 'Add time' }));
+  await add.getByRole('alert').filter({ hasText: 'Enter the time like' }).waitFor();
+  assert.equal(await add.getByLabel('Notes').inputValue(), 'Reviewed the launch checklist');
   await checkpoint(member, 'member-validation');
-  await member.getByLabel('Duration').fill('1:15');
-  await press(member.getByRole('button', { name: 'Add entry' }));
-  await member.locator('.entry-row', { hasText: 'Reviewed the launch checklist' }).filter({ hasText: '1h 15m' }).waitFor();
+  await add.getByLabel('Time', { exact: true }).fill('1:15');
+  await press(add.getByRole('button', { name: 'Add time' }));
+  const entry = member.locator('main tbody tr').filter({ hasText: 'Reviewed the launch checklist' }).filter({ hasText: '1h 15m' });
+  await entry.waitFor();
   await press(member.getByRole('button', { name: 'Submit week' }));
-  await member.locator('.state-text', { hasText: 'Submitted' }).waitFor();
+  await member.getByRole('button', { name: 'Take back' }).waitFor();
   await checkpoint(member, 'member-submitted');
   assert.equal((await member.request.get(origin + '/api/backups')).status(), 403);
 
   await manager.goto(origin + '/review');
-  const row = manager.locator('.review-row', { hasText: 'Robin Vale' });
+  await manager.waitForURL(origin + '/approvals');
+  const row = manager.locator('main tbody tr').filter({ hasText: 'Robin Vale' });
   await row.filter({ hasText: '1h 15m' }).waitFor();
   await checkpoint(manager, 'manager-review');
-  await press(row.getByRole('button', { name: 'Approve', exact: true }));
+  await press(row.getByRole('button', { name: /^Robin Vale, week of/ }));
+  await press(manager.getByRole('dialog', { name: /^Week of/ }).getByRole('button', { name: 'Approve week' }));
   await row.waitFor({state:'detached'});
   await press(manager.getByRole('tab', { name: /^Approved/ }));
   await row.filter({ hasText: '1h 15m' }).waitFor();
@@ -278,15 +277,17 @@ try {
   assert.equal(scheduled.at(-1).method, 'PUT', 'Existing schedule is updated instead of duplicated');
   await scheduleHandler(JSON.parse(scheduled.at(-1).body.Target.Input));
   await member.reload();
-  await member.locator('.state-text', { hasText: 'Approved' }).waitFor();
-  const persistedEntry = member.locator('.entry-row').filter({ hasText: 'Reviewed the launch checklist' }).filter({ hasText: '1h 15m' });
-  await persistedEntry.waitFor();
-  await persistedEntry.scrollIntoViewIfNeeded();
-  assert.ok(await member.getByRole('button', { name: 'Add entry' }).isDisabled());
+  await member.getByText('This week is approved').first().waitFor();
+  await entry.waitFor();
+  await entry.scrollIntoViewIfNeeded();
+  assert.ok(await add.getByRole('button', { name: 'Add time' }).isDisabled());
   await checkpoint(member, 'member-reopened-after-restart');
   assert.equal((await db.query('SELECT count(*)::int AS n FROM time_entries WHERE seconds=4500')).rows[0].n, 1);
   assert.deepEqual(errors, []);
   console.log('PASS: standalone Preview owner lookup and corrected admin setup, native identity, first client/project/task, scheduled invitations, keyboard entry and approval at 375 CSS px, no member backup access, and exact saved time after restart.');
+} catch (error) {
+  if (capture && browser) for (const [index, page] of browser.contexts().flatMap(context => context.pages()).entries()) await page.screenshot({ path: join(capture, `failed-${index}.png`) }).catch(() => {});
+  throw error;
 } finally {
   if (browser) {
     for (const context of browser.contexts()) await context.close();

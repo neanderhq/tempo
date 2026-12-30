@@ -32,7 +32,7 @@ export async function PATCH(request: Request) {
     if (name.length < 1 || name.length > 120) return jsonError('Your name must be between 1 and 120 characters.');
     return db.transaction(async (tx) => {
       const [user] = await tx.select({ name: authUser.name }).from(authUser).where(eq(authUser.id, actor.userId)).limit(1);
-      if (!user) return jsonError('User not found.', 404);
+      if (!user) return jsonError('This person no longer exists.', 404);
       await tx.update(authUser).set({ name, updatedAt: new Date() }).where(eq(authUser.id, actor.userId));
       await audit(tx, actor.companyId, actor.memberId, 'member_name_updated', actor.memberId, { previousName: user.name, name });
       return jsonOk({ name });

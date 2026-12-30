@@ -36,11 +36,11 @@ export async function PATCH(request: Request) {
         eq(members.userId, actor.userId),
         eq(members.active, true),
       ));
-      if (!requester) throw new Response('Active company membership required', { status: 403 });
+      if (!requester) throw new Response('You are not in a company of this app.', { status: 403 });
       const targetScope = and(eq(members.companyId, actor.companyId), eq(members.id, id));
       const [target] = await tx.select().from(members).where(targetScope);
-      if (!target) return jsonError('Member not found.', 404);
-      if (!canManageMember(requester, target) && target.id !== requester.memberId) return jsonError('You cannot manage this member.', 403);
+      if (!target) return jsonError('This person no longer exists.', 404);
+      if (!canManageMember(requester, target) && target.id !== requester.memberId) return jsonError('You cannot change this person.', 403);
       if (requester.role !== 'admin' && Object.keys(body).some((field) => field !== 'id' && field !== 'timezone')) {
         return jsonError(requester.role === 'member' ? 'Members may only update their own timezone.' : 'Managers may only update member timezone.', 403);
       }
