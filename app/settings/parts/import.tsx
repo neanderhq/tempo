@@ -58,6 +58,6 @@ function Preview({ rows, errors, busy, apply }: { rows: Row[]; errors: Result['e
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p role="status" className="min-w-0 flex-1">{wrong ? `${pluralCount(wrong, 'line has', 'lines have')} a problem. Correct the file and check it again. Nothing is saved yet.` : `${pluralCount(rows.length, 'line is', 'lines are')} ready. Nothing is saved yet.`}</p>
       {!wrong && <Button type="button" aria-disabled={busy} onClick={() => { if (!busy) apply(); }}><PendingLabel busy={busy} label={`Import ${pluralCount(rows.length, 'line')}`} pending="Importing…" /></Button>}</div>
     <TableFrame label="Lines of the file"><thead><tr><th><Counted count={rows.length}>Line</Counted></th><th>Result</th>{columns.map((name) => <th key={name}>{name}</th>)}</tr></thead>
-      <tbody>{shown.map((row) => <tr key={row.row}><td>{row.row}</td><td className="min-w-52">{row.error ? <span className="text-destructive">{row.error}</span> : <Badge tone="success">Ready</Badge>}</td>{columns.map((name) => <td key={name} className="[overflow-wrap:anywhere]">{row.data[name]}</td>)}</tr>)}</tbody></TableFrame>
+      <tbody>{shown.map((row) => <tr key={row.row}><td>{row.row}</td><td className="min-w-52">{row.error ? <span className="text-destructive">{row.error}</span> : <Badge tone="success">Ready</Badge>}</td>{columns.map((name) => <td key={name} className={name === 'notes' ? 'min-w-48' : 'whitespace-nowrap'}>{row.data[name]}</td>)}</tr>)}</tbody></TableFrame>
     <Pager label="Pages of lines" {...pages} /></section>;
 }

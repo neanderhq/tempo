@@ -29,7 +29,7 @@ export function AppFrame({ visit: given, children }: { visit: Visit; children: R
   const held = useMemo(() => ({ visit, update }), [visit, update]);
   return <VisitProvider value={held}>
     {isOpen(path) ? children : visit.status === 'ready' ? <Shell viewer={visit.viewer}>{children}</Shell>
-      : visit.status === 'signed-out' ? <ToSignIn to={visit.setupOpen ? '/setup' : null} />
+      : visit.status === 'signed-out' ? <ToSignIn to={visit.empty ? '/setup' : null} />
         : visit.status === 'choose' ? <ChooseCompany companies={visit.companies} />
           : visit.status === 'no-company' ? <NoCompany email={visit.email} />
             : <main><PageNotice title="The app could not be opened" action={<Button type="button" onClick={() => window.location.reload()}>Try again</Button>}>Something went wrong on our side. Your time is safe.</PageNotice></main>}

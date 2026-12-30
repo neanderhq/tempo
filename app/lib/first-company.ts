@@ -9,3 +9,8 @@ export async function setupIsOpen(database: Pick<Database, 'select'>) {
   const [company] = await database.select({ id: companies.id }).from(companies).where(ne(companies.id, sampleCompany)).limit(1);
   return !company;
 }
+
+/** Not even the sample is here, so there is nothing to sign in to yet. */
+export async function isEmpty(database: Pick<Database, 'select'>) {
+  return !(await database.select({ id: companies.id }).from(companies).limit(1)).length;
+}

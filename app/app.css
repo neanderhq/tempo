@@ -68,6 +68,7 @@ details[data-fold] > summary:focus-visible { outline: 2px solid var(--focus-soft
 /* On a phone every button is as tall as a finger needs. */
 @media (max-width: 767px) {
   [data-app-content] [data-slot="button"], [role="dialog"] [data-slot="button"] { min-height: 44px; min-width: 44px; }
+  [data-drawer] [data-setting-row] { padding-inline: 24px; }
   [data-date] { font-size: 14px; }
   [data-list-tools] [data-date] > svg { display: none; }
 }

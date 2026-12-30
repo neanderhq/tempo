@@ -13,7 +13,7 @@ export type Viewer = {
 export type Brand = { name: string; logo: string } | null;
 export type Visit =
   | { status: 'ready'; viewer: Viewer; brand: null }
-  | { status: 'signed-out'; setupOpen: boolean; brand: Brand }
+  | { status: 'signed-out'; setupOpen: boolean; empty: boolean; brand: Brand }
   | { status: 'choose'; companies: Viewer['companies']; brand: null }
   | { status: 'no-company'; email: string; brand: null }
   | { status: 'error'; brand: null };

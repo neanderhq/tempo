@@ -34,6 +34,8 @@ export function FilePicker({ label, hint, name, accept, required, note, several,
       <div className="relative">
         {/* The field covers the box, so a click, the keyboard and a dropped file all reach it. */}
         <input ref={field} id={id} type="file" name={name} accept={accept} required={required} multiple={several} aria-describedby={hint ? `${id}-hint` : undefined}
+          // A corrected file often has the same name. The browser only reports it when the field was empty.
+          onClick={event => { if (!name) event.currentTarget.value = "" }}
           onChange={event => chose(event.target.files)} onDragOver={event => { event.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)} onDrop={drop}
           className="peer absolute inset-0 size-full cursor-pointer opacity-0" />
         <div aria-hidden={!file || undefined} className={cn("pointer-events-none flex min-h-16 items-center gap-3 rounded-lg border border-dashed border-input px-4 py-3 transition-colors peer-hover:bg-accent peer-focus-visible:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--focus-soft)]", over && "border-primary bg-accent")}>

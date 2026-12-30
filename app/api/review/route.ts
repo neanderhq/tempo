@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import { authUser, companies, members, projectMembers, projects, timeEntries, timesheets } from '../../db/schema';
 import { jsonError, jsonOk, pagination, requireActor, runRoute } from '../../lib/api';
 import { weekStartForDate } from '../../lib/timesheet';
@@ -105,12 +105,13 @@ export async function GET(request: Request) {
       const weekTotal = (billableOnly: boolean) => sql<number>`(select coalesce(sum(${timeEntries.seconds}), 0)::int from ${timeEntries}
         where ${timeEntries.companyId} = ${timesheets.companyId} and ${timeEntries.memberId} = ${timesheets.memberId} and ${timeEntries.deletedAt} is null
         and ${timeEntries.workDate} between ${timesheets.weekStartDate} and ${timesheets.weekStartDate} + 6 ${billableOnly ? sql`and ${timeEntries.billable}` : sql``})`;
+      // What waits longest comes first; among decided weeks the newest does.
       const rows = await db.select({ timesheet: timesheets, member: members, name: authUser.name, email: authUser.email, totalSeconds: weekTotal(false), billableSeconds: weekTotal(true) })
         .from(timesheets)
         .innerJoin(members, and(eq(members.companyId, timesheets.companyId), eq(members.id, timesheets.memberId)))
         .leftJoin(authUser, eq(authUser.id, members.userId))
         .where(and(sheetFilters, eq(timesheets.state, state)))
-        .orderBy(asc(timesheets.weekStartDate), asc(members.id), asc(timesheets.id)).limit(pageSize).offset(offset);
+        .orderBy(state === 'submitted' ? asc(timesheets.weekStartDate) : desc(timesheets.weekStartDate), sql`lower(coalesce(${authUser.name}, ${authUser.email}))`, asc(timesheets.id)).limit(pageSize).offset(offset);
       items = rows.map(({ timesheet, member, name, email, totalSeconds, billableSeconds }) => ({ timesheet, member, person: { name, email }, totals: { totalSeconds: Number(totalSeconds), billableSeconds: Number(billableSeconds) } }));
     }
     return jsonOk({ items, page, pageSize, total, hasMore: offset + items.length < total, state, counts });

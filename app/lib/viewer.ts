@@ -3,7 +3,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { getDatabase } from '../db';
 import { authUser, companies, members } from '../db/schema';
 import { auth } from './auth';
-import { setupIsOpen } from './first-company';
+import { isEmpty, setupIsOpen } from './first-company';
 import { companyLogo, soleCompanyBrand } from './logo';
 import type { Company, Membership, Visit } from './viewer-types';
 
@@ -20,7 +20,7 @@ export async function visit(): Promise<Visit> {
   try {
     const { db } = getDatabase();
     const session = await auth.api.getSession({ headers: await headers() });
-    if (!session) return { status: 'signed-out', setupOpen: await setupIsOpen(db), brand: await soleCompanyBrand(db) };
+    if (!session) return { status: 'signed-out', setupOpen: await setupIsOpen(db), empty: await isEmpty(db), brand: await soleCompanyBrand(db) };
     const [rows, [user]] = await Promise.all([
       db.select({ company: companies, member: members }).from(members).innerJoin(companies, eq(companies.id, members.companyId))
         .where(and(eq(members.userId, session.user.id), eq(members.active, true))).orderBy(asc(companies.name), asc(companies.id)),
