@@ -124,7 +124,7 @@ function EndTime({ startedAt, zone, long, save }: { startedAt: string; zone: str
     : seconds > dayLong / 1000 ? 'One entry can hold up to 24 hours. Choose an earlier time.' : end.getTime() > opened + 3_600_000 ? 'This time is still to come.' : '';
   return <WindowForm action={problem ? 'Save time' : `Save ${formatHours(seconds)}`} save={async () => { if (problem || !end) throw new Error(problem); await save(end); }}>
     {long && <Notice tone="warning">This timer has been running for more than a day. Enter when you really stopped, or close this and discard the timer. Nothing is saved until you do.</Notice>}
-    <FieldRow><Field label="Time"><Input value={clock} placeholder="17:30" autoComplete="off" onChange={(event) => setClock(event.target.value)} /></Field>
-      <Field label="Day" htmlFor="end-day"><Select id="end-day" aria-label="Day" value={day} onValueChange={setDay} options={[start.date, addDays(start.date, 1)].map((date) => ({ value: date, label: shortDay(date) }))} /></Field></FieldRow>
+    <FieldRow><Field label="Time"><Input className="pointer-coarse:text-base" value={clock} placeholder="17:30" autoComplete="off" onChange={(event) => setClock(event.target.value)} /></Field>
+      <Field label="Day" htmlFor="end-day"><Select className="pointer-coarse:[&>button]:text-base" id="end-day" aria-label="Day" value={day} onValueChange={setDay} options={[start.date, addDays(start.date, 1)].map((date) => ({ value: date, label: shortDay(date) }))} /></Field></FieldRow>
   </WindowForm>;
 }
