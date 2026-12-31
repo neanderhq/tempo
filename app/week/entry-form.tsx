@@ -27,9 +27,9 @@ export function EntryForm({ entry, days, done }: { entry: Entry; days: DayChoice
   }}>
     <ProjectFields id="edit" projectId={project} taskId={task} was={entry} onChange={(nextProject, nextTask) => { setProject(nextProject); setTask(nextTask); }} />
     <FieldRow>
-      <Field label="Day" htmlFor="edit-day" hint={measured ? 'Measured by the timer, so it stays on this day.' : undefined}><Select id="edit-day" aria-label="Day" value={day} onValueChange={setDay} options={measured ? [{ value: entry.workDate, label: shortDay(entry.workDate) }] : days} disabled={measured} /></Field>
-      <Field label="Time" hint="For example 1:30, 1.5 or 45m."><Input value={time} autoComplete="off" onChange={(event) => setTime(event.target.value)} /></Field>
+      <Field label="Day" htmlFor="edit-day" hint={measured ? 'Measured by the timer, so it stays on this day.' : undefined}><Select className="pointer-coarse:[&>button]:text-base" id="edit-day" aria-label="Day" value={day} onValueChange={setDay} options={measured ? [{ value: entry.workDate, label: shortDay(entry.workDate) }] : days} disabled={measured} /></Field>
+      <Field label="Time" hint="For example 1:30, 1.5 or 45m."><Input className="pointer-coarse:text-base" value={time} autoComplete="off" onChange={(event) => setTime(event.target.value)} /></Field>
     </FieldRow>
-    <Field label="Notes"><Textarea rows={3} maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} /></Field>
+    <Field label="Notes"><Textarea className="pointer-coarse:text-base" rows={3} maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} /></Field>
   </WindowForm>;
 }
