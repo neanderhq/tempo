@@ -53,7 +53,7 @@ export function WindowForm({ action, pending = 'Saving…', save, disabled, chil
     try { await save(); } catch (failure) { if (alive.current) setError(errorMessage(failure, 'This could not be saved. Try again.')); }
     if (alive.current) setBusy(false);
   }
-  return <form noValidate aria-busy={busy} onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+  return <form noValidate aria-busy={busy} onSubmit={submit} onInput={() => setError('')} className="flex min-h-0 flex-1 flex-col">
     <WindowBody>{children}{error && <Notice tone="critical" role="alert">{error}</Notice>}</WindowBody>
     <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-edge px-6 py-4">
       <Dialog.Close asChild><Button type="button" variant="secondary">Cancel</Button></Dialog.Close>

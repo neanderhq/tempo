@@ -186,7 +186,8 @@ export const timers = pgTable('timers', {
   id: uuid('id').defaultRandom().primaryKey(),
   companyId: uuid('company_id').notNull().references(() => companies.id),
   memberId: uuid('member_id').notNull(),
-  projectId: uuid('project_id').notNull(),
+  // Empty while time was only recorded. Its project is added later, and a week with such time cannot be submitted.
+  projectId: uuid('project_id'),
   taskId: uuid('task_id'),
   notes: text('notes').notNull().default(''),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
@@ -195,6 +196,7 @@ export const timers = pgTable('timers', {
   clientRequestId: text('client_request_id').notNull(),
   stopRequestId: text('stop_request_id'),
 }, (table) => [
+  check('timers_without_project_check', sql`${table.projectId} is not null or ${table.taskId} is null`),
   unique('timers_company_id_id_unique').on(table.companyId, table.id),
   unique('timers_member_request_unique').on(table.companyId, table.memberId, table.clientRequestId),
   unique('timers_member_stop_request_unique').on(table.companyId, table.memberId, table.stopRequestId),
@@ -208,7 +210,8 @@ export const timeEntries = pgTable('time_entries', {
   id: uuid('id').defaultRandom().primaryKey(),
   companyId: uuid('company_id').notNull().references(() => companies.id),
   memberId: uuid('member_id').notNull(),
-  projectId: uuid('project_id').notNull(),
+  // Empty while time was only recorded. Its project is added later, and a week with such time cannot be submitted.
+  projectId: uuid('project_id'),
   taskId: uuid('task_id'),
   workDate: date('work_date').notNull(),
   seconds: integer('seconds').notNull(),
@@ -223,6 +226,7 @@ export const timeEntries = pgTable('time_entries', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
 }, (table) => [
+  check('time_entries_without_project_check', sql`${table.projectId} is not null or (${table.taskId} is null and not ${table.billable})`),
   check('time_entries_seconds_check', sql`${table.seconds} between 1 and 86400`),
   index('time_entries_member_date_index').on(table.companyId, table.memberId, table.workDate),
   foreignKey({ name: 'entries_member_company_fk', columns: [table.companyId, table.memberId], foreignColumns: [members.companyId, members.id] }),

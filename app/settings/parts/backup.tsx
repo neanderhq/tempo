@@ -14,7 +14,7 @@ import { errorMessage, sendJson } from '../../lib/client-api';
 import { formatHours } from '../../lib/display';
 
 type Sum = { entries: number; seconds: number; billableSeconds: number };
-type Report = { ok: boolean; isolated: boolean; tables: { table: string; restored: number }[]; projects: { name?: string; backup: Sum; restored: Sum }[]; sha256: { table: string; ok: boolean }[] };
+type Report = { ok: boolean; isolated: boolean; tables: { table: string; restored: number }[]; projects: { name?: string; backup: Sum; restored: Sum }[]; withoutProject: Sum; sha256: { table: string; ok: boolean }[] };
 export function Backup() {
   const [busy, setBusy] = useState<'save' | 'restore' | ''>(''), [error, setError] = useState(''), [file, setFile] = useState<File | null>(null), [asked, setAsked] = useState(false), [report, setReport] = useState<Report | null>(null), [picker, setPicker] = useState(0);
   async function save() { setBusy('save'); setError(''); try { await download('/api/backups', { method: 'POST', body: JSON.stringify({ action: 'create' }) }); say('The backup is saved on this computer'); } catch (failure) { setError(errorMessage(failure, 'The backup could not be made. Try again.')); } finally { setBusy(''); } }
@@ -28,7 +28,7 @@ export function Backup() {
       setReport(await sendJson<Report>('/api/backups', 'POST', { backup })); setFile(null); setPicker((now) => now + 1);
     } catch (failure) { setError(errorMessage(failure, 'The backup could not be restored. Nothing was changed.')); } finally { setBusy(''); }
   }
-  const seconds = report?.projects.reduce((sum, project) => sum + Number(project.restored.seconds), 0) ?? 0;
+  const seconds = report ? report.projects.reduce((sum, project) => sum + Number(project.restored.seconds), Number(report.withoutProject.seconds)) : 0;
   return <SettingsSection title="Backup" description="Keep a copy of everything in this company, or bring one back.">
     <SettingRows>
       <SettingRow id="backup-save" label="Download a backup" help="One file with all people, projects, time, weeks and approvals. Keep it safe: it holds everybody’s names, email addresses and hours."><Button type="button" variant="secondary" aria-disabled={busy === 'save'} onClick={() => { if (!busy) void save(); }}><PendingLabel busy={busy === 'save'} label="Download" pending="Preparing…" /></Button></SettingRow>

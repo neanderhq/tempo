@@ -4,6 +4,7 @@ import { getDatabase } from '../../db';
 import * as schema from '../../db/schema';
 import { authUser, clients, companies, members, projects, tasks, timeEntries, timesheetRevisions, timesheets } from '../../db/schema';
 import { jsonError, requireActor, requireRole, runRoute } from '../../lib/api';
+import { noProject } from '../../lib/display';
 import { visibleMembersPredicate } from '../../lib/visibility';
 
 const BATCH_SIZE = 1000;
@@ -126,8 +127,8 @@ export async function GET(request: Request) {
             .from(timeEntries)
             .innerJoin(members, and(eq(members.companyId, actor.companyId), eq(members.id, timeEntries.memberId)))
             .leftJoin(authUser, eq(authUser.id, members.userId))
-            .innerJoin(projects, and(eq(projects.companyId, actor.companyId), eq(projects.id, timeEntries.projectId)))
-            .innerJoin(clients, and(eq(clients.companyId, actor.companyId), eq(clients.id, projects.clientId)))
+            .leftJoin(projects, and(eq(projects.companyId, actor.companyId), eq(projects.id, timeEntries.projectId)))
+            .leftJoin(clients, and(eq(clients.companyId, actor.companyId), eq(clients.id, projects.clientId)))
             .leftJoin(tasks, and(eq(tasks.companyId, actor.companyId), eq(tasks.id, timeEntries.taskId)))
             .leftJoin(timesheets, and(eq(timesheets.companyId, actor.companyId), eq(timesheets.memberId, timeEntries.memberId), eq(timesheets.weekStartDate, entryWeekStart)))
             .where(and(where, after ? sql`(${timeEntries.workDate}, ${timeEntries.memberId}, ${timeEntries.id}) > (${after.workDate}::date, ${after.memberId}::uuid, ${after.id}::uuid)` : undefined))
@@ -136,7 +137,7 @@ export async function GET(request: Request) {
           return rows.map((r) => {
             const billable = r.billable ? r.seconds : 0;
             seconds += r.seconds; billableSeconds += billable;
-            return [r.id, r.person ?? '', r.email ?? '', r.workDate, r.project, r.task ?? '', r.client, r.billable, r.seconds, hours(r.seconds), r.notes, r.state ?? 'draft', r.revision ?? 1, billable];
+            return [r.id, r.person ?? '', r.email ?? '', r.workDate, r.project ?? noProject, r.task ?? '', r.client ?? '', r.billable, r.seconds, hours(r.seconds), r.notes, r.state ?? 'draft', r.revision ?? 1, billable];
           });
         };
         totalRow = () => ['TOTAL', '', '', '', '', '', '', '', seconds, hours(seconds), '', '', '', billableSeconds];

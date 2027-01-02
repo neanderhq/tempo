@@ -240,8 +240,10 @@ export async function restoreBackup(db: Database, actor: Actor, input: unknown) 
       const restored = restoredTotals.get(restoredProjectId) ?? empty;
       return { projectId, restoredProjectId, name: String(project.name), backup, restored, ok: canonicalJson(backup) === canonicalJson(restored) };
     });
+    // Time without a project yet is compared as well.
+    const loose = [sourceTotals.get('null') ?? empty, restoredTotals.get('null') ?? empty], looseOk = canonicalJson(loose[0]) === canonicalJson(loose[1]);
     const isolated = newCompanyId !== sourceCompanyId && newCompanyId !== actor.companyId;
-    const result = { ok: isolated && checks.every((check) => check.ok) && tables.every((item) => item.ok) && projects.every((item) => item.ok), isolated, sourceCompanyId, restoredCompanyId: newCompanyId, manifestSha256, sha256: checks, tables, projects };
+    const result = { ok: isolated && checks.every((check) => check.ok) && tables.every((item) => item.ok) && projects.every((item) => item.ok) && looseOk, withoutProject: loose[1], isolated, sourceCompanyId, restoredCompanyId: newCompanyId, manifestSha256, sha256: checks, tables, projects };
     if (!result.ok) throw new RestoreMismatch(result);
     return result;
   });

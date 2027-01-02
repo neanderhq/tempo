@@ -354,6 +354,31 @@ try {
   const added = await sum() - before;
   assert.ok(added > 2600 && added <= 2700, `only the time until the chosen end is saved, not ${added} seconds`);
 
+  // Record time: one press on any page, no project needed. The project is added while it runs, from the message, or before the week is submitted.
+  const recording = m.locator('[data-app-shell] > aside').getByRole('group', { name: 'Recording' }), told = m.locator('[data-toast]');
+  await visit(m, '/reports', 'Reports');
+  await button(recording, 'Record time').dblclick();
+  await button(recording, 'Add project').click();
+  await m.getByRole('listbox', { name: 'Project' }).getByRole('option', { name: /^Website rebuild/ }).click();
+  await m.getByRole('dialog', { name: 'Add project' }).waitFor({ state: 'detached' });
+  await recording.getByText('Website rebuild').waitFor();
+  await running.getByText('Website rebuild').waitFor();
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM timers WHERE company_id=$1 AND stopped_at IS NULL', [companyId])).rows[0].n, 1, 'a double press starts one timer');
+  await button(recording, 'Stop').click();
+  await running.waitFor({ state: 'detached' });
+  await told.getByText('saved on Website rebuild').waitFor();
+  await button(recording, 'Record time').click();
+  await button(recording, 'Add project').waitFor();
+  await button(recording, 'Stop').click();
+  await button(told, 'Add project').click();
+  await m.getByRole('dialog', { name: 'Add project' }).getByRole('button', { name: 'Cancel' }).click();
+  await visit(m, '/', 'Timesheet');
+  await m.locator('main').getByRole('button', { name: /^Add project to/ }).waitFor();
+  await button(m, 'Submit week').click();
+  await m.getByRole('dialog', { name: '1 entry without a project' }).getByRole('button', { name: 'Cancel' }).click();
+  await pool.query("DELETE FROM time_entries WHERE company_id=$1 AND source='timer' AND started_at > now() - interval '5 minutes' AND seconds < 60 AND (project_id IS NULL OR notes='')", [companyId]);
+  await visit(m, '/', 'Timesheet');
+
   // Submitting, taking back, and another week in the address.
   await button(m, 'Previous week').click();
   await m.waitForURL(/\?week=/);

@@ -1,6 +1,6 @@
-import { and, count, eq, inArray, isNull, notInArray, or } from 'drizzle-orm';
+import { and, count, desc, eq, isNotNull, max, inArray, isNull, notInArray, or } from 'drizzle-orm';
 import type { Database } from '../../db';
-import { clients, companies, members, projectMembers, projects, tasks } from '../../db/schema';
+import { clients, companies, members, projectMembers, projects, tasks, timeEntries } from '../../db/schema';
 import { cleanName, holdNames, nameTaken, sameName } from '../../lib/names';
 import { audit } from '../../lib/timesheet';
 import { type Actor, jsonError, jsonOk, readJson, requireActor, requireProjectAccess, requireRole, runRoute } from '../../lib/api';
@@ -45,7 +45,12 @@ async function resolveMemberIds(tx: Tx, actor: Actor, memberIds: string[]) {
 export async function GET(request: Request) {
   return runRoute(async () => {
     const { db, actor } = await requireActor(request);
-    const includeArchived = new URL(request.url).searchParams.get('archived') === 'true';
+    const search = new URL(request.url).searchParams, includeArchived = search.get('archived') === 'true';
+    // Only the order for a quick choice: which projects this person tracked time on last.
+    if (search.get('lastUsed') === 'true') {
+      const rows = await db.select({ id: timeEntries.projectId }).from(timeEntries).where(and(eq(timeEntries.companyId, actor.companyId), eq(timeEntries.memberId, actor.memberId), isNull(timeEntries.deletedAt), isNotNull(timeEntries.projectId))).groupBy(timeEntries.projectId).orderBy(desc(max(timeEntries.workDate)), desc(max(timeEntries.updatedAt)), timeEntries.projectId).limit(5);
+      return jsonOk(rows.map((row) => row.id));
+    }
     if (actor.role === 'member') {
       const rows = await db.select({ project: projects, membership: projectMembers }).from(projectMembers).innerJoin(projects, and(eq(projects.id, projectMembers.projectId), eq(projects.companyId, actor.companyId))).where(and(eq(projectMembers.companyId, actor.companyId), eq(projectMembers.memberId, actor.memberId), includeArchived ? eq(projects.companyId, actor.companyId) : isNull(projects.archivedAt)));
       return jsonOk(rows.map((row) => row.project));

@@ -80,6 +80,45 @@ details[data-fold] > summary:focus-visible { outline: 2px solid var(--focus-soft
   [data-tabs-bar] [data-list-tools] > [data-list-search] { --alone: min((var(--one-row, 0px) - 100%) * 999, (100% - var(--beside, 0px)) * 999); flex: 1 1 max(120px, var(--alone)); min-width: 120px; max-width: min(100%, max(256px, var(--alone))); margin-inline-start: auto; }
 }
 @media (max-width: 767px) { [data-tabs-tools]:not(:empty) { margin-top: 16px; } }
+/* Records time from every page. It stands above the menu, as wide as its rows and as dark as the text, so nobody has to look for it. */
+[data-record] { flex: none; margin: 4px 0 20px; user-select: none; -webkit-user-select: none; }
+[data-record-main] { position: relative; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--foreground); color: var(--background); font-size: 14px; line-height: 20px; font-weight: 500; }
+button[data-record-main]:hover { background: color-mix(in srgb, var(--foreground) 88%, var(--background)); }
+[data-record-main] svg { width: 14px; height: 14px; flex: none; }
+/* Until it is known whether something runs, the place is there without a word that would change at once. */
+[data-record-main][data-unknown] > * { visibility: hidden; }
+/* With a project it has two lines. It grows, and the menu below moves along. */
+[data-record-main][data-running] { gap: 0; padding: 0 4px 0 12px; }
+[data-record-main][data-two] { height: 48px; }
+[data-record-words] { flex: 1; min-width: 0; margin-inline: 8px 4px; }
+[data-record-main] [role="timer"] { display: block; line-height: 18px; font-weight: 500; }
+[data-record-project] { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; font-weight: 400; color: color-mix(in srgb, var(--background) 65%, var(--foreground)); }
+[data-record-dot] { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ef4444; transition: translate 200ms ease-out; }
+/* In the middle of the first line. */
+[data-record-main][data-two] [data-record-dot] { translate: 0 -8px; }
+[data-record-tool] { position: relative; display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; }
+[data-record-tool]::after { content: ""; position: absolute; inset: -4px 0; }
+[data-record-tool]:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--background) 18%, transparent); }
+[data-record-tool][aria-disabled="true"] { cursor: default; }
+[data-record-main] [data-record-tool]:not([data-record-stop]) svg { width: 16px; height: 16px; }
+@media (prefers-reduced-motion: no-preference) { [data-record-main] { transition: height 200ms ease-out; } }
+[data-record] button:is([data-record-main], [data-record-tool]):focus-visible { outline: 2px solid var(--focus-soft, rgb(37 99 235 / 45%)); outline-offset: 2px; }
+[data-record] button[data-record-tool]:focus-visible { outline-color: currentColor; outline-offset: -2px; }
+[data-record][role="dialog"] { margin: 0; outline: none; }
+[data-rail="true"] button[data-record-main] { gap: 0; padding: 0; }
+[data-rail="true"] button[data-record-main] > svg:not(.fill-current) { width: 18px; height: 18px; }
+[data-rail="true"] button[data-record-main] > [data-record-dot] { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; }
+/* The choice of a project on a phone. */
+[data-sheet][data-state="open"] { animation: sheet-in 240ms cubic-bezier(.22, .61, .36, 1); }
+[data-sheet][data-state="closed"] { animation: sheet-in 180ms ease-in reverse forwards; }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) { [data-sheet][data-state] { animation: none; } }
+/* A narrow window has no side menu, so the button stands in the header. */
+[data-record-icon] { display: none; place-items: center; width: 44px; height: 44px; margin-inline-end: -4px; padding: 0; border: 0; background: transparent; }
+[data-record-icon] > span { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--foreground); color: var(--background); }
+[data-record-icon] svg { width: 14px; height: 14px; }
+@media (max-width: 900px) { [data-record-icon] { display: grid; } }
+
 /* Beside a running timer a phone shows only the name of the page. */
 @media (max-width: 600px) { [data-ui="shell-header"]:has([data-header-timer]) [data-ui="breadcrumbs"] li:not(:last-child), [data-ui="shell-header"]:has([data-header-timer]) [data-ui="breadcrumbs"] li:last-child::before { display: none; } }
 /* On a phone every button is as tall as a finger needs. */

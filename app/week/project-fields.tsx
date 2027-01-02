@@ -18,10 +18,10 @@ export function useProjects() {
 /** Project and task belong together: another project starts without a task. `was` keeps an archived or left one in the list. */
 export function ProjectFields({ id, projectId, taskId, onChange, was, invalid }: {
   id: string; projectId: string; taskId: string; onChange: (projectId: string, taskId: string) => void; invalid?: boolean
-  was?: { projectId: string; project: string; client: string; taskId: string | null; task: string | null }
+  was?: { projectId: string | null; project: string | null; client: string | null; taskId: string | null; task: string | null }
 }) {
   const { options } = useProjects(), { data, stale } = useData<Task[]>(projectId && options.some((option) => option.value === projectId) ? `/api/tasks?projectId=${projectId}` : null);
-  const projects = was && !options.some((option) => option.value === was.projectId) ? [{ value: was.projectId, label: `${was.project} (no longer open)`, detail: was.client }, ...options] : options;
+  const projects = was?.projectId && !options.some((option) => option.value === was.projectId) ? [{ value: was.projectId, label: `${was.project} (no longer open)`, detail: was.client ?? undefined }, ...options] : options;
   const open = (stale ? [] : data ?? []).filter((task) => task.projectId === projectId && !task.archivedAt).map((task) => ({ value: task.id, label: task.name })).sort(byLabel);
   const tasks = was?.taskId && was.projectId === projectId && !open.some((task) => task.value === was.taskId) ? [{ value: was.taskId, label: was.task ?? 'Earlier task' }, ...open] : open;
   return <>
