@@ -145,3 +145,10 @@ input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
 [data-heart] { --heart-color: var(--product-mark); }
 .dark [data-heart] { --heart-color: #d4d4d4; }
 @media (prefers-reduced-motion: reduce) { :is([data-app-loader], [data-page-loader]) { animation: ui-fade-in 1ms linear 140ms backwards; } }
+
+.week-submit:is(:disabled, [aria-disabled="true"]) {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  border: 1px dashed currentColor;
+  opacity: 1;
+}

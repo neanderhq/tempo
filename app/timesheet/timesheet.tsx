@@ -73,7 +73,7 @@ export function Timesheet() {
   return <>
     <PageHeading title="Timesheet" status={heading && <Badge tone={heading[0]}>{heading[1]}</Badge>} description="Your time, day by day. Submit the week when it is complete.">
       {state === 'submitted' && <Button type="button" variant="secondary" aria-disabled={busy} onClick={() => setAsked({ kind: 'withdraw' })}>Take back</Button>}
-      {!fixed && <Button type="button" variant="secondary" disabled={!data} aria-disabled={busy} onClick={() => loose.length ? setFirst(true) : data?.entries.length ? void submit() : setAsked({ kind: 'empty' })}><PendingLabel busy={busy && !asked} label={state === 'changes_requested' ? 'Submit again' : 'Submit week'} pending="Submitting…" /></Button>}
+      {!fixed && <Button type="button" variant="secondary" className="week-submit" disabled={!data} aria-disabled={busy || undefined} onClick={() => loose.length ? setFirst(true) : data?.entries.length ? void submit() : setAsked({ kind: 'empty' })}><PendingLabel busy={busy && !asked} label={state === 'changes_requested' ? 'Submit again' : 'Submit week'} pending="Submitting…" /></Button>}
     </PageHeading>
     <Messages news={news.data ?? []} week={week} go={go} />
     {state === 'changes_requested' && <Notice tone="warning" className="mb-4" role="status">{submitted?.actorName ?? 'Your reviewer'} sent this week back{data?.returnComment ? <>: “{data.returnComment}”</> : '.'} Change what is needed and submit it again.</Notice>}

@@ -226,6 +226,16 @@ try {
     await pages[role].setViewportSize(desktop);
   }
   await m.setViewportSize({ width: 320, height: 640 });
+  await visit(m, '/', 'Timesheet');
+  await assertFits(m, 'timesheet at 320px');
+  const card = m.getByRole('form', { name: 'Add time' });
+  const bounds = await card.boundingBox();
+  for (const field of [card.locator('#add-day'), card.getByLabel('Time', { exact: true }), card.getByLabel('Notes')]) {
+    await field.focus();
+    const box = await field.boundingBox();
+    assert.ok(box.x >= bounds.x && box.x + box.width <= bounds.x + bounds.width, 'Entry field stays inside the card');
+    assert.ok(await field.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16), 'Readable phone field size');
+  }
   await visit(m, '/settings/profile', 'Profile');
   await m.getByText(longEmail).last().waitFor();
   await assertFits(m, 'a long email at 320px');
